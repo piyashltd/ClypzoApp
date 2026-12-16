@@ -14,6 +14,7 @@ data class ContentSummary(
     val genres: List<String>,
     val status: String,
     val languages: List<String>,
+    val views: Long = 0,
 ) {
     /** Permanent slug when present, otherwise the rotating token. */
     val id: String get() = slug?.takeIf { it.isNotBlank() } ?: token.orEmpty()

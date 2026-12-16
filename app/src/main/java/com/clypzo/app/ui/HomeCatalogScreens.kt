@@ -1,38 +1,67 @@
 package com.clypzo.app.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.clypzo.app.data.ApiClient
 import com.clypzo.app.data.ContentSummary
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun HomeScreen(onItem: (ContentSummary) -> Unit) {
@@ -83,8 +112,38 @@ fun HomeScreen(onItem: (ContentSummary) -> Unit) {
     }
 }
 
+/** Quick-filter sections, same tag ids as the website catalog. */
+private fun catalogSections(type: String): List<Pair<String, String>> = when (type) {
+    "movies" -> listOf(
+        "" to "All", "south-indian" to "South Indian", "bollywood" to "Bollywood",
+        "hollywood" to "Hollywood", "bangla" to "Bangla Movies",
+        "hindi-dubbed" to "Hindi Dubbed", "dual-audio" to "Dual Audio",
+    )
+    "series" -> listOf(
+        "" to "All", "south-indian" to "South Indian Series", "k-drama" to "K-Drama",
+        "netflix" to "Netflix Originals", "hindi-dubbed" to "Hindi Dubbed",
+        "bangla" to "Bangla Series & Natok", "ongoing" to "Ongoing Series",
+    )
+    "anime" -> listOf(
+        "" to "All", "hindi-dubbed" to "Hindi Dubbed Anime", "sub" to "Subbed Anime",
+        "ongoing" to "Ongoing Anime", "action" to "Action & Shonen",
+    )
+    "drama" -> listOf(
+        "" to "All", "k-drama" to "Korean Drama", "c-drama" to "Chinese Drama",
+        "turkish" to "Turkish Drama", "hindi-dubbed" to "Hindi Dubbed",
+        "bangla" to "Bangla Natok",
+    )
+    else -> listOf("" to "All")
+}
+
+private enum class CatalogSort(val label: String) {
+    LATEST("Latest"), TOP_RATED("Top Rated"), POPULAR("Popular")
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun CatalogScreen(type: String, onItem: (ContentSummary) -> Unit) {
+    val scope = rememberCoroutineScope()
     var reloadKey by remember(type) { mutableIntStateOf(0) }
     var page by remember(type) { mutableIntStateOf(1) }
     var loading by remember(type) { mutableStateOf(true) }
@@ -94,12 +153,45 @@ fun CatalogScreen(type: String, onItem: (ContentSummary) -> Unit) {
     var hasMore by remember(type) { mutableStateOf(true) }
     val gridState = rememberLazyGridState()
 
-    LaunchedEffect(type, reloadKey) {
+    // Server-side filters (API params)
+    var tag by remember(type) { mutableStateOf("") }
+    var status by remember(type) { mutableStateOf<String?>(null) }
+    var language by remember(type) { mutableStateOf<String?>(null) }
+    var query by remember(type) { mutableStateOf("") }
+    var debouncedQuery by remember(type) { mutableStateOf("") }
+    // Client-side filters (API has no genre/year params)
+    var genre by remember(type) { mutableStateOf<String?>(null) }
+    var year by remember(type) { mutableStateOf<String?>(null) }
+    var sort by remember(type) { mutableStateOf(CatalogSort.LATEST) }
+    var sheetOpen by remember(type) { mutableStateOf(false) }
+    var autoPages by remember(type) { mutableIntStateOf(0) }
+
+    val activeCount = listOf(status, language, genre, year).count { it != null }
+    val anyFilter = tag.isNotEmpty() || activeCount > 0 || debouncedQuery.isNotBlank()
+
+    fun clearAll() {
+        tag = ""; status = null; language = null; genre = null; year = null
+        query = ""; debouncedQuery = ""; sort = CatalogSort.LATEST
+    }
+
+    LaunchedEffect(query) {
+        delay(400)
+        debouncedQuery = query.trim()
+    }
+
+    suspend fun fetchPage(p: Int): List<ContentSummary> = ApiClient.contents(
+        type = type, page = p, limit = 24,
+        query = debouncedQuery.ifBlank { null },
+        tag = tag.ifBlank { null }, status = status, language = language,
+    )
+
+    LaunchedEffect(type, reloadKey, tag, status, language, debouncedQuery) {
         loading = true
         error = null
         page = 1
+        autoPages = 0
         try {
-            val first = ApiClient.contents(type = type, page = 1, limit = 24)
+            val first = fetchPage(1)
             items = first
             hasMore = first.size >= 24
         } catch (e: Exception) {
@@ -108,47 +200,274 @@ fun CatalogScreen(type: String, onItem: (ContentSummary) -> Unit) {
         loading = false
     }
 
-    LaunchedEffect(gridState, hasMore, loadingMore) {
+    fun loadMore() {
+        if (loadingMore || loading || !hasMore) return
+        loadingMore = true
+        scope.launch {
+            try {
+                val next = fetchPage(page + 1)
+                if (next.isEmpty()) {
+                    hasMore = false
+                } else {
+                    page += 1
+                    items = (items + next).distinctBy { it.type + "/" + it.id }
+                    hasMore = next.size >= 24
+                }
+            } catch (_: Exception) {
+                hasMore = false
+            }
+            loadingMore = false
+        }
+    }
+
+    val filtered = remember(items, genre, year, sort) {
+        val base = items.filter { item ->
+            (genre == null || item.genres.any { it.equals(genre, ignoreCase = true) }) &&
+                (year == null || item.year == year)
+        }
+        when (sort) {
+            CatalogSort.LATEST -> base
+            CatalogSort.TOP_RATED -> base.sortedByDescending { it.rating }
+            CatalogSort.POPULAR -> base.sortedByDescending { it.views }
+        }
+    }
+
+    // Client filter matched nothing on loaded pages: pull more (bounded).
+    LaunchedEffect(filtered.size, hasMore, loading, loadingMore, genre, year) {
+        if ((genre != null || year != null) && filtered.isEmpty() && items.isNotEmpty() &&
+            hasMore && !loading && !loadingMore && autoPages < 5
+        ) {
+            autoPages++
+            loadMore()
+        }
+    }
+
+    LaunchedEffect(gridState, hasMore, loadingMore, filtered.size) {
         snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
             .collect { lastVisible ->
-                if (hasMore && !loadingMore && !loading && items.isNotEmpty() &&
-                    lastVisible >= items.size - 6
-                ) {
-                    loadingMore = true
-                    try {
-                        val next = ApiClient.contents(type = type, page = page + 1, limit = 24)
-                        if (next.isEmpty()) {
-                            hasMore = false
-                        } else {
-                            page += 1
-                            items = (items + next).distinctBy { it.type + "/" + it.id }
-                            hasMore = next.size >= 24
-                        }
-                    } catch (_: Exception) {
-                        hasMore = false
-                    }
-                    loadingMore = false
-                }
+                if (filtered.isNotEmpty() && lastVisible >= filtered.size - 6) loadMore()
             }
     }
 
-    when {
-        loading && items.isEmpty() -> LoadingState()
-        error != null && items.isEmpty() -> ErrorState(error!!) { reloadKey++ }
-        items.isEmpty() -> EmptyState("Nothing here yet.")
-        else -> LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 110.dp),
-            state = gridState,
-            contentPadding = PaddingValues(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            modifier = Modifier.fillMaxSize(),
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 12.dp),
         ) {
-            items(items, key = { it.type + "/" + it.id }) { item ->
-                PosterCard(item) { onItem(item) }
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Search in this category…") },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                        }
+                    }
+                },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = { sheetOpen = true }) {
+                BadgedBox(badge = {
+                    if (activeCount > 0) Badge { Text(activeCount.toString()) }
+                }) {
+                    Icon(Icons.Filled.Tune, contentDescription = "Filters")
+                }
+            }
+        }
+
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(catalogSections(type), key = { it.first.ifEmpty { "all" } }) { (id, label) ->
+                FilterChip(
+                    selected = tag == id,
+                    onClick = { tag = id },
+                    label = { Text(label) },
+                )
+            }
+        }
+
+        SingleChoiceSegmentedButtonRow(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        ) {
+            CatalogSort.entries.forEachIndexed { index, entry ->
+                SegmentedButton(
+                    selected = sort == entry,
+                    onClick = { sort = entry },
+                    shape = SegmentedButtonDefaults.itemShape(
+                        index = index, count = CatalogSort.entries.size,
+                    ),
+                    label = { Text(entry.label) },
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+
+        when {
+            loading && items.isEmpty() -> LoadingState()
+            error != null && items.isEmpty() -> ErrorState(error!!) { reloadKey++ }
+            filtered.isEmpty() -> Box(
+                Modifier.fillMaxSize().padding(24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        if (anyFilter) "No titles match these filters."
+                        else "Nothing here yet.",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (anyFilter) {
+                        Spacer(Modifier.height(12.dp))
+                        OutlinedButton(onClick = { clearAll() }) { Text("Clear filters") }
+                    }
+                }
+            }
+            else -> LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 110.dp),
+                state = gridState,
+                contentPadding = PaddingValues(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                items(filtered, key = { it.type + "/" + it.id }) { item ->
+                    PosterCard(item) { onItem(item) }
+                }
+                if (loadingMore) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Box(
+                            Modifier.fillMaxWidth().padding(16.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(Modifier.size(28.dp))
+                        }
+                    }
+                }
             }
         }
     }
+
+    if (sheetOpen) {
+        var draftStatus by remember { mutableStateOf(status) }
+        var draftLanguage by remember { mutableStateOf(language) }
+        var draftGenre by remember { mutableStateOf(genre) }
+        var draftYear by remember { mutableStateOf(year) }
+        val genres = remember(items) {
+            items.flatMap { it.genres }.distinct().sorted()
+        }
+        val years = remember(items) {
+            items.map { it.year }.filter { it.length == 4 }.distinct().sortedDescending()
+        }
+        ModalBottomSheet(
+            onDismissRequest = { sheetOpen = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Filters",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = {
+                        draftStatus = null; draftLanguage = null
+                        draftGenre = null; draftYear = null
+                    }) { Text("Clear all") }
+                }
+                Spacer(Modifier.height(8.dp))
+
+                FilterSection("Status") {
+                    listOf<String?>(null, "Ongoing", "Completed").forEach { value ->
+                        FilterChip(
+                            selected = draftStatus == value,
+                            onClick = { draftStatus = value },
+                            label = { Text(value ?: "All") },
+                        )
+                    }
+                }
+                FilterSection("Language") {
+                    listOf<String?>(
+                        null, "Hindi", "English", "Bangla", "Korean", "Japanese",
+                    ).forEach { value ->
+                        FilterChip(
+                            selected = draftLanguage == value,
+                            onClick = { draftLanguage = value },
+                            label = { Text(value ?: "All") },
+                        )
+                    }
+                }
+                if (genres.isNotEmpty()) {
+                    FilterSection("Genre") {
+                        FilterChip(
+                            selected = draftGenre == null,
+                            onClick = { draftGenre = null },
+                            label = { Text("All") },
+                        )
+                        genres.forEach { value ->
+                            FilterChip(
+                                selected = draftGenre == value,
+                                onClick = { draftGenre = value },
+                                label = { Text(value) },
+                            )
+                        }
+                    }
+                }
+                if (years.isNotEmpty()) {
+                    FilterSection("Year") {
+                        FilterChip(
+                            selected = draftYear == null,
+                            onClick = { draftYear = null },
+                            label = { Text("All") },
+                        )
+                        years.forEach { value ->
+                            FilterChip(
+                                selected = draftYear == value,
+                                onClick = { draftYear = value },
+                                label = { Text(value) },
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                Button(
+                    onClick = {
+                        status = draftStatus; language = draftLanguage
+                        genre = draftGenre; year = draftYear
+                        autoPages = 0
+                        sheetOpen = false
+                    },
+                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                ) { Text("Apply filters") }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FilterSection(title: String, content: @Composable () -> Unit) {
+    Text(
+        title,
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(top = 14.dp, bottom = 8.dp),
+    )
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) { content() }
 }
 
 @Composable

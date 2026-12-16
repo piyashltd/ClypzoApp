@@ -33,10 +33,16 @@ object ApiClient {
         page: Int = 1,
         limit: Int = 24,
         query: String? = null,
+        tag: String? = null,
+        status: String? = null,
+        language: String? = null,
     ): List<ContentSummary> {
         val params = mutableListOf("page=$page", "limit=$limit")
         if (!type.isNullOrBlank()) params += "type=${enc(type)}"
         if (!query.isNullOrBlank()) params += "q=${enc(query)}"
+        if (!tag.isNullOrBlank()) params += "tag=${enc(tag)}"
+        if (!status.isNullOrBlank()) params += "status=${enc(status)}"
+        if (!language.isNullOrBlank()) params += "language=${enc(language)}"
         val json = getJson("/api/v1/contents?${params.joinToString("&")}")
         return json.optJSONArray("data").toSummaries()
     }
@@ -113,6 +119,7 @@ object ApiClient {
         genres = obj.stringList("genres"),
         status = obj.str("status"),
         languages = obj.stringList("languages"),
+        views = obj.optLong("views", 0),
     )
 
     private fun parseDetail(obj: JSONObject, related: List<ContentSummary>): ContentDetail {

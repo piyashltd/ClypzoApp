@@ -135,19 +135,20 @@ private fun ClypzoApp() {
                     }
                 },
                 bottomBar = {
-                    if (detail == null) {
-                        NavigationBar(containerColor = MaterialTheme.colorScheme.background) {
-                            Tab.entries.forEach { entry ->
-                                NavigationBarItem(
-                                    selected = tab == entry && !searching,
-                                    onClick = {
-                                        tab = entry
-                                        searching = false
-                                    },
-                                    icon = { Icon(entry.icon, contentDescription = entry.label) },
-                                    label = { Text(entry.label) },
-                                )
-                            }
+                    // Visible on every page (detail/search/downloads too);
+                    // only the fullscreen player (returned above) hides it.
+                    NavigationBar(containerColor = MaterialTheme.colorScheme.background) {
+                        Tab.entries.forEach { entry ->
+                            NavigationBarItem(
+                                selected = tab == entry && !searching,
+                                onClick = {
+                                    tab = entry
+                                    searching = false
+                                    detail = null
+                                },
+                                icon = { Icon(entry.icon, contentDescription = entry.label) },
+                                label = { Text(entry.label) },
+                            )
                         }
                     }
                 },
