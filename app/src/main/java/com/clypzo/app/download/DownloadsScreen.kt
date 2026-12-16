@@ -5,6 +5,12 @@ package com.clypzo.app.download
 import android.os.StatFs
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -25,46 +31,44 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Download as DownloadIcon
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Tv
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.media3.exoplayer.offline.Download
 import coil.compose.AsyncImage
@@ -72,23 +76,23 @@ import kotlinx.coroutines.delay
 import java.util.Locale
 
 /**
- * Downloads tab, organised as folders.
+ * Downloads tab, organised as folders, with a minimal UI: a one-line
+ * storage summary, compact folder/movie cards (poster, name, "x of y",
+ * thin progress, speed/ETA, icon-only actions) and a plain episode list
+ * inside a folder. Tapping a folder opens its episodes in-screen (back
+ * button / system back returns here); tapping a completed episode or
+ * movie calls [onPlay] and the caller opens the fullscreen player
+ * offline. A single movie is shown as its own card.
  *
- * A series (or a title with several downloads, e.g. two qualities of one
- * movie) is one folder card: poster, "x of y episodes downloaded", downloaded
- * / total size, overall progress, live speed and a status summary. Tapping it
- * opens the episode list in-screen (back button / system back returns here);
- * tapping a completed episode or movie calls [onPlay] and the caller opens
- * the fullscreen player offline. A single movie is shown as its own card.
+ * Speed is computed here, in the UI: [DownloadRepository.entries] is
+ * polled once a second and each entry's bytesDownloaded delta over
+ * elapsed time is smoothed (EMA) into a bytes/second figure. Nothing
+ * here needs repository support beyond the existing entries / pause /
+ * resume / remove APIs.
  *
- * Speed is computed here, in the UI: [DownloadRepository.entries] is polled
- * once a second and each entry's bytesDownloaded delta over elapsed time is
- * smoothed (EMA) into a bytes/second figure. Nothing here needs repository
- * support beyond the existing entries / pause / resume / remove APIs.
- *
- * Note on "x of y": the entry metadata carries no season/episode total for a
- * show, so y is the number of known entries for that series (the episodes the
- * user actually queued), not the show's full episode count.
+ * Note on "x of y": the entry metadata carries no season/episode total
+ * for a show, so y is the number of known entries for that series (the
+ * episodes the user actually queued), not the show's full episode count.
  */
 @Composable
 fun DownloadsScreen(onPlay: (DownloadEntry) -> Unit) {
@@ -287,8 +291,8 @@ private fun FolderList(
     val totalSpeed = speeds.values.sum()
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item(key = "header") {
             Column {
@@ -300,46 +304,35 @@ private fun FolderList(
                         modifier = Modifier.weight(1f),
                     )
                     if (totalSpeed > 0) {
-                        StatusChip(
+                        Text(
                             text = formatSpeed(totalSpeed),
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary,
-                            icon = Icons.Filled.DownloadIcon,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    // Compact pause all / resume all: icon-only, shown
+                    // only when there is something to pause/resume.
+                    if (entries.any { it.isPausable }) {
+                        SmallIconButton(
+                            icon = Icons.Filled.Pause,
+                            contentDescription = "Pause all downloads",
+                            onClick = onPauseAll,
+                        )
+                    }
+                    if (entries.any { it.isResumable }) {
+                        SmallIconButton(
+                            icon = Icons.Filled.PlayArrow,
+                            contentDescription = "Resume all downloads",
+                            onClick = onResumeAll,
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(12.dp))
-                StorageHeader(
+                Spacer(modifier = Modifier.height(4.dp))
+                StorageLine(
                     usedBytes = entries.sumOf { it.bytesDownloaded.coerceAtLeast(0L) },
                     freeBytes = rememberFreeBytes(entries),
-                    summary = listSummary(folders, entries),
                 )
-                if (entries.any { it.isPausable } || entries.any { it.isResumable }) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (entries.any { it.isPausable }) {
-                            OutlinedButton(onClick = onPauseAll) {
-                                Icon(
-                                    Icons.Filled.Pause,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Pause all")
-                            }
-                        }
-                        if (entries.any { it.isResumable }) {
-                            OutlinedButton(onClick = onResumeAll) {
-                                Icon(
-                                    Icons.Filled.PlayArrow,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Resume all")
-                            }
-                        }
-                    }
-                }
             }
         }
 
@@ -368,85 +361,46 @@ private fun FolderList(
     }
 }
 
+/**
+ * Compact one-line storage summary: "1.24 GB used · 18.50 GB free",
+ * with a thin device-storage bar under the line when the device total
+ * is known.
+ */
 @Composable
-private fun StorageHeader(usedBytes: Long, freeBytes: Long?, summary: String) {
+private fun StorageLine(usedBytes: Long, freeBytes: Long?) {
     val context = LocalContext.current
     val totalDeviceBytes = remember(freeBytes) {
         runCatching { StatFs(context.filesDir.path).totalBytes }
             .getOrNull()?.takeIf { it > 0 }
     }
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-        ),
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
-                ) {
-                    Icon(
-                        Icons.Filled.Storage,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "${formatBytes(usedBytes)} used by downloads",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = summary,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+    Column {
+        Text(
+            text = buildString {
+                append(formatBytes(usedBytes))
+                append(" used by downloads")
                 if (freeBytes != null) {
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(
-                            text = formatBytes(freeBytes),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = "free on device",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    append(" · ")
+                    append(formatBytes(freeBytes))
+                    append(" free")
                 }
-            }
-            if (freeBytes != null && totalDeviceBytes != null) {
-                Spacer(modifier = Modifier.height(12.dp))
-                val deviceUsed = (totalDeviceBytes - freeBytes).coerceIn(0L, totalDeviceBytes)
-                LinearProgressIndicator(
-                    progress = { deviceUsed.toFloat() / totalDeviceBytes.toFloat() },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(3.dp)),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.surface,
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "${formatBytes(deviceUsed)} of " +
-                        "${formatBytes(totalDeviceBytes)} device storage used",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (freeBytes != null && totalDeviceBytes != null) {
+            Spacer(modifier = Modifier.height(6.dp))
+            val deviceUsed = (totalDeviceBytes - freeBytes).coerceIn(0L, totalDeviceBytes)
+            LinearProgressIndicator(
+                progress = { deviceUsed.toFloat() / totalDeviceBytes.toFloat() },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(2.dp)),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+            )
         }
     }
 }
@@ -462,6 +416,11 @@ private fun rememberFreeBytes(entries: List<DownloadEntry>): Long? {
     }
 }
 
+/**
+ * Minimal folder card: poster, name, "x of y", one status/size/speed
+ * line, thin progress, icon-only pause/resume/delete. Tap opens the
+ * episode list.
+ */
 @Composable
 private fun FolderCard(
     folder: DownloadFolder,
@@ -477,8 +436,8 @@ private fun FolderCard(
                 PosterImage(
                     url = folder.poster,
                     isSeries = folder.isSeries,
-                    width = 64,
-                    height = 96,
+                    width = 48,
+                    height = 72,
                 )
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -486,85 +445,41 @@ private fun FolderCard(
                         text = folder.title,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = folder.countLabel(),
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        StatusChip(
-                            text = folder.statusLabel(),
-                            color = folder.statusColor(),
-                            icon = folder.statusIcon(),
-                        )
-                        if (speed > 0) {
-                            Text(
-                                text = formatSpeed(speed) + etaSuffix(folder, speed),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Medium,
-                            )
-                        }
-                    }
-                    val mix = folder.mixLabel()
-                    if (mix.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = mix,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    Text(
+                        text = folder.statusLine(speed),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = folder.statusColor(),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-                Icon(
-                    Icons.AutoMirrored.Filled.ArrowForward,
-                    contentDescription = "Open ${folder.title}",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                FolderActionIcons(
+                    folder = folder,
+                    onPauseAll = onPauseAll,
+                    onResumeAll = onResumeAll,
+                    onDelete = onDelete,
                 )
             }
-
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
             ProgressBar(
                 fraction = folder.progressFraction(),
                 color = folder.statusColor(),
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = folder.sizeLabel(),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = "${(folder.progressFraction() * 100).toInt()}%",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-            FolderActions(
-                folder = folder,
-                onPauseAll = onPauseAll,
-                onResumeAll = onResumeAll,
-                onDelete = onDelete,
             )
         }
     }
 }
 
+/** Minimal single-movie card, same shape as [FolderCard]. */
 @Composable
 private fun MovieCard(
     entry: DownloadEntry,
@@ -582,141 +497,79 @@ private fun MovieCard(
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                PosterImage(url = entry.poster, isSeries = false, width = 64, height = 96)
+                PosterImage(url = entry.poster, isSeries = false, width = 48, height = 72)
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = entry.title,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        StatusChip(
-                            text = entryStatusLabel(entry),
-                            color = entryStatusColor(entry),
-                            icon = entryStatusIcon(entry),
-                        )
-                        if (entry.qualityLabel.isNotBlank()) {
-                            QualityChip(entry.qualityLabel)
-                        }
-                    }
-                    if (speed > 0) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = formatSpeed(speed) + etaSuffix(listOf(entry), speed),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
+                    Text(
+                        text = listOf("Movie", entry.qualityLabel)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = entry.statusLine(speed),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = entryStatusColor(entry),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-                if (completed) {
-                    IconButton(onClick = onPlay) {
-                        Icon(
-                            Icons.Filled.PlayArrow,
-                            contentDescription = "Play ${entry.title}",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(30.dp),
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-            ProgressBar(
-                fraction = (entry.percent / 100f).coerceIn(0f, 1f),
-                color = entryStatusColor(entry),
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = entrySizeLabel(entry),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = "${entry.percent.toInt()}%",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-            Row(
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                EntryActionButtons(
+                EntryActionIcons(
                     entry = entry,
                     onPlay = onPlay,
                     onPause = onPause,
                     onResume = onResume,
                     onDelete = onDelete,
-                    showPlay = false,
                 )
             }
+            Spacer(modifier = Modifier.height(10.dp))
+            ProgressBar(
+                fraction = (entry.percent / 100f).coerceIn(0f, 1f),
+                color = entryStatusColor(entry),
+            )
         }
     }
 }
 
-/** Pause all / Resume all / Delete for one folder; only relevant actions show. */
+/** Icon-only pause all / resume all / delete for one folder. */
 @Composable
-private fun FolderActions(
+private fun FolderActionIcons(
     folder: DownloadFolder,
     onPauseAll: () -> Unit,
     onResumeAll: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    Row(
-        horizontalArrangement = Arrangement.End,
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
         if (folder.entries.any { it.isPausable }) {
-            TextButton(onClick = onPauseAll) {
-                Icon(
-                    Icons.Filled.Pause,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Pause all")
-            }
+            SmallIconButton(
+                icon = Icons.Filled.Pause,
+                contentDescription = "Pause all in ${folder.title}",
+                onClick = onPauseAll,
+            )
         }
         if (folder.entries.any { it.isResumable }) {
-            TextButton(onClick = onResumeAll) {
-                Icon(
-                    Icons.Filled.PlayArrow,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Resume all")
-            }
-        }
-        TextButton(
-            onClick = onDelete,
-            colors = ButtonDefaults.textButtonColors(
-                contentColor = MaterialTheme.colorScheme.error,
-            ),
-        ) {
-            Icon(
-                Icons.Filled.Delete,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
+            SmallIconButton(
+                icon = Icons.Filled.PlayArrow,
+                contentDescription = "Resume all in ${folder.title}",
+                onClick = onResumeAll,
             )
-            Spacer(modifier = Modifier.width(4.dp))
-            Text("Delete folder")
         }
+        SmallIconButton(
+            icon = Icons.Filled.Delete,
+            contentDescription = "Delete ${folder.title} folder",
+            tint = MaterialTheme.colorScheme.error,
+            onClick = onDelete,
+        )
     }
 }
 
@@ -746,105 +599,61 @@ private fun FolderDetail(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         item(key = "folder-header") {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back to downloads",
-                        )
-                    }
+                    SmallIconButton(
+                        icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back to downloads",
+                        onClick = onBack,
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    PosterImage(
+                        url = folder.poster,
+                        isSeries = folder.isSeries,
+                        width = 40,
+                        height = 60,
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = folder.title,
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
-                            maxLines = 2,
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = folder.countLabel(),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                    }
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    ),
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            PosterImage(
-                                url = folder.poster,
-                                isSeries = folder.isSeries,
-                                width = 52,
-                                height = 76,
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    StatusChip(
-                                        text = folder.statusLabel(),
-                                        color = folder.statusColor(),
-                                        icon = folder.statusIcon(),
-                                    )
-                                    if (folderSpeed > 0) {
-                                        Text(
-                                            text = formatSpeed(folderSpeed) +
-                                                etaSuffix(folder, folderSpeed),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            fontWeight = FontWeight.Medium,
-                                        )
-                                    }
-                                }
-                                val mix = folder.mixLabel()
-                                if (mix.isNotBlank()) {
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = mix,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = folder.sizeLabel(),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Text(
-                                text = "${(folder.progressFraction() * 100).toInt()}%",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(12.dp))
-                        ProgressBar(
-                            fraction = folder.progressFraction(),
+                        Text(
+                            text = folder.statusLine(folderSpeed),
+                            style = MaterialTheme.typography.bodySmall,
                             color = folder.statusColor(),
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        FolderActions(
-                            folder = folder,
-                            onPauseAll = onPauseAll,
-                            onResumeAll = onResumeAll,
-                            onDelete = onDeleteFolder,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    FolderActionIcons(
+                        folder = folder,
+                        onPauseAll = onPauseAll,
+                        onResumeAll = onResumeAll,
+                        onDelete = onDeleteFolder,
+                    )
                 }
+                Spacer(modifier = Modifier.height(10.dp))
+                ProgressBar(
+                    fraction = folder.progressFraction(),
+                    color = folder.statusColor(),
+                )
+                Spacer(modifier = Modifier.height(6.dp))
             }
         }
 
@@ -856,7 +665,7 @@ private fun FolderDetail(
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 6.dp),
+                        modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
                     )
                 }
             }
@@ -874,6 +683,10 @@ private fun FolderDetail(
     }
 }
 
+/**
+ * Minimal episode row: label, one status/size/speed line, thin progress
+ * while not completed, icon-only actions. Tap plays when completed.
+ */
 @Composable
 private fun EpisodeRow(
     entry: DownloadEntry,
@@ -884,202 +697,118 @@ private fun EpisodeRow(
     onDelete: () -> Unit,
 ) {
     val completed = entry.state == Download.STATE_COMPLETED
-    Card(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (completed) Modifier.clickable { onPlay() } else Modifier)
+            .padding(vertical = 8.dp),
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                PosterImage(url = entry.poster, isSeries = true, width = 48, height = 72)
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = episodeLabel(entry),
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        StatusChip(
-                            text = entryStatusLabel(entry),
-                            color = entryStatusColor(entry),
-                            icon = entryStatusIcon(entry),
-                        )
-                        if (entry.qualityLabel.isNotBlank()) {
-                            QualityChip(entry.qualityLabel)
-                        }
-                    }
-                    if (completed) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "Tap to play offline",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                EntryActionButtons(
-                    entry = entry,
-                    onPlay = onPlay,
-                    onPause = onPause,
-                    onResume = onResume,
-                    onDelete = onDelete,
-                    showPlay = true,
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = episodeLabel(entry),
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = listOf(
+                        entry.statusLine(speed),
+                        entry.qualityLabel,
+                    ).filter { it.isNotBlank() }.joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = entryStatusColor(entry),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-
-            Spacer(modifier = Modifier.height(10.dp))
+            EntryActionIcons(
+                entry = entry,
+                onPlay = onPlay,
+                onPause = onPause,
+                onResume = onResume,
+                onDelete = onDelete,
+            )
+        }
+        if (!completed) {
+            Spacer(modifier = Modifier.height(8.dp))
             ProgressBar(
                 fraction = (entry.percent / 100f).coerceIn(0f, 1f),
                 color = entryStatusColor(entry),
             )
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = entrySizeLabel(entry),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                if (speed > 0) {
-                    Text(
-                        text = formatSpeed(speed) + etaSuffix(listOf(entry), speed),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                }
-                Text(
-                    text = "${entry.percent.toInt()}%",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
         }
+        Spacer(modifier = Modifier.height(8.dp))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     }
 }
 
 /**
- * Per-entry actions as labelled text buttons (movie card) or compact icon
- * buttons (episode row, [showPlay] true). Pause for active, Resume for
- * paused, Retry for failed, Delete always.
+ * Icon-only per-entry actions: play (completed), pause (active), resume
+ * (paused), retry (failed), delete (always). Labels live in the
+ * content descriptions for accessibility.
  */
 @Composable
-private fun EntryActionButtons(
+private fun EntryActionIcons(
     entry: DownloadEntry,
     onPlay: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onDelete: () -> Unit,
-    showPlay: Boolean,
 ) {
-    if (showPlay) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            when (entry.state) {
-                Download.STATE_COMPLETED -> IconButton(onClick = onPlay) {
-                    Icon(
-                        Icons.Filled.PlayArrow,
-                        contentDescription = "Play ${episodeLabel(entry)}",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(28.dp),
-                    )
-                }
-                Download.STATE_DOWNLOADING, Download.STATE_QUEUED,
-                Download.STATE_RESTARTING -> IconButton(onClick = onPause) {
-                    Icon(
-                        Icons.Filled.Pause,
-                        contentDescription = "Pause ${episodeLabel(entry)}",
-                    )
-                }
-                Download.STATE_STOPPED -> IconButton(onClick = onResume) {
-                    Icon(
-                        Icons.Filled.PlayArrow,
-                        contentDescription = "Resume ${episodeLabel(entry)}",
-                    )
-                }
-                Download.STATE_FAILED -> IconButton(onClick = onResume) {
-                    Icon(
-                        Icons.Filled.Refresh,
-                        contentDescription = "Retry ${episodeLabel(entry)}",
-                        tint = MaterialTheme.colorScheme.error,
-                    )
-                }
-                else -> {
-                    // REMOVING etc.: no action while it settles.
-                }
-            }
-            IconButton(onClick = onDelete) {
-                Icon(
-                    Icons.Filled.Delete,
-                    contentDescription = "Delete ${episodeLabel(entry)}",
-                    tint = MaterialTheme.colorScheme.error,
-                )
-            }
-        }
-    } else {
+    Row(verticalAlignment = Alignment.CenterVertically) {
         when (entry.state) {
-            Download.STATE_COMPLETED -> TextButton(onClick = onPlay) {
-                Icon(
-                    Icons.Filled.PlayArrow,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Play")
-            }
+            Download.STATE_COMPLETED -> SmallIconButton(
+                icon = Icons.Filled.PlayArrow,
+                contentDescription = "Play ${entryTitle(entry)}",
+                tint = MaterialTheme.colorScheme.primary,
+                onClick = onPlay,
+            )
             Download.STATE_DOWNLOADING, Download.STATE_QUEUED,
-            Download.STATE_RESTARTING -> TextButton(onClick = onPause) {
-                Icon(
-                    Icons.Filled.Pause,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Pause")
-            }
-            Download.STATE_STOPPED -> TextButton(onClick = onResume) {
-                Icon(
-                    Icons.Filled.PlayArrow,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Resume")
-            }
-            Download.STATE_FAILED -> TextButton(onClick = onResume) {
-                Icon(
-                    Icons.Filled.Refresh,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Retry")
-            }
+            Download.STATE_RESTARTING -> SmallIconButton(
+                icon = Icons.Filled.Pause,
+                contentDescription = "Pause ${entryTitle(entry)}",
+                onClick = onPause,
+            )
+            Download.STATE_STOPPED -> SmallIconButton(
+                icon = Icons.Filled.PlayArrow,
+                contentDescription = "Resume ${entryTitle(entry)}",
+                onClick = onResume,
+            )
+            Download.STATE_FAILED -> SmallIconButton(
+                icon = Icons.Filled.Refresh,
+                contentDescription = "Retry ${entryTitle(entry)}",
+                tint = MaterialTheme.colorScheme.error,
+                onClick = onResume,
+            )
             else -> {
                 // REMOVING etc.: no action while it settles.
             }
         }
-        TextButton(
+        SmallIconButton(
+            icon = Icons.Filled.Delete,
+            contentDescription = "Delete ${entryTitle(entry)}",
+            tint = MaterialTheme.colorScheme.error,
             onClick = onDelete,
-            colors = ButtonDefaults.textButtonColors(
-                contentColor = MaterialTheme.colorScheme.error,
-            ),
-        ) {
-            Icon(
-                Icons.Filled.Delete,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            Text("Delete")
-        }
+        )
+    }
+}
+
+/** Compact 36dp icon button (the only button style on this screen). */
+@Composable
+private fun SmallIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    onClick: () -> Unit,
+) {
+    IconButton(onClick = onClick, modifier = Modifier.size(36.dp)) {
+        Icon(
+            icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(20.dp),
+        )
     }
 }
 
@@ -1092,19 +821,15 @@ private fun EmptyDownloads(freeBytes: Long?) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(16.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
         Text(
             text = "Downloads",
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold,
         )
-        Spacer(modifier = Modifier.height(12.dp))
-        StorageHeader(
-            usedBytes = 0L,
-            freeBytes = freeBytes,
-            summary = "Nothing downloaded yet",
-        )
+        Spacer(modifier = Modifier.height(4.dp))
+        StorageLine(usedBytes = 0L, freeBytes = freeBytes)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1118,7 +843,7 @@ private fun EmptyDownloads(freeBytes: Long?) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(88.dp)
+                        .size(72.dp)
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                 ) {
@@ -1126,10 +851,10 @@ private fun EmptyDownloads(freeBytes: Long?) {
                         Icons.Filled.Folder,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(42.dp),
+                        modifier = Modifier.size(36.dp),
                     )
                 }
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
                 Text(
                     text = "No downloads yet",
                     style = MaterialTheme.typography.titleMedium,
@@ -1137,15 +862,9 @@ private fun EmptyDownloads(freeBytes: Long?) {
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Downloaded movies and episodes will appear here, " +
-                        "grouped into folders you can play offline.",
+                    text = "Open a movie or series and tap Download. " +
+                        "Downloads appear here and play offline.",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "Open a movie or series and tap Download to get started.",
-                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -1153,63 +872,66 @@ private fun EmptyDownloads(freeBytes: Long?) {
     }
 }
 
+/** Thin (3dp) progress bar used everywhere on this screen. */
 @Composable
 private fun ProgressBar(fraction: Float, color: Color) {
     LinearProgressIndicator(
         progress = { fraction.coerceIn(0f, 1f) },
         modifier = Modifier
             .fillMaxWidth()
-            .height(6.dp)
-            .clip(RoundedCornerShape(3.dp)),
+            .height(3.dp)
+            .clip(RoundedCornerShape(2.dp)),
         color = color,
         trackColor = MaterialTheme.colorScheme.surfaceVariant,
     )
 }
 
+/**
+ * Local shimmer placeholder (no dependency on shared UI components):
+ * a surface-variant box with a highlight sweeping across it. Used for
+ * the quality-picker loading cards and behind posters while they load,
+ * instead of spinners.
+ */
 @Composable
-private fun StatusChip(text: String, color: Color, icon: ImageVector) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .background(color.copy(alpha = 0.15f))
-            .padding(horizontal = 8.dp, vertical = 3.dp),
-    ) {
-        Icon(
-            icon,
-            contentDescription = null,
-            tint = color,
-            modifier = Modifier.size(14.dp),
+internal fun DownloadShimmerBox(
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 12.dp,
+) {
+    val transition = rememberInfiniteTransition(label = "download-shimmer")
+    val progress by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1_200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "download-shimmer-progress",
+    )
+    var widthPx by remember { mutableIntStateOf(0) }
+    val base = MaterialTheme.colorScheme.surfaceVariant
+    val highlight = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.18f)
+    val brush = if (widthPx > 0) {
+        val sweepX = -widthPx + 2f * widthPx * progress
+        Brush.linearGradient(
+            colors = listOf(base, highlight, base),
+            start = Offset(sweepX, 0f),
+            end = Offset(sweepX + widthPx, 0f),
         )
-        Spacer(modifier = Modifier.width(4.dp))
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = color,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-        )
+    } else {
+        Brush.linearGradient(colors = listOf(base, base))
     }
-}
-
-@Composable
-private fun QualityChip(quality: String) {
-    Text(
-        text = quality,
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        fontWeight = FontWeight.Medium,
-        maxLines = 1,
-        modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .padding(horizontal = 8.dp, vertical = 3.dp),
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(brush)
+            .onSizeChanged { widthPx = it.width },
     )
 }
 
 /**
- * Poster thumbnail via Coil (already a dependency, cached), with a themed
- * placeholder icon behind it so a missing/offline poster still looks right.
+ * Poster thumbnail via Coil (already a dependency, cached), with a
+ * shimmer placeholder behind it while it loads and a themed icon for a
+ * missing/offline poster.
  */
 @Composable
 private fun PosterImage(url: String, isSeries: Boolean, width: Int, height: Int) {
@@ -1220,11 +942,17 @@ private fun PosterImage(url: String, isSeries: Boolean, width: Int, height: Int)
             .clip(RoundedCornerShape(10.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant),
     ) {
+        if (url.isNotBlank()) {
+            DownloadShimmerBox(
+                modifier = Modifier.fillMaxSize(),
+                cornerRadius = 10.dp,
+            )
+        }
         Icon(
             if (isSeries) Icons.Filled.Tv else Icons.Filled.Movie,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(28.dp),
+            modifier = Modifier.size(24.dp),
         )
         if (url.isNotBlank()) {
             AsyncImage(
@@ -1279,6 +1007,7 @@ private data class DownloadFolder(
             .toFloat().coerceIn(0f, 1f)
     }
 
+    /** "3 of 10 episodes · Season 1" / "1 of 2 downloads". */
     fun countLabel(): String {
         val total = entries.size
         return if (isSeries) {
@@ -1288,9 +1017,9 @@ private data class DownloadFolder(
                 seasons.size > 1 -> " · ${seasons.size} seasons"
                 else -> ""
             }
-            "$completedCount of $total episodes downloaded$seasonPart"
+            "$completedCount of $total episodes$seasonPart"
         } else {
-            "$completedCount of $total downloads completed"
+            "$completedCount of $total downloads"
         }
     }
 
@@ -1299,7 +1028,7 @@ private data class DownloadFolder(
         knownTotalBytes > 0 && !hasUnknownTotal ->
             "${formatBytes(downloadedBytes)} / ${formatBytes(knownTotalBytes)}"
         knownTotalBytes > 0 ->
-            "${formatBytes(downloadedBytes)} downloaded · total partly unknown"
+            "${formatBytes(downloadedBytes)} downloaded"
         downloadedBytes > 0 -> "${formatBytes(downloadedBytes)} downloaded"
         else -> "Size unknown yet"
     }
@@ -1314,15 +1043,21 @@ private data class DownloadFolder(
         else -> "Paused"
     }
 
-    /** Per-state breakdown, only when the folder is in a mixed state. */
-    fun mixLabel(): String {
-        val parts = mutableListOf<String>()
-        if (downloadingCount > 0) parts.add("$downloadingCount downloading")
-        if (queuedCount > 0) parts.add("$queuedCount queued")
-        if (pausedCount > 0) parts.add("$pausedCount paused")
-        if (failedCount > 0) parts.add("$failedCount failed")
-        if (completedCount > 0) parts.add("$completedCount completed")
-        return if (parts.size > 1) parts.joinToString(" · ") else ""
+    /**
+     * One-line status for the minimal card, e.g.
+     * "Downloading · 34% · 1.20 GB / 3.50 GB · 2.4 MB/s · ~3 min left"
+     * or "Completed · 3.50 GB".
+     */
+    fun statusLine(speed: Double): String {
+        val parts = mutableListOf(statusLabel())
+        if (completedCount < entries.size) {
+            parts.add("${(progressFraction() * 100).toInt()}%")
+        }
+        parts.add(sizeLabel())
+        if (speed > 0) {
+            parts.add(formatSpeed(speed) + etaSuffix(entries, speed))
+        }
+        return parts.joinToString(" · ")
     }
 }
 
@@ -1372,19 +1107,6 @@ private val DownloadEntry.isPausable: Boolean
 private val DownloadEntry.isResumable: Boolean
     get() = state == Download.STATE_STOPPED || state == Download.STATE_FAILED
 
-private fun listSummary(folders: List<DownloadFolder>, entries: List<DownloadEntry>): String {
-    val folderCount = folders.size
-    val downloading = entries.count { it.state == Download.STATE_DOWNLOADING }
-    val completed = entries.count { it.state == Download.STATE_COMPLETED }
-    val parts = mutableListOf(
-        if (folderCount == 1) "1 folder" else "$folderCount folders",
-        if (entries.size == 1) "1 download" else "${entries.size} downloads",
-    )
-    if (downloading > 0) parts.add("$downloading downloading")
-    if (completed > 0) parts.add("$completed completed")
-    return parts.joinToString(" · ")
-}
-
 private fun episodeLabel(entry: DownloadEntry): String = when {
     entry.season != null && entry.episode != null ->
         String.format(Locale.US, "S%02d E%02d", entry.season, entry.episode)
@@ -1413,6 +1135,23 @@ private fun entrySizeLabel(entry: DownloadEntry): String = when {
     else -> "Size unknown yet"
 }
 
+/**
+ * One-line status for a movie card / episode row, e.g.
+ * "Downloading · 34% · 400 MB / 1.20 GB · 2.4 MB/s · ~3 min left"
+ * or "Downloaded · 1.20 GB".
+ */
+private fun DownloadEntry.statusLine(speed: Double): String {
+    val parts = mutableListOf(entryStatusLabel(this))
+    if (state != Download.STATE_COMPLETED) {
+        parts.add("${percent.toInt()}%")
+    }
+    parts.add(entrySizeLabel(this))
+    if (speed > 0) {
+        parts.add(formatSpeed(speed) + etaSuffix(listOf(this), speed))
+    }
+    return parts.joinToString(" · ")
+}
+
 @Composable
 private fun entryStatusColor(entry: DownloadEntry): Color = when (entry.state) {
     Download.STATE_DOWNLOADING, Download.STATE_RESTARTING ->
@@ -1422,13 +1161,6 @@ private fun entryStatusColor(entry: DownloadEntry): Color = when (entry.state) {
     else -> MaterialTheme.colorScheme.onSurfaceVariant
 }
 
-private fun entryStatusIcon(entry: DownloadEntry): ImageVector = when (entry.state) {
-    Download.STATE_COMPLETED -> Icons.Filled.CheckCircle
-    Download.STATE_FAILED -> Icons.Filled.Warning
-    Download.STATE_STOPPED -> Icons.Filled.Pause
-    else -> Icons.Filled.DownloadIcon
-}
-
 @Composable
 private fun DownloadFolder.statusColor(): Color = when {
     downloadingCount > 0 || queuedCount > 0 -> MaterialTheme.colorScheme.primary
@@ -1436,13 +1168,6 @@ private fun DownloadFolder.statusColor(): Color = when {
     completedCount == entries.size && entries.isNotEmpty() ->
         MaterialTheme.colorScheme.secondary
     else -> MaterialTheme.colorScheme.onSurfaceVariant
-}
-
-private fun DownloadFolder.statusIcon(): ImageVector = when {
-    downloadingCount > 0 || queuedCount > 0 -> Icons.Filled.DownloadIcon
-    failedCount > 0 && completedCount < entries.size -> Icons.Filled.Warning
-    completedCount == entries.size && entries.isNotEmpty() -> Icons.Filled.CheckCircle
-    else -> Icons.Filled.Pause
 }
 
 /** " · ~12 min left" when the remaining size is known, else "". */
@@ -1462,9 +1187,6 @@ private fun etaSuffix(entries: List<DownloadEntry>, speedBytesPerSecond: Double)
     }
     return " · ~$text left"
 }
-
-private fun etaSuffix(folder: DownloadFolder, speedBytesPerSecond: Double): String =
-    etaSuffix(folder.entries, speedBytesPerSecond)
 
 /** Live speed, e.g. 2.4 MB/s (KB/s when slow). */
 private fun formatSpeed(bytesPerSecond: Double): String {

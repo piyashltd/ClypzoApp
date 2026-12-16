@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -30,7 +29,6 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -93,12 +91,20 @@ fun HomeScreen(onItem: (ContentSummary) -> Unit) {
     }
 
     when {
-        loading && popular.isEmpty() -> LoadingState()
+        loading && popular.isEmpty() -> HomeLoadingSkeleton()
         error != null && popular.isEmpty() -> ErrorState(error!!) { reloadKey++ }
         else -> LazyColumn(Modifier.fillMaxSize()) {
             item {
+                // Hero slider: latest updated titles first (the trending
+                // endpoint's recently-added list), topped up from popular
+                // so the slider always has up to 10 slides.
+                val heroItems = (recent + popular)
+                    .distinctBy { it.type + "/" + it.id }
+                    .take(10)
                 Spacer(Modifier.height(12.dp))
-                popular.firstOrNull()?.let { hero -> HeroBanner(hero) { onItem(hero) } }
+                if (heroItems.isNotEmpty()) {
+                    HeroSlider(items = heroItems, onItem = onItem)
+                }
                 Spacer(Modifier.height(16.dp))
             }
             item { ContentRow("Trending Now", popular, onItem) }
@@ -308,7 +314,7 @@ fun CatalogScreen(type: String, onItem: (ContentSummary) -> Unit) {
         Spacer(Modifier.height(8.dp))
 
         when {
-            loading && items.isEmpty() -> LoadingState()
+            loading && items.isEmpty() -> GridLoadingSkeleton()
             error != null && items.isEmpty() -> ErrorState(error!!) { reloadKey++ }
             filtered.isEmpty() -> Box(
                 Modifier.fillMaxSize().padding(24.dp),
@@ -340,11 +346,11 @@ fun CatalogScreen(type: String, onItem: (ContentSummary) -> Unit) {
                 }
                 if (loadingMore) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
-                        Box(
-                            Modifier.fillMaxWidth().padding(16.dp),
-                            contentAlignment = Alignment.Center,
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            CircularProgressIndicator(Modifier.size(28.dp))
+                            repeat(3) { PosterSkeleton(Modifier.weight(1f)) }
                         }
                     }
                 }
@@ -521,7 +527,7 @@ fun SearchScreen(onItem: (ContentSummary) -> Unit) {
                 .padding(16.dp),
         )
         when {
-            loading -> LoadingState()
+            loading -> GridLoadingSkeleton()
             error != null -> ErrorState(error!!) { query = query.trim() + " " }
             query.trim().length >= 2 && results.isEmpty() ->
                 EmptyState("No matching titles.")

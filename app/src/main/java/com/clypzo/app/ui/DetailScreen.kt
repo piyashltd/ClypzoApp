@@ -7,6 +7,12 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -69,6 +75,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -92,9 +99,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
 import com.clypzo.app.download.DownloadSheet
 import com.clypzo.app.player.InlineWatchPlayer
+import com.clypzo.app.player.createInlineWatchPlayer
 import com.clypzo.app.player.PlayerEpisodeRef
 import com.clypzo.app.player.PlayerHandoff
 import kotlinx.coroutines.Dispatchers
@@ -173,7 +180,7 @@ fun DetailScreen(
 
     Box(Modifier.fillMaxSize()) {
         when {
-            loading && detail == null -> LoadingState()
+            loading && detail == null -> DetailLoadingShimmer()
             error != null && detail == null -> ErrorState(error!!) { reloadKey++ }
             detail != null -> DetailContent(
                 detail = detail!!,
@@ -281,7 +288,7 @@ private fun DetailContent(
     val context = LocalContext.current
 
     // Embedded player, created once per title; released when leaving page.
-    val inlinePlayer = remember(item.id) { ExoPlayer.Builder(context).build() }
+    val inlinePlayer = remember(item.id) { createInlineWatchPlayer(context) }
     DisposableEffect(inlinePlayer) {
         onDispose { inlinePlayer.release() }
     }
@@ -1038,4 +1045,106 @@ private fun resolveVariant(masterUrl: String, qualityLabel: String): String? {
     } catch (_: Exception) {
         null
     }
+}
+
+/**
+ * Shimmer placeholder mirroring the detail layout (16:9 player, poster +
+ * title lines, watch button, storyline, episode grid, screenshots) while
+ * the detail payload loads. Local implementation; no spinner.
+ */
+@Composable
+private fun DetailLoadingShimmer() {
+    val transition = rememberInfiniteTransition(label = "detailShimmer")
+    val progress by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "detailShimmerProgress",
+    )
+    val base = MaterialTheme.colorScheme.surfaceVariant
+    val brush = Brush.linearGradient(
+        colors = listOf(
+            base.copy(alpha = 0.45f),
+            base.copy(alpha = 0.95f),
+            base.copy(alpha = 0.45f),
+        ),
+        start = Offset(x = -600f + 1400f * progress, y = 0f),
+        end = Offset(x = 0f + 1400f * progress, y = 0f),
+    )
+    Column(modifier = Modifier.fillMaxSize()) {
+        // 16:9 player area.
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .background(brush)
+        )
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row {
+                ShimmerBox(
+                    brush,
+                    Modifier
+                        .width(96.dp)
+                        .aspectRatio(2f / 3f),
+                )
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    ShimmerBox(brush, Modifier.fillMaxWidth(0.85f).height(26.dp))
+                    Spacer(Modifier.height(10.dp))
+                    ShimmerBox(brush, Modifier.fillMaxWidth(0.55f).height(16.dp))
+                    Spacer(Modifier.height(8.dp))
+                    ShimmerBox(brush, Modifier.fillMaxWidth(0.7f).height(14.dp))
+                    Spacer(Modifier.height(8.dp))
+                    ShimmerBox(brush, Modifier.fillMaxWidth(0.45f).height(14.dp))
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                ShimmerBox(brush, Modifier.weight(1f).height(48.dp))
+                ShimmerBox(brush, Modifier.size(48.dp))
+            }
+            Spacer(Modifier.height(18.dp))
+            ShimmerBox(brush, Modifier.width(110.dp).height(20.dp))
+            Spacer(Modifier.height(8.dp))
+            ShimmerBox(brush, Modifier.fillMaxWidth().height(14.dp))
+            Spacer(Modifier.height(6.dp))
+            ShimmerBox(brush, Modifier.fillMaxWidth(0.92f).height(14.dp))
+            Spacer(Modifier.height(6.dp))
+            ShimmerBox(brush, Modifier.fillMaxWidth(0.6f).height(14.dp))
+            Spacer(Modifier.height(20.dp))
+            ShimmerBox(brush, Modifier.width(90.dp).height(20.dp))
+            Spacer(Modifier.height(10.dp))
+            repeat(2) { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    repeat(5) {
+                        ShimmerBox(brush, Modifier.weight(1f).height(52.dp))
+                    }
+                }
+                if (row == 0) Spacer(Modifier.height(8.dp))
+            }
+            Spacer(Modifier.height(20.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                repeat(2) {
+                    ShimmerBox(
+                        brush,
+                        Modifier
+                            .width(220.dp)
+                            .aspectRatio(16f / 9f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShimmerBox(brush: Brush, modifier: Modifier) {
+    Box(
+        modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(brush)
+    )
 }

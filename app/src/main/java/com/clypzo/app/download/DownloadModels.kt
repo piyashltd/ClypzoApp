@@ -110,3 +110,143 @@ internal fun distinctRenditionNames(names: List<String>): List<String> {
     }
     return result
 }
+
+/**
+ * Estimated bitrate for one audio rendition whose `EXT-X-MEDIA` entry has
+ * no (non-standard) `BANDWIDTH` attribute. 128 kbps is the common AAC
+ * stereo rate; 5.1 renditions are larger, plain stereo often smaller, so
+ * this is a middle estimate, not a promise. At 128 kbps one audio track
+ * adds ~57.6 MB per hour of content.
+ */
+internal const val ESTIMATED_AUDIO_BITRATE_BPS = 128_000L
+
+/**
+ * Estimated bitrate for one subtitle rendition with no `BANDWIDTH`.
+ * WebVTT/SRT text is tiny next to video; 8 kbps (~3.6 MB per hour, per
+ * track) is a generous upper estimate so the total never understates
+ * subtitles by much even with many languages.
+ */
+internal const val ESTIMATED_SUBTITLE_BITRATE_BPS = 8_000L
+
+/**
+ * Audio/subtitle renditions declared in a master playlist (`EXT-X-MEDIA`),
+ * with the bitrate they add to a download.
+ *
+ * Every rendition is included in the download (see
+ * [DownloadEngine.prepareMasterDownload]), so the download size total is:
+ * chosen video variant bitrate + [audioBitrateBps] + [subtitleBitrateBps],
+ * all multiplied by the duration. [audioBitrateBps] / [subtitleBitrateBps]
+ * sum EVERY `TYPE=AUDIO` / `TYPE=SUBTITLES` entry, using its `BANDWIDTH`
+ * attribute when present and positive, otherwise
+ * [ESTIMATED_AUDIO_BITRATE_BPS] / [ESTIMATED_SUBTITLE_BITRATE_BPS] per
+ * track. This is deliberately conservative: if a packager already folded
+ * the default audio into the variant `BANDWIDTH`, the estimate counts that
+ * audio twice rather than understating the storage needed.
+ *
+ * [audioLanguages] / [subtitleLanguages] are display names de-duplicated
+ * for chips (stereo + 5.1 Hindi shows one "Hindi" chip, while both tracks
+ * still count towards [audioBitrateBps] and both are downloaded).
+ * Closed captions (`TYPE=CLOSED-CAPTIONS`) are ignored: they are in-band
+ * in the video segments, with no playlist of their own to download.
+ */
+internal data class RenditionInfo(
+    val audioLanguages: List<String> = emptyList(),
+    val subtitleLanguages: List<String> = emptyList(),
+    val audioTrackCount: Int = 0,
+    val subtitleTrackCount: Int = 0,
+    /** Sum of all audio rendition bitrates (declared or estimated). */
+    val audioBitrateBps: Long = 0L,
+    /** Sum of all subtitle rendition bitrates (declared or estimated). */
+    val subtitleBitrateBps: Long = 0L,
+) {
+    /** Bitrate all included renditions add on top of the video variant. */
+    val renditionBitrateBps: Long get() = audioBitrateBps + subtitleBitrateBps
+
+    val hasAnyRendition: Boolean get() = audioTrackCount > 0 || subtitleTrackCount > 0
+}
+
+/**
+ * Parse `EXT-X-MEDIA` audio/subtitle renditions from a master playlist,
+ * e.g. `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="Hindi",LANGUAGE="hi",URI="hi.m3u8"`.
+ * Attribute order is arbitrary and quoted values may contain commas, so
+ * each attribute is matched on its own; the `(?:^|,)` anchor also stops
+ * `AVERAGE-BANDWIDTH` being mistaken for `BANDWIDTH`.
+ */
+internal fun parseMasterRenditions(playlist: String): RenditionInfo {
+    val audioNames = mutableListOf<String>()
+    val subtitleNames = mutableListOf<String>()
+    var audioCount = 0
+    var subtitleCount = 0
+    var audioBitrateBps = 0L
+    var subtitleBitrateBps = 0L
+    for (rawLine in playlist.lines()) {
+        val line = rawLine.trim()
+        if (!line.startsWith("#EXT-X-MEDIA:")) continue
+        val attrs = line.substringAfter(':', "")
+        val type = Regex("""(?:^|,)TYPE=([^,]+)""")
+            .find(attrs)?.groupValues?.get(1)?.trim()?.uppercase(Locale.US)
+            ?: continue
+        if (type != "AUDIO" && type != "SUBTITLES") continue
+        val name = Regex("""(?:^|,)NAME="([^"]*)"""")
+            .find(attrs)?.groupValues?.get(1)
+        val language = Regex("""(?:^|,)LANGUAGE="([^"]*)"""")
+            .find(attrs)?.groupValues?.get(1)
+        // BANDWIDTH is not part of the EXT-X-MEDIA spec, but some
+        // packagers emit it; use it when present, estimate otherwise.
+        val declaredBitrate = Regex("""(?:^|,)BANDWIDTH=(\d+)""")
+            .find(attrs)?.groupValues?.get(1)?.toLongOrNull()
+            ?.takeIf { it > 0 }
+        val displayName = renditionDisplayName(name, language)
+        if (type == "AUDIO") {
+            audioCount++
+            audioBitrateBps += declaredBitrate ?: ESTIMATED_AUDIO_BITRATE_BPS
+            if (displayName.isNotEmpty()) audioNames.add(displayName)
+        } else {
+            subtitleCount++
+            subtitleBitrateBps += declaredBitrate ?: ESTIMATED_SUBTITLE_BITRATE_BPS
+            if (displayName.isNotEmpty()) subtitleNames.add(displayName)
+        }
+    }
+    return RenditionInfo(
+        audioLanguages = distinctRenditionNames(audioNames),
+        subtitleLanguages = distinctRenditionNames(subtitleNames),
+        audioTrackCount = audioCount,
+        subtitleTrackCount = subtitleCount,
+        audioBitrateBps = audioBitrateBps,
+        subtitleBitrateBps = subtitleBitrateBps,
+    )
+}
+
+/**
+ * Estimated download size for ONE episode/movie, split by component.
+ * [totalBytes] is what episode rows, the sheet total, the Download button
+ * and the storage check must use: video + ALL audio + ALL subtitles.
+ */
+internal data class DownloadSizeEstimate(
+    val videoBytes: Long,
+    val audioBytes: Long,
+    val subtitleBytes: Long,
+) {
+    val totalBytes: Long get() = videoBytes + audioBytes + subtitleBytes
+}
+
+/**
+ * Size estimate from bitrates and duration, or null when the video
+ * bitrate or the duration is unknown (the sheet then shows no size
+ * rather than inventing one).
+ */
+internal fun estimateDownloadSize(
+    videoBitrateBps: Long?,
+    renditions: RenditionInfo,
+    durationSeconds: Double?,
+): DownloadSizeEstimate? {
+    if (videoBitrateBps == null || videoBitrateBps <= 0) return null
+    if (durationSeconds == null || durationSeconds <= 0) return null
+    fun bytesFor(bitrateBps: Long): Long =
+        (bitrateBps.toDouble() * durationSeconds / 8.0).toLong()
+    return DownloadSizeEstimate(
+        videoBytes = bytesFor(videoBitrateBps),
+        audioBytes = bytesFor(renditions.audioBitrateBps),
+        subtitleBytes = bytesFor(renditions.subtitleBitrateBps),
+    )
+}

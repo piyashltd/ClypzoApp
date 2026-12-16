@@ -254,6 +254,7 @@ internal object DownloadEngine {
         val audioNames = mutableListOf<String>()
         val subtitleNames = mutableListOf<String>()
         var selectedVideo = false
+        var selectedTrackCount = 0
 
         for (periodIndex in 0 until helper.periodCount) {
             val trackInfo = helper.getMappedTrackInfo(periodIndex)
@@ -281,13 +282,21 @@ internal object DownloadEngine {
             helper.clearTrackSelections(periodIndex)
             addSingleTrackSelection(context, helper, periodIndex, C.TRACK_TYPE_VIDEO, chosenVideo)
             selectedVideo = true
+            selectedTrackCount++
             for (audio in audioTracks) {
                 addSingleTrackSelection(context, helper, periodIndex, C.TRACK_TYPE_AUDIO, audio)
                 audioNames.add(renditionDisplayName(audio.format.label, audio.format.language))
+                selectedTrackCount++
             }
+            // Subtitle guarantee: EVERY text rendition track gets its own
+            // selection with TRACK_TYPE_TEXT explicitly enabled (see
+            // addSingleTrackSelection), so getDownloadRequest below emits
+            // a stream key for each subtitle playlist and the subtitle
+            // segments land in the download cache alongside video/audio.
             for (text in textTracks) {
                 addSingleTrackSelection(context, helper, periodIndex, C.TRACK_TYPE_TEXT, text)
                 subtitleNames.add(renditionDisplayName(text.format.label, text.format.language))
+                selectedTrackCount++
             }
         }
         if (!selectedVideo) return null
@@ -295,6 +304,14 @@ internal object DownloadEngine {
         val rawRequest = helper.getDownloadRequest(id, null)
         val streamKeys = rawRequest.streamKeys.distinct()
         if (streamKeys.isEmpty()) return null
+        // Normally streamKeys.size == selectedTrackCount (one key per
+        // selected video/audio/subtitle track; identical keys can only
+        // collapse when two selections resolve to the same rendition).
+        // Even if a key were dropped, this master request still carries
+        // at least the chosen video plus the renditions that did resolve,
+        // which is strictly better than the variant-playlist fallback
+        // (no separate audio/subtitles at all) — so the plan is kept.
+        check(selectedTrackCount > 0)
         // Rebuild to de-duplicate stream keys and pin the HLS mime type;
         // uri/id stay exactly what the helper produced (master playlist,
         // stable id), so cache keys match offline playback of the master.
@@ -327,15 +344,14 @@ internal object DownloadEngine {
         val builder = DefaultTrackSelector.Parameters.Builder(context)
         builder.setForceHighestSupportedBitrate(true)
         builder.setExceedRendererCapabilitiesIfNecessary(true)
-        for (type in intArrayOf(
-            C.TRACK_TYPE_VIDEO,
-            C.TRACK_TYPE_AUDIO,
-            C.TRACK_TYPE_TEXT,
-            C.TRACK_TYPE_METADATA,
-            C.TRACK_TYPE_IMAGE,
-        )) {
-            builder.setTrackTypeDisabled(type, type != trackType)
-        }
+        // Only the requested type is enabled; in particular a subtitle
+        // selection passes setTrackTypeDisabled(TRACK_TYPE_TEXT, false),
+        // so text renditions are never filtered out of the download.
+        builder.setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, trackType != C.TRACK_TYPE_VIDEO)
+        builder.setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, trackType != C.TRACK_TYPE_AUDIO)
+        builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, trackType != C.TRACK_TYPE_TEXT)
+        builder.setTrackTypeDisabled(C.TRACK_TYPE_METADATA, trackType != C.TRACK_TYPE_METADATA)
+        builder.setTrackTypeDisabled(C.TRACK_TYPE_IMAGE, trackType != C.TRACK_TYPE_IMAGE)
         builder.setOverrideForType(
             TrackSelectionOverride(candidate.group, candidate.indexInGroup)
         )

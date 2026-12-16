@@ -29,7 +29,6 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -72,21 +71,18 @@ import java.util.concurrent.TimeUnit
 
 private data class QualityOption(
     val label: String,
+    /** Bitrate label, e.g. "2.5 Mbps" ("" when unknown). */
     val detail: String,
     val variantUrl: String?,
-    /** Estimated size for ONE episode/movie at this quality, if known. */
-    val estimatedBytes: Long?,
+    /**
+     * Estimated size for ONE episode/movie at this quality, if known:
+     * chosen video variant + ALL audio renditions + ALL subtitle
+     * renditions (see [estimateDownloadSize]). Episode rows, the sheet
+     * total, the Download button and the storage check all use
+     * [DownloadSizeEstimate.totalBytes], never the video part alone.
+     */
+    val sizeEstimate: DownloadSizeEstimate?,
     val height: Int? = null,
-)
-
-/**
- * Audio/subtitle renditions declared in the master playlist
- * (`EXT-X-MEDIA`), as display names. Every one of them is included in the
- * download, whichever video quality is picked.
- */
-private data class RenditionInfo(
-    val audioLanguages: List<String> = emptyList(),
-    val subtitleLanguages: List<String> = emptyList(),
 )
 
 private data class QualityProbe(
@@ -114,9 +110,13 @@ private const val STATE_FAILED = 4
  * Qualities are probed from the current season's first episode master
  * playlist; the caller resolves the same quality for every selected episode.
  * The master playlist's `EXT-X-MEDIA` audio/subtitle renditions are shown
- * as "Included in download" chips — all of them are downloaded with the
- * chosen quality (the repository re-discovers them per episode when it
- * prepares each master playlist, so no signature change is needed here).
+ * as "Included in download" chips, audio and subtitles in separate rows —
+ * all of them are downloaded with the chosen quality (the repository
+ * re-discovers them per episode when it prepares each master playlist, so
+ * no signature change is needed here). Sizes are totals: video variant +
+ * every audio rendition + every subtitle rendition, with a per-card
+ * Video/Audio/Total breakdown. While qualities load, shimmer placeholder
+ * cards are shown instead of a spinner.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -198,7 +198,10 @@ fun DownloadSheet(
         loading = true
         error = null
         try {
-            val probe = loadQualityOptions(probeUrl)
+            val probe = loadQualityOptions(
+                probeUrl,
+                durationHintSeconds = parseDurationHintSeconds(templates.firstOrNull()?.duration),
+            )
             val loaded = probe.options
             options = loaded
             renditions = probe.renditions
@@ -222,7 +225,7 @@ fun DownloadSheet(
     }
 
     val selectedQuality = options.firstOrNull { it.label == selectedQualityLabel }
-    val totalBytes = selectedQuality?.estimatedBytes?.let { it * selected.size }
+    val totalBytes = selectedQuality?.sizeEstimate?.totalBytes?.let { it * selected.size }
     val availableBytes = remember {
         runCatching { StatFs(context.filesDir.path).availableBytes }.getOrDefault(Long.MAX_VALUE)
     }
@@ -321,12 +324,32 @@ fun DownloadSheet(
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
             )
+            Text(
+                if (isMovie) {
+                    "Sizes include video + all audio + subtitles"
+                } else {
+                    "Sizes are per episode: video + all audio + subtitles"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Spacer(Modifier.height(8.dp))
             when {
-                loading -> Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(22.dp))
-                    Spacer(Modifier.width(12.dp))
-                    Text("Loading qualities…")
+                loading -> Column {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        repeat(3) {
+                            DownloadShimmerBox(
+                                modifier = Modifier.size(width = 150.dp, height = 118.dp),
+                                cornerRadius = 14.dp,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Loading qualities…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
                 error != null -> {
                     Text(
@@ -349,7 +372,7 @@ fun DownloadSheet(
                         val isSelected = option.label == selectedQualityLabel
                         Column(
                             modifier = Modifier
-                                .width(128.dp)
+                                .width(150.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(
                                     if (isSelected) {
@@ -396,15 +419,47 @@ fun DownloadSheet(
                             }
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                option.detail.ifBlank { "Original stream" } +
-                                    if (!isMovie && option.detail.isNotBlank()) {
-                                        " / episode"
-                                    } else {
-                                        ""
-                                    },
+                                option.detail.ifBlank { "Original stream" },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
                             )
+                            val estimate = option.sizeEstimate
+                            if (estimate != null) {
+                                Spacer(Modifier.height(6.dp))
+                                // Breakdown of the TOTAL: the chosen video
+                                // variant plus every audio/subtitle
+                                // rendition included in the download.
+                                Text(
+                                    "Video ~" + formatBytes(estimate.videoBytes),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                                if (estimate.audioBytes > 0) {
+                                    Text(
+                                        "Audio ~" + formatBytes(estimate.audioBytes),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                    )
+                                }
+                                if (estimate.subtitleBytes > 0) {
+                                    Text(
+                                        "Subtitles ~" + formatBytes(estimate.subtitleBytes),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                    )
+                                }
+                                Text(
+                                    "Total ~" + formatBytes(estimate.totalBytes) +
+                                        if (isMovie) "" else " / episode",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                 }
@@ -413,10 +468,7 @@ fun DownloadSheet(
             // ---- Included audio/subtitle renditions ----
             // All EXT-X-MEDIA renditions are downloaded with whichever
             // quality is picked, so this is information, not a choice.
-            if (!loading && error == null &&
-                (renditions.audioLanguages.isNotEmpty() ||
-                    renditions.subtitleLanguages.isNotEmpty())
-            ) {
+            if (!loading && error == null && renditions.hasAnyRendition) {
                 Spacer(Modifier.height(14.dp))
                 Text(
                     "Included in download",
@@ -424,25 +476,17 @@ fun DownloadSheet(
                     fontWeight = FontWeight.Bold,
                 )
                 Spacer(Modifier.height(8.dp))
-                val chips = renditions.audioLanguages.map { "Audio: $it" } +
-                    renditions.subtitleLanguages.map { "Subtitles: $it" }
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(chips, key = { it }) { chip ->
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                        ) {
-                            Text(
-                                chip,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
+                IncludedRenditionRow(
+                    label = "Audio",
+                    languages = renditions.audioLanguages,
+                    emptyText = "No separate audio tracks",
+                )
+                Spacer(Modifier.height(6.dp))
+                IncludedRenditionRow(
+                    label = "Subtitles",
+                    languages = renditions.subtitleLanguages,
+                    emptyText = "No separate subtitle tracks",
+                )
             }
 
             // ---- Episode checklist ----
@@ -541,7 +585,7 @@ fun DownloadSheet(
                                 if (template.duration.isNotBlank()) {
                                     subParts.add(template.duration)
                                 }
-                                selectedQuality?.estimatedBytes?.let { bytes ->
+                                selectedQuality?.sizeEstimate?.totalBytes?.let { bytes ->
                                     subParts.add("~" + formatBytes(bytes))
                                 }
                                 when {
@@ -574,7 +618,10 @@ fun DownloadSheet(
                                         progress = {
                                             (entry.percent / 100f).coerceIn(0f, 1f)
                                         },
-                                        modifier = Modifier.fillMaxWidth(0.85f),
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.85f)
+                                            .height(3.dp)
+                                            .clip(RoundedCornerShape(2.dp)),
                                     )
                                 }
                             }
@@ -742,20 +789,27 @@ private fun DownloadRequestData.episodeKey(): String =
  * Fetch + parse the master playlist: video variants plus every
  * `EXT-X-MEDIA` audio/subtitle rendition (all included in the download).
  * For each variant (capped) also fetch the variant playlist and sum EXTINF
- * durations so we can estimate the download size as bitrate * duration / 8.
- * Every extra fetch fails gracefully: the option is still shown, just
- * without a size. The estimate covers the video variant only; separate
- * audio renditions add a little on top.
+ * durations so the size can be estimated as bitrate * duration / 8, where
+ * the bitrate is the TOTAL: chosen video variant + ALL audio renditions +
+ * ALL subtitle renditions (declared `BANDWIDTH` when present, otherwise
+ * 128 kbps per audio track / 8 kbps per subtitle track — see
+ * [parseMasterRenditions]). [durationHintSeconds] (from the API duration
+ * string) is only a fallback when a variant playlist cannot be fetched or
+ * has no EXTINF. Every extra fetch fails gracefully: the option is still
+ * shown, just without a size.
  */
-private suspend fun loadQualityOptions(m3u8Url: String): QualityProbe =
+private suspend fun loadQualityOptions(
+    m3u8Url: String,
+    durationHintSeconds: Double?,
+): QualityProbe =
     withContext(Dispatchers.IO) {
         val playlist = fetchText(m3u8Url)
-        val renditions = parseRenditions(playlist)
+        val renditions = parseMasterRenditions(playlist)
         val variants = parseMasterPlaylist(playlist, m3u8Url)
         if (variants.isEmpty()) {
             return@withContext QualityProbe(
                 options = listOf(
-                    QualityOption(label = "Original", detail = "", variantUrl = null, estimatedBytes = null)
+                    QualityOption(label = "Original", detail = "", variantUrl = null, sizeEstimate = null)
                 ),
                 renditions = renditions,
             )
@@ -782,27 +836,27 @@ private suspend fun loadQualityOptions(m3u8Url: String): QualityProbe =
                 baseLabel
             }
 
-            val detailParts = mutableListOf<String>()
-            if (mbps != null && mbps > 0) {
-                detailParts.add(String.format(Locale.US, "%.1f Mbps", mbps))
-            }
-            var estimatedBytes: Long? = null
-            if (variant.bandwidth != null && variant.bandwidth > 0) {
-                val durationSeconds = runCatching {
+            val durationSeconds = if (variant.bandwidth != null && variant.bandwidth > 0) {
+                runCatching {
                     val variantPlaylist = fetchText(variant.url)
                     sumExtInfSeconds(variantPlaylist)
-                }.getOrNull()
-                if (durationSeconds != null && durationSeconds > 0) {
-                    estimatedBytes =
-                        (variant.bandwidth.toDouble() * durationSeconds / 8.0).toLong()
-                    detailParts.add("~" + formatBytes(estimatedBytes))
-                }
+                }.getOrNull() ?: durationHintSeconds
+            } else {
+                null
             }
             QualityOption(
                 label = label,
-                detail = detailParts.joinToString(" · "),
+                detail = if (mbps != null && mbps > 0) {
+                    String.format(Locale.US, "%.1f Mbps", mbps)
+                } else {
+                    ""
+                },
                 variantUrl = variant.url,
-                estimatedBytes = estimatedBytes,
+                sizeEstimate = estimateDownloadSize(
+                    videoBitrateBps = variant.bandwidth,
+                    renditions = renditions,
+                    durationSeconds = durationSeconds,
+                ),
                 height = variant.height,
             )
         }
@@ -810,40 +864,6 @@ private suspend fun loadQualityOptions(m3u8Url: String): QualityProbe =
     }
 
 private const val MAX_VARIANTS = 10
-
-/**
- * Parse `EXT-X-MEDIA` audio/subtitle renditions from a master playlist
- * into display names, e.g.
- * `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="Hindi",LANGUAGE="hi",URI="hi.m3u8"`.
- * Closed captions are skipped (in-band, no playlist of their own).
- * Renditions are de-duplicated by display name: two Hindi audio tracks
- * (stereo + 5.1) still show one "Audio: Hindi" chip, though both tracks
- * are downloaded.
- */
-private fun parseRenditions(playlist: String): RenditionInfo {
-    val audio = mutableListOf<String>()
-    val subtitles = mutableListOf<String>()
-    for (rawLine in playlist.lines()) {
-        val line = rawLine.trim()
-        if (!line.startsWith("#EXT-X-MEDIA:")) continue
-        val attrs = line.substringAfter(':', "")
-        val type = Regex("""(?:^|,)TYPE=([^,]+)""")
-            .find(attrs)?.groupValues?.get(1)?.trim()?.uppercase(Locale.US)
-            ?: continue
-        if (type != "AUDIO" && type != "SUBTITLES") continue
-        val name = Regex("""(?:^|,)NAME="([^"]*)"""")
-            .find(attrs)?.groupValues?.get(1)
-        val language = Regex("""(?:^|,)LANGUAGE="([^"]*)"""")
-            .find(attrs)?.groupValues?.get(1)
-        val displayName = renditionDisplayName(name, language)
-        if (displayName.isEmpty()) continue
-        if (type == "AUDIO") audio.add(displayName) else subtitles.add(displayName)
-    }
-    return RenditionInfo(
-        audioLanguages = distinctRenditionNames(audio),
-        subtitleLanguages = distinctRenditionNames(subtitles),
-    )
-}
 
 private data class RawVariant(
     val url: String,
@@ -923,4 +943,77 @@ private fun fetchText(url: String): String {
         }
         return response.body?.string() ?: throw IOException("Empty playlist")
     }
+}
+
+/**
+ * One "Included in download" row: a fixed label ("Audio" / "Subtitles")
+ * plus one chip per language, or [emptyText] when the master playlist
+ * declares no rendition of that type. All listed renditions are
+ * downloaded with whichever quality is picked; this is information, not
+ * a choice.
+ */
+@Composable
+private fun IncludedRenditionRow(
+    label: String,
+    languages: List<String>,
+    emptyText: String,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(72.dp),
+            maxLines = 1,
+        )
+        if (languages.isEmpty()) {
+            Text(
+                emptyText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        } else {
+            // weight(1f) bounds the LazyRow width inside the Row.
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                items(languages, key = { it }) { language ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            language,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Parse an API duration string ("1h 5m", "45m", "90s") into seconds, for
+ * use only as a size-estimate fallback. Returns null when nothing usable
+ * is found or the value is implausible (> 24h).
+ */
+private fun parseDurationHintSeconds(duration: String?): Double? {
+    val text = duration?.trim()?.lowercase(Locale.US).orEmpty()
+    if (text.isEmpty()) return null
+    val hours = Regex("""(\d+(?:\.\d+)?)\s*h""").find(text)
+        ?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
+    val minutes = Regex("""(\d+(?:\.\d+)?)\s*m(?!s)""").find(text)
+        ?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
+    val seconds = Regex("""(\d+(?:\.\d+)?)\s*s""").find(text)
+        ?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
+    val total = hours * 3600.0 + minutes * 60.0 + seconds
+    return if (total > 0 && total <= 24 * 60 * 60) total else null
 }

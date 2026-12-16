@@ -1,16 +1,21 @@
-@file:OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:OptIn(
+    androidx.media3.common.util.UnstableApi::class,
+    androidx.compose.material3.ExperimentalMaterial3Api::class,
+)
 
 package com.clypzo.app.player
 
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
 import android.graphics.Typeface
 import android.media.AudioManager
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -27,18 +32,18 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -50,6 +55,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -65,6 +71,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.VolumeUp
@@ -75,10 +82,14 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -116,12 +127,14 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.Tracks
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.clypzo.app.download.DownloadEngine
@@ -251,7 +264,36 @@ object PlayerHandoff {
     }
 }
 
-private enum class PlayerMenu { NONE, QUALITY, AUDIO, SUBTITLES, SPEED }
+private enum class PlayerSettingsTab(val label: String) {
+    QUALITY("Quality"),
+    AUDIO("Audio"),
+    SUBTITLES("Subtitles"),
+    SPEED("Speed"),
+    RESIZE("Resize"),
+}
+
+private enum class SubtitleColor(val label: String, val argb: Int) {
+    WHITE("White", 0xFFFFFFFF.toInt()),
+    YELLOW("Yellow", 0xFFFFFF00.toInt()),
+}
+
+private enum class SubtitleBackground(val label: String) {
+    NONE("None"),
+    SHADOW("Shadow"),
+    BOX("Box"),
+}
+
+private enum class ResizeModeOption(
+    val label: String,
+    val sublabel: String,
+    val aspectRatio: Float?,
+) {
+    FIT("Fit", "Whole video, black bars if needed", null),
+    CROP("Crop", "Fill the screen, edges may be cut", null),
+    FILL("Fill", "Stretch to fill the screen", null),
+    RATIO_16_9("16:9", "Force a 16:9 frame", 16f / 9f),
+    RATIO_4_3("4:3", "Force a 4:3 frame", 4f / 3f),
+}
 
 private enum class GestureIndicator { NONE, BRIGHTNESS, VOLUME }
 
@@ -277,12 +319,16 @@ private class PlaybackSession(
  * Always enters landscape + immersive with short-edges cutout layout and
  * restores orientation, system bars, cutout mode and brightness on exit.
  * [PlayerView] runs with `useController = false`; every control is Compose:
- * gradient top/bottom bars, center -10/play/+10, seek bar with times, value
- * chips (quality/audio/subtitles/speed) opening track menus backed by
- * [DefaultTrackSelector] (works for online and downloaded playback alike),
- * lock mode, brightness/volume edge swipes, accumulating double-tap skip,
- * hold-for-2x, Next Episode, error + Retry, buffering spinner and 3s
- * auto-hide. No toasts.
+ * gradient-only top/bottom bars (back+title+lock; seek bar, then
+ * Play/Next/Quality/Audio/CC/Speed/Resize/Settings), center -10/play/+10,
+ * fading controls, and a settings bottom sheet with
+ * Quality/Audio/Subtitles/Speed/Resize checkmark tabs backed by
+ * [DefaultTrackSelector] (works for online and downloaded playback alike).
+ * Subtitles are force-enabled (saved/Bangla/English/first) unless the user
+ * persisted Off, with persisted size/color/background style; resize
+ * Fit/Crop/Fill/16:9/4:3 is persisted too. Lock mode, brightness/volume
+ * edge swipes, accumulating double-tap skip, hold-for-2x, Next Episode,
+ * error + Retry, buffering spinner and 3s auto-hide. No toasts.
  *
  * The original four parameters keep their meaning, so existing callers
  * (inline fullscreen, Downloads play) compile unchanged. The optional
@@ -312,9 +358,7 @@ fun PlayerScreen(
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
-    val prefs = remember(context) {
-        context.getSharedPreferences("clypzo_player", Context.MODE_PRIVATE)
-    }
+    val prefs = remember(context) { playerPrefs(context) }
     val audioManager = remember(context) {
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     }
@@ -350,13 +394,48 @@ fun PlayerScreen(
         mutableFloatStateOf(if (saved in SPEED_OPTIONS) saved else 1f)
     }
     var subtitleSize by remember {
-        val saved = prefs.getString("subtitle_size", SubtitleSize.MEDIUM.name)
         mutableStateOf(
-            SubtitleSize.entries.firstOrNull { it.name == saved } ?: SubtitleSize.MEDIUM
+            loadEnumPref(prefs, "subtitle_size", SubtitleSize.entries, SubtitleSize.MEDIUM)
+        )
+    }
+    var subtitleColor by remember {
+        mutableStateOf(
+            loadEnumPref(prefs, "subtitle_color", SubtitleColor.entries, SubtitleColor.WHITE)
+        )
+    }
+    var subtitleBackground by remember {
+        mutableStateOf(
+            loadEnumPref(
+                prefs, "subtitle_background",
+                SubtitleBackground.entries, SubtitleBackground.NONE,
+            )
+        )
+    }
+    // Persisted user choice: subtitles stay off across sessions only when the
+    // user explicitly picked Off; otherwise a track is force-enabled below.
+    var subtitlesOffPref by remember {
+        mutableStateOf(prefs.getBoolean(PREF_SUBTITLES_OFF, false))
+    }
+    var subtitleLanguage by remember {
+        mutableStateOf(
+            prefs.getString(PREF_SUBTITLE_LANGUAGE, null)?.let { normalizedLanguage(it) }
+        )
+    }
+    var resizeMode by remember {
+        mutableStateOf(
+            loadEnumPref(prefs, "resize_mode", ResizeModeOption.entries, ResizeModeOption.FIT)
         )
     }
 
-    val trackSelector = remember { DefaultTrackSelector(context) }
+    val trackSelector = remember {
+        DefaultTrackSelector(context).apply {
+            // Without this, DefaultTrackSelector often selects NO text track
+            // (no preferred language + selectTextByDefault=false), which is
+            // why subtitles never showed. Prefer saved/Bangla/English, allow
+            // undetermined-language tracks, and honor a persisted Off.
+            setParameters(buildUponParameters().configureClypzoTrackSelection(prefs))
+        }
+    }
     val player = remember(m3u8Url, downloadId) {
         buildPlayer(
             context = context,
@@ -392,11 +471,12 @@ fun PlayerScreen(
         mutableStateOf<String?>(null)
     }
     var tracksVersion by remember { mutableIntStateOf(0) }
+    var lastSubtitleForceKey by remember { mutableStateOf<String?>(null) }
     var pendingVideoHeight by remember { mutableStateOf<Int?>(null) }
 
     var controlsVisible by remember { mutableStateOf(true) }
     var interactionTick by remember { mutableIntStateOf(0) }
-    var openMenu by remember { mutableStateOf(PlayerMenu.NONE) }
+    var settingsTab by remember { mutableStateOf<PlayerSettingsTab?>(null) }
     var locked by remember { mutableStateOf(false) }
 
     // Double-tap skip accumulation.
@@ -423,7 +503,6 @@ fun PlayerScreen(
         if (index >= 0) episodes.getOrNull(index + 1) else null
     }
     val hasNextEpisode = onNextEpisode != null || nextHandoffEpisode != null
-    val nextLabel = nextHandoffEpisode?.title ?: nextEpisodeTitle
     val isBuffering = playbackState == Player.STATE_BUFFERING && errorMessage == null
     val isEnded = playbackState == Player.STATE_ENDED
 
@@ -514,17 +593,13 @@ fun PlayerScreen(
             return
         }
         if (next == null) return
-        try {
-            // Overrides reference the old episode's track groups. Clear them;
-            // preferred audio/subtitle languages and the quality cap survive,
-            // and the chosen quality height is re-applied when tracks arrive.
-            val builder = trackSelector.buildUponParameters()
-            builder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-            builder.clearOverridesOfType(C.TRACK_TYPE_AUDIO)
-            builder.clearOverridesOfType(C.TRACK_TYPE_TEXT)
-            trackSelector.setParameters(builder)
-        } catch (_: Exception) {
-        }
+        // Overrides reference the old episode's track groups. Clear them;
+        // preferred audio/subtitle languages, the persisted subtitle Off
+        // choice and the quality cap survive, the chosen quality height is
+        // re-applied when tracks arrive, and a subtitle track is
+        // force-enabled again for the new episode (unless Off).
+        clearTrackOverrides(player)
+        lastSubtitleForceKey = null
         errorMessage = null
         scrubPositionMs = null
         positionMs = 0L
@@ -555,72 +630,48 @@ fun PlayerScreen(
         // override does not loop. If no exact height exists in this episode,
         // pendingVideoHeight stays set and the max-size cap still applies.
         pendingVideoHeight = null
-        try {
-            val builder = trackSelector.buildUponParameters()
-            builder.setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
-            builder.setOverrideForType(
-                TrackSelectionOverride(option.group.mediaTrackGroup, option.indexInGroup)
-            )
-            trackSelector.setParameters(builder)
-        } catch (_: Exception) {
-        }
+        selectTrack(player, option)
     }
 
     fun applyTrackOverride(option: TrackOption) {
-        try {
-            val builder = trackSelector.buildUponParameters()
-            builder.setTrackTypeDisabled(option.type, false)
-            builder.setOverrideForType(
-                TrackSelectionOverride(option.group.mediaTrackGroup, option.indexInGroup)
-            )
-            when (option.type) {
-                C.TRACK_TYPE_VIDEO -> {
-                    pendingVideoHeight = option.format.height.takeIf { it > 0 }
-                    if (option.format.width > 0 && option.format.height > 0) {
-                        builder.setMaxVideoSize(option.format.width, option.format.height)
-                    }
-                }
-                C.TRACK_TYPE_AUDIO ->
-                    option.format.language?.let { builder.setPreferredAudioLanguage(it) }
-                C.TRACK_TYPE_TEXT ->
-                    option.format.language?.let { builder.setPreferredTextLanguage(it) }
+        selectTrack(player, option)
+        when (option.type) {
+            C.TRACK_TYPE_VIDEO ->
+                pendingVideoHeight = option.format.height.takeIf { it > 0 }
+            C.TRACK_TYPE_AUDIO -> normalizedLanguage(option.format.language)?.let {
+                prefs.edit().putString(PREF_AUDIO_LANGUAGE, it).apply()
             }
-            trackSelector.setParameters(builder)
-        } catch (_: Exception) {
-            // Track vanished between listing and tapping; ignore.
+            C.TRACK_TYPE_TEXT -> {
+                subtitlesOffPref = false
+                subtitleLanguage = normalizedLanguage(option.format.language)
+                prefs.edit()
+                    .putBoolean(PREF_SUBTITLES_OFF, false)
+                    .putString(PREF_SUBTITLE_LANGUAGE, subtitleLanguage)
+                    .apply()
+            }
         }
         tracksVersion++
-        openMenu = PlayerMenu.NONE
+        settingsTab = null
         pokeControls()
     }
 
     fun applyAuto(type: Int) {
-        try {
-            val builder = trackSelector.buildUponParameters()
-            builder.clearOverridesOfType(type)
-            builder.setTrackTypeDisabled(type, false)
-            if (type == C.TRACK_TYPE_VIDEO) {
-                builder.clearVideoSizeConstraints()
-                pendingVideoHeight = null
-            }
-            trackSelector.setParameters(builder)
-        } catch (_: Exception) {
+        applyAutoTrack(player, type)
+        if (type == C.TRACK_TYPE_VIDEO) pendingVideoHeight = null
+        if (type == C.TRACK_TYPE_AUDIO) {
+            prefs.edit().remove(PREF_AUDIO_LANGUAGE).apply()
         }
         tracksVersion++
-        openMenu = PlayerMenu.NONE
+        settingsTab = null
         pokeControls()
     }
 
     fun applySubtitlesOff() {
-        try {
-            val builder = trackSelector.buildUponParameters()
-            builder.clearOverridesOfType(C.TRACK_TYPE_TEXT)
-            builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-            trackSelector.setParameters(builder)
-        } catch (_: Exception) {
-        }
+        applySubtitlesOffTrack(player)
+        subtitlesOffPref = true
+        prefs.edit().putBoolean(PREF_SUBTITLES_OFF, true).apply()
         tracksVersion++
-        openMenu = PlayerMenu.NONE
+        settingsTab = null
         pokeControls()
     }
 
@@ -631,21 +682,41 @@ fun PlayerScreen(
         } catch (_: Exception) {
         }
         prefs.edit().putFloat("playback_speed", option).apply()
-        openMenu = PlayerMenu.NONE
+        settingsTab = null
         pokeControls()
     }
 
+    // Style rows keep the sheet open so size/color/background can be combined.
     fun applySubtitleSize(option: SubtitleSize) {
         subtitleSize = option
         prefs.edit().putString("subtitle_size", option.name).apply()
+        resetHideTimer()
+    }
+
+    fun applySubtitleColor(option: SubtitleColor) {
+        subtitleColor = option
+        prefs.edit().putString("subtitle_color", option.name).apply()
+        resetHideTimer()
+    }
+
+    fun applySubtitleBackground(option: SubtitleBackground) {
+        subtitleBackground = option
+        prefs.edit().putString("subtitle_background", option.name).apply()
+        resetHideTimer()
+    }
+
+    fun applyResizeMode(option: ResizeModeOption) {
+        resizeMode = option
+        prefs.edit().putString("resize_mode", option.name).apply()
+        settingsTab = null
         pokeControls()
     }
 
     // ---- tap / double-tap logic ----
 
     fun executeSingleTap() {
-        if (openMenu != PlayerMenu.NONE) {
-            openMenu = PlayerMenu.NONE
+        if (settingsTab != null) {
+            settingsTab = null
             pokeControls()
         } else {
             controlsVisible = !controlsVisible
@@ -791,13 +862,16 @@ fun PlayerScreen(
             override fun onPlayerError(error: PlaybackException) {
                 errorMessage = error.message ?: "Playback error"
                 controlsVisible = true
-                openMenu = PlayerMenu.NONE
+                settingsTab = null
                 locked = false
             }
 
             override fun onTracksChanged(tracks: Tracks) {
                 tracksVersion++
                 applyPendingQuality()
+                lastSubtitleForceKey = ensureSubtitleTrackSelected(
+                    player, subtitlesOffPref, subtitleLanguage, lastSubtitleForceKey,
+                )
             }
 
             override fun onPlaybackStateChanged(state: Int) {
@@ -911,6 +985,9 @@ fun PlayerScreen(
                 durationMs = player.duration
                 playbackState = player.playbackState
                 isPlaying = player.isPlaying
+                lastSubtitleForceKey = ensureSubtitleTrackSelected(
+                    player, subtitlesOffPref, subtitleLanguage, lastSubtitleForceKey,
+                )
             } catch (_: Exception) {
                 break
             }
@@ -919,10 +996,18 @@ fun PlayerScreen(
     }
 
     // Auto-hide controls after 3s while playing with no menu open.
-    LaunchedEffect(controlsVisible, interactionTick, isPlaying, openMenu, locked) {
-        if (controlsVisible && isPlaying && openMenu == PlayerMenu.NONE && !locked) {
+    LaunchedEffect(controlsVisible, interactionTick, isPlaying, settingsTab, locked) {
+        if (controlsVisible && isPlaying && settingsTab == null && !locked) {
             delay(3_000L)
             controlsVisible = false
+        }
+    }
+
+    // The settings sheet is a dialog and can bring the system bars back;
+    // re-hide them whenever it closes so playback stays immersive.
+    LaunchedEffect(settingsTab) {
+        if (settingsTab == null) {
+            activity?.let { setSystemBarsVisible(it, visible = false) }
         }
     }
 
@@ -953,31 +1038,21 @@ fun PlayerScreen(
         }
     }
 
-    // Subtitle appearance (style + text size from the subtitles menu).
-    LaunchedEffect(playerView, subtitleSize) {
-        val subtitleView = playerView?.subtitleView ?: return@LaunchedEffect
-        try {
-            subtitleView.setApplyEmbeddedStyles(false)
-            subtitleView.setApplyEmbeddedFontSizes(false)
-            subtitleView.setStyle(
-                CaptionStyleCompat(
-                    android.graphics.Color.WHITE,
-                    android.graphics.Color.TRANSPARENT,
-                    android.graphics.Color.TRANSPARENT,
-                    CaptionStyleCompat.EDGE_TYPE_OUTLINE,
-                    android.graphics.Color.BLACK,
-                    Typeface.DEFAULT,
-                )
-            )
-            subtitleView.setFractionalTextSize(subtitleSize.fraction)
-        } catch (_: Exception) {
-        }
+    // Subtitle appearance (size/color/background from the subtitles tab);
+    // lifted above the bottom bar while controls are visible.
+    LaunchedEffect(
+        playerView, subtitleSize, subtitleColor, subtitleBackground, controlsVisible,
+    ) {
+        applySubtitleStyle(
+            playerView, subtitleSize, subtitleColor, subtitleBackground,
+            liftAboveControls = controlsVisible,
+        )
     }
 
     BackHandler {
         when {
-            openMenu != PlayerMenu.NONE -> {
-                openMenu = PlayerMenu.NONE
+            settingsTab != null -> {
+                settingsTab = null
                 pokeControls()
             }
             locked -> {
@@ -1001,25 +1076,9 @@ fun PlayerScreen(
     val selectedText = remember(player, tracksVersion) {
         selectedFormat(player, C.TRACK_TYPE_TEXT)
     }
-    val subtitlesOff = remember(trackSelector, tracksVersion) {
-        isTrackTypeDisabled(trackSelector, C.TRACK_TYPE_TEXT)
-    }
-    val qualityChip = selectedVideo?.let { format ->
-        if (format.height > 0) "${format.height}p" else null
-    } ?: "Quality"
-    val audioChip = selectedAudio?.let { format ->
-        languageCode(format.language)
-            ?: format.label?.takeIf { it.isNotBlank() }?.take(12)
-    } ?: "Audio"
-    val subtitleChip = when {
-        subtitlesOff -> "CC Off"
-        selectedText != null -> "CC " + (
-            languageCode(selectedText.language)
-                ?: selectedText.label?.takeIf { it.isNotBlank() }?.take(8)
-                ?: "On"
-            )
-        else -> "CC"
-    }
+    val qualityChip = qualityChipLabel(selectedVideo)
+    val audioChip = audioChipLabel(selectedAudio)
+    val subtitleChip = subtitleChipLabel(subtitlesOffPref, selectedText)
 
     val displayPositionMs = scrubPositionMs ?: positionMs
     val seekFraction = if (durationMs != C.TIME_UNSET && durationMs > 0) {
@@ -1033,26 +1092,50 @@ fun PlayerScreen(
             .fillMaxSize()
             .background(Color.Black),
     ) {
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    this.player = player
-                    useController = false
-                    keepScreenOn = true
-                    layoutParams = FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                    )
-                    playerView = this
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val ratio = resizeMode.aspectRatio
+            val videoModifier = if (ratio == null) {
+                Modifier.fillMaxSize()
+            } else {
+                // Largest box of the forced ratio that fits the screen.
+                val screenRatio = if (maxHeight.value > 0f) {
+                    maxWidth.value / maxHeight.value
+                } else {
+                    ratio
                 }
-            },
-            update = { view ->
-                view.player = player
-                playerView = view
-            },
-            onRelease = { view -> view.player = null },
-            modifier = Modifier.fillMaxSize(),
-        )
+                if (screenRatio > ratio) {
+                    Modifier.height(maxHeight).width(maxHeight * ratio)
+                } else {
+                    Modifier.width(maxWidth).height(maxWidth / ratio)
+                }
+            }
+            Box(modifier = Modifier.align(Alignment.Center).then(videoModifier)) {
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            this.player = player
+                            useController = false
+                            keepScreenOn = true
+                            this.resizeMode = resizeMode.playerViewResizeMode()
+                            subtitleView?.visibility = View.VISIBLE
+                            layoutParams = FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                            )
+                            playerView = this
+                        }
+                    },
+                    update = { view ->
+                        view.player = player
+                        view.resizeMode = resizeMode.playerViewResizeMode()
+                        view.subtitleView?.visibility = View.VISIBLE
+                        playerView = view
+                    },
+                    onRelease = { view -> view.player = null },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
 
         // Gesture layer: tap / double-tap skip / hold 2x / edge swipes.
         // Sits under the controls, so buttons and the seek bar win touches;
@@ -1085,11 +1168,11 @@ fun PlayerScreen(
                             // or the error overlay belong to those controls,
                             // not to the video gestures.
                             val inControlZone =
-                                openMenu != PlayerMenu.NONE ||
+                                settingsTab != null ||
                                     errorMessage != null ||
                                     (controlsVisible && (
                                         startY < 76.dp.toPx() ||
-                                            startY > size.height - 118.dp.toPx() ||
+                                            startY > size.height - 140.dp.toPx() ||
                                             (abs(startX - size.width / 2f) <
                                                 140.dp.toPx() &&
                                                 abs(startY - size.height / 2f) <
@@ -1327,8 +1410,8 @@ fun PlayerScreen(
         // Top gradient bar: back + title + lock.
         AnimatedVisibility(
             visible = showControls,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(tween(durationMillis = 250)),
+            exit = fadeOut(tween(durationMillis = 250)),
             modifier = Modifier.align(Alignment.TopStart),
         ) {
             Box(
@@ -1369,7 +1452,7 @@ fun PlayerScreen(
                         onClick = {
                             pokeControls()
                             locked = true
-                            openMenu = PlayerMenu.NONE
+                            settingsTab = null
                         }
                     ) {
                         Icon(
@@ -1385,8 +1468,8 @@ fun PlayerScreen(
         // Center controls: -10 / play-pause (buffering ring) / +10.
         AnimatedVisibility(
             visible = showControls,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(tween(durationMillis = 250)),
+            exit = fadeOut(tween(durationMillis = 250)),
             modifier = Modifier.align(Alignment.Center),
         ) {
             Row(
@@ -1472,14 +1555,14 @@ fun PlayerScreen(
         // Bottom gradient bar: seek + times, then value chips / Next Episode.
         AnimatedVisibility(
             visible = showControls,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(tween(durationMillis = 250)),
+            exit = fadeOut(tween(durationMillis = 250)),
             modifier = Modifier.align(Alignment.BottomStart),
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(132.dp)
+                    .height(140.dp)
                     .background(
                         Brush.verticalGradient(
                             listOf(Color.Transparent, Color.Black.copy(alpha = 0.75f))
@@ -1546,8 +1629,35 @@ fun PlayerScreen(
                     Spacer(modifier = Modifier.height(4.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        IconButton(
+                            onClick = { togglePlayPause() },
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.45f))
+                                .border(
+                                    width = 1.dp,
+                                    color = Color.White.copy(alpha = 0.2f),
+                                    shape = CircleShape,
+                                ),
+                        ) {
+                            Icon(
+                                when {
+                                    isEnded -> Icons.Filled.Replay
+                                    isPlaying -> Icons.Filled.Pause
+                                    else -> Icons.Filled.PlayArrow
+                                },
+                                contentDescription = when {
+                                    isEnded -> "Replay"
+                                    isPlaying -> "Pause"
+                                    else -> "Play"
+                                },
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
                         if (hasNextEpisode) {
                             ValueChip(
                                 label = "Next Ep",
@@ -1561,21 +1671,8 @@ fun PlayerScreen(
                                 },
                                 onClick = { playNextEpisode() },
                             )
-                            if (!nextLabel.isNullOrBlank()) {
-                                Text(
-                                    text = nextLabel,
-                                    color = Color.White.copy(alpha = 0.75f),
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            } else {
-                                Spacer(modifier = Modifier.weight(1f))
-                            }
-                        } else {
-                            Spacer(modifier = Modifier.weight(1f))
                         }
+                        Spacer(modifier = Modifier.weight(1f))
                         ValueChip(
                             label = qualityChip,
                             icon = {
@@ -1587,7 +1684,7 @@ fun PlayerScreen(
                                 )
                             },
                             onClick = {
-                                openMenu = PlayerMenu.QUALITY
+                                settingsTab = PlayerSettingsTab.QUALITY
                                 pokeControls()
                             },
                         )
@@ -1602,7 +1699,7 @@ fun PlayerScreen(
                                 )
                             },
                             onClick = {
-                                openMenu = PlayerMenu.AUDIO
+                                settingsTab = PlayerSettingsTab.AUDIO
                                 pokeControls()
                             },
                         )
@@ -1617,7 +1714,7 @@ fun PlayerScreen(
                                 )
                             },
                             onClick = {
-                                openMenu = PlayerMenu.SUBTITLES
+                                settingsTab = PlayerSettingsTab.SUBTITLES
                                 pokeControls()
                             },
                         )
@@ -1632,10 +1729,47 @@ fun PlayerScreen(
                                 )
                             },
                             onClick = {
-                                openMenu = PlayerMenu.SPEED
+                                settingsTab = PlayerSettingsTab.SPEED
                                 pokeControls()
                             },
                         )
+                        ValueChip(
+                            label = resizeMode.label,
+                            icon = {
+                                Icon(
+                                    Icons.Filled.AspectRatio,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            },
+                            onClick = {
+                                settingsTab = PlayerSettingsTab.RESIZE
+                                pokeControls()
+                            },
+                        )
+                        IconButton(
+                            onClick = {
+                                settingsTab = PlayerSettingsTab.QUALITY
+                                pokeControls()
+                            },
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.45f))
+                                .border(
+                                    width = 1.dp,
+                                    color = Color.White.copy(alpha = 0.2f),
+                                    shape = CircleShape,
+                                ),
+                        ) {
+                            Icon(
+                                Icons.Filled.Settings,
+                                contentDescription = "Settings",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -1669,177 +1803,36 @@ fun PlayerScreen(
             }
         }
 
-        // Track / speed menu sheet (right side, over a dim scrim).
-        if (openMenu != PlayerMenu.NONE && !locked && errorMessage == null) {
-            val scrimInteraction = remember { MutableInteractionSource() }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.35f))
-                    .clickable(
-                        interactionSource = scrimInteraction,
-                        indication = null,
-                    ) {
-                        openMenu = PlayerMenu.NONE
-                        pokeControls()
-                    },
+        // Settings bottom sheet (Quality/Audio/Subtitles/Speed/Resize tabs).
+        val sheetTab = settingsTab
+        if (sheetTab != null && !locked && errorMessage == null) {
+            PlayerSettingsSheet(
+                tab = sheetTab,
+                showResize = true,
+                trackOptions = trackOptions,
+                selectedVideo = selectedVideo,
+                hasVideoOverride = hasOverride(player, C.TRACK_TYPE_VIDEO),
+                hasAudioOverride = hasOverride(player, C.TRACK_TYPE_AUDIO),
+                subtitlesOff = subtitlesOffPref,
+                speed = speed,
+                subtitleSize = subtitleSize,
+                subtitleColor = subtitleColor,
+                subtitleBackground = subtitleBackground,
+                resizeMode = resizeMode,
+                onTabChange = { settingsTab = it },
+                onDismiss = {
+                    settingsTab = null
+                    pokeControls()
+                },
+                onAuto = { applyAuto(it) },
+                onTrack = { applyTrackOverride(it) },
+                onSubtitlesOff = { applySubtitlesOff() },
+                onSpeed = { applySpeed(it) },
+                onResize = { applyResizeMode(it) },
+                onSubtitleSize = { applySubtitleSize(it) },
+                onSubtitleColor = { applySubtitleColor(it) },
+                onSubtitleBackground = { applySubtitleBackground(it) },
             )
-            Column(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .fillMaxHeight()
-                    .width(340.dp)
-                    .background(Color(0xF2141418))
-                    .windowInsetsPadding(WindowInsets.displayCutout)
-                    .padding(horizontal = 18.dp, vertical = 14.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = when (openMenu) {
-                            PlayerMenu.QUALITY -> "Quality"
-                            PlayerMenu.AUDIO -> "Audio"
-                            PlayerMenu.SUBTITLES -> "Subtitles"
-                            PlayerMenu.SPEED -> "Playback speed"
-                            PlayerMenu.NONE -> ""
-                        },
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f),
-                    )
-                    IconButton(
-                        onClick = {
-                            openMenu = PlayerMenu.NONE
-                            pokeControls()
-                        }
-                    ) {
-                        Icon(
-                            Icons.Filled.Close,
-                            contentDescription = "Close menu",
-                            tint = Color.White,
-                        )
-                    }
-                }
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    when (openMenu) {
-                        PlayerMenu.QUALITY -> {
-                            val options = trackOptions.filter {
-                                it.type == C.TRACK_TYPE_VIDEO
-                            }
-                            if (options.isEmpty()) {
-                                MenuEmptyText("No quality options yet. Wait for the video to load.")
-                            } else {
-                                MenuRow(
-                                    label = "Auto",
-                                    sublabel = selectedVideo
-                                        ?.takeIf { it.height > 0 }
-                                        ?.let { "Now playing ${it.height}p" },
-                                    selected = !hasOverride(
-                                        trackSelector, C.TRACK_TYPE_VIDEO
-                                    ),
-                                    onClick = { applyAuto(C.TRACK_TYPE_VIDEO) },
-                                )
-                                options.forEach { option ->
-                                    MenuRow(
-                                        label = trackLabel(option),
-                                        sublabel = trackSublabel(option),
-                                        selected = option.selected,
-                                        onClick = { applyTrackOverride(option) },
-                                    )
-                                }
-                            }
-                        }
-                        PlayerMenu.AUDIO -> {
-                            val options = trackOptions.filter {
-                                it.type == C.TRACK_TYPE_AUDIO
-                            }
-                            if (options.isEmpty()) {
-                                MenuEmptyText("No audio tracks in this video.")
-                            } else {
-                                MenuRow(
-                                    label = "Auto",
-                                    sublabel = null,
-                                    selected = !hasOverride(
-                                        trackSelector, C.TRACK_TYPE_AUDIO
-                                    ),
-                                    onClick = { applyAuto(C.TRACK_TYPE_AUDIO) },
-                                )
-                                options.forEach { option ->
-                                    MenuRow(
-                                        label = trackLabel(option),
-                                        sublabel = trackSublabel(option),
-                                        selected = option.selected,
-                                        onClick = { applyTrackOverride(option) },
-                                    )
-                                }
-                            }
-                        }
-                        PlayerMenu.SUBTITLES -> {
-                            val options = trackOptions.filter {
-                                it.type == C.TRACK_TYPE_TEXT
-                            }
-                            if (options.isEmpty()) {
-                                MenuEmptyText("No subtitle tracks in this video.")
-                            } else {
-                                MenuRow(
-                                    label = "Off",
-                                    sublabel = null,
-                                    selected = subtitlesOff,
-                                    onClick = { applySubtitlesOff() },
-                                )
-                                MenuRow(
-                                    label = "Auto",
-                                    sublabel = null,
-                                    selected = !subtitlesOff && !hasOverride(
-                                        trackSelector, C.TRACK_TYPE_TEXT
-                                    ),
-                                    onClick = { applyAuto(C.TRACK_TYPE_TEXT) },
-                                )
-                                options.forEach { option ->
-                                    MenuRow(
-                                        label = trackLabel(option),
-                                        sublabel = trackSublabel(option),
-                                        selected = option.selected && !subtitlesOff,
-                                        onClick = { applyTrackOverride(option) },
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(10.dp))
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.15f))
-                            Text(
-                                text = "Text size",
-                                color = Color.White,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(top = 14.dp, bottom = 4.dp),
-                            )
-                            SubtitleSize.entries.forEach { option ->
-                                MenuRow(
-                                    label = option.label,
-                                    sublabel = null,
-                                    selected = option == subtitleSize,
-                                    onClick = { applySubtitleSize(option) },
-                                )
-                            }
-                        }
-                        PlayerMenu.SPEED -> {
-                            SPEED_OPTIONS.forEach { option ->
-                                MenuRow(
-                                    label = formatSpeed(option),
-                                    sublabel = if (option == 1f) "Normal" else null,
-                                    selected = option == speed,
-                                    onClick = { applySpeed(option) },
-                                )
-                            }
-                        }
-                        PlayerMenu.NONE -> Unit
-                    }
-                }
-            }
         }
 
         // Error overlay with Retry.
@@ -1900,9 +1893,13 @@ fun PlayerScreen(
 /**
  * Embedded 16:9 watch player for the detail page. Custom Compose controls
  * (PlayerView controller off): tap to show/hide, double-tap sides to skip
- * 10s, center play/pause, bottom seek bar with times and a fullscreen
- * button that hands off to [PlayerScreen]. The caller owns [player]
- * (creation, media item, release); this only observes and controls it.
+ * 10s, center play/pause, bottom Quality/Audio/CC/Speed chips opening the
+ * same settings bottom sheet as fullscreen, seek bar with times and a
+ * fullscreen button that hands off to [PlayerScreen]. Subtitles are
+ * force-enabled (saved/Bangla/English/first) unless the user persisted Off,
+ * with the same persisted size/color/background style as fullscreen. The
+ * caller owns [player] (creation via [createInlineWatchPlayer], media item,
+ * release); this only observes and controls it.
  */
 @Composable
 fun InlineWatchPlayer(
@@ -1910,6 +1907,8 @@ fun InlineWatchPlayer(
     onFullscreen: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val prefs = remember(context) { playerPrefs(context) }
     var isPlaying by remember(player) { mutableStateOf(false) }
     var playbackState by remember(player) { mutableIntStateOf(Player.STATE_IDLE) }
     var positionMs by remember(player) { mutableLongStateOf(0L) }
@@ -1918,15 +1917,81 @@ fun InlineWatchPlayer(
     var errorMessage by remember(player) { mutableStateOf<String?>(null) }
     var controlsVisible by remember(player) { mutableStateOf(true) }
     var interactionTick by remember(player) { mutableIntStateOf(0) }
+    var tracksVersion by remember(player) { mutableIntStateOf(0) }
+    var lastSubtitleForceKey by remember(player) { mutableStateOf<String?>(null) }
+    var settingsTab by remember(player) { mutableStateOf<PlayerSettingsTab?>(null) }
+    var playerView by remember(player) { mutableStateOf<PlayerView?>(null) }
     var widthPx by remember { mutableIntStateOf(0) }
     var heightPx by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
-    val bottomZonePx = with(density) { 64.dp.toPx() }
+    val bottomZonePx = with(density) { 122.dp.toPx() }
     val centerZonePx = with(density) { 44.dp.toPx() }
+
+    var speed by remember(player) {
+        val saved = prefs.getFloat("playback_speed", 1f)
+        mutableFloatStateOf(if (saved in SPEED_OPTIONS) saved else 1f)
+    }
+    var subtitleSize by remember(player) {
+        mutableStateOf(
+            loadEnumPref(prefs, "subtitle_size", SubtitleSize.entries, SubtitleSize.MEDIUM)
+        )
+    }
+    var subtitleColor by remember(player) {
+        mutableStateOf(
+            loadEnumPref(prefs, "subtitle_color", SubtitleColor.entries, SubtitleColor.WHITE)
+        )
+    }
+    var subtitleBackground by remember(player) {
+        mutableStateOf(
+            loadEnumPref(
+                prefs, "subtitle_background",
+                SubtitleBackground.entries, SubtitleBackground.NONE,
+            )
+        )
+    }
+    var subtitlesOffPref by remember(player) {
+        mutableStateOf(prefs.getBoolean(PREF_SUBTITLES_OFF, false))
+    }
+    var subtitleLanguage by remember(player) {
+        mutableStateOf(
+            prefs.getString(PREF_SUBTITLE_LANGUAGE, null)?.let { normalizedLanguage(it) }
+        )
+    }
 
     fun pokeControls() {
         controlsVisible = true
         interactionTick++
+    }
+
+    fun applyTrackOverride(option: TrackOption) {
+        selectTrack(player, option)
+        when (option.type) {
+            C.TRACK_TYPE_AUDIO -> normalizedLanguage(option.format.language)?.let {
+                prefs.edit().putString(PREF_AUDIO_LANGUAGE, it).apply()
+            }
+            C.TRACK_TYPE_TEXT -> {
+                subtitlesOffPref = false
+                subtitleLanguage = normalizedLanguage(option.format.language)
+                prefs.edit()
+                    .putBoolean(PREF_SUBTITLES_OFF, false)
+                    .putString(PREF_SUBTITLE_LANGUAGE, subtitleLanguage)
+                    .apply()
+            }
+            else -> Unit
+        }
+        tracksVersion++
+        settingsTab = null
+        pokeControls()
+    }
+
+    fun applyAuto(type: Int) {
+        applyAutoTrack(player, type)
+        if (type == C.TRACK_TYPE_AUDIO) {
+            prefs.edit().remove(PREF_AUDIO_LANGUAGE).apply()
+        }
+        tracksVersion++
+        settingsTab = null
+        pokeControls()
     }
 
     DisposableEffect(player) {
@@ -1934,6 +1999,27 @@ fun InlineWatchPlayer(
             override fun onPlayerError(error: PlaybackException) {
                 errorMessage = error.message ?: "Playback error"
                 controlsVisible = true
+                settingsTab = null
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                tracksVersion++
+                lastSubtitleForceKey = ensureSubtitleTrackSelected(
+                    player, subtitlesOffPref, subtitleLanguage, lastSubtitleForceKey,
+                )
+            }
+
+            override fun onMediaItemTransition(
+                mediaItem: MediaItem?,
+                reason: Int,
+            ) {
+                // Episode switch: overrides point at the old episode's track
+                // groups. Clear them; preferred languages, the subtitle Off
+                // choice and the quality cap survive, and subtitles are
+                // force-enabled again for the new episode.
+                clearTrackOverrides(player)
+                lastSubtitleForceKey = null
+                tracksVersion++
             }
 
             override fun onPlaybackStateChanged(state: Int) {
@@ -1953,6 +2039,14 @@ fun InlineWatchPlayer(
         onDispose { player.removeListener(listener) }
     }
 
+    // Apply the persisted speed once (fullscreen shares the same pref).
+    LaunchedEffect(player) {
+        try {
+            player.setPlaybackSpeed(speed)
+        } catch (_: Exception) {
+        }
+    }
+
     LaunchedEffect(player) {
         while (true) {
             try {
@@ -1960,6 +2054,9 @@ fun InlineWatchPlayer(
                 durationMs = player.duration
                 playbackState = player.playbackState
                 isPlaying = player.isPlaying
+                lastSubtitleForceKey = ensureSubtitleTrackSelected(
+                    player, subtitlesOffPref, subtitleLanguage, lastSubtitleForceKey,
+                )
             } catch (_: Exception) {
                 break
             }
@@ -1967,11 +2064,31 @@ fun InlineWatchPlayer(
         }
     }
 
-    LaunchedEffect(controlsVisible, interactionTick, isPlaying) {
-        if (controlsVisible && isPlaying) {
+    LaunchedEffect(controlsVisible, interactionTick, isPlaying, settingsTab) {
+        if (controlsVisible && isPlaying && settingsTab == null) {
             delay(3_000L)
             controlsVisible = false
         }
+    }
+
+    LaunchedEffect(
+        playerView, subtitleSize, subtitleColor, subtitleBackground, controlsVisible,
+    ) {
+        applySubtitleStyle(
+            playerView, subtitleSize, subtitleColor, subtitleBackground,
+            liftAboveControls = controlsVisible,
+        )
+    }
+
+    val trackOptions = remember(player, tracksVersion) { collectTrackOptions(player) }
+    val selectedVideo = remember(player, tracksVersion) {
+        selectedFormat(player, C.TRACK_TYPE_VIDEO)
+    }
+    val selectedAudio = remember(player, tracksVersion) {
+        selectedFormat(player, C.TRACK_TYPE_AUDIO)
+    }
+    val selectedText = remember(player, tracksVersion) {
+        selectedFormat(player, C.TRACK_TYPE_TEXT)
     }
 
     val isBuffering = playbackState == Player.STATE_BUFFERING && errorMessage == null
@@ -1997,13 +2114,21 @@ fun InlineWatchPlayer(
                     this.player = player
                     useController = false
                     keepScreenOn = true
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    subtitleView?.visibility = View.VISIBLE
                     layoutParams = FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT,
                     )
+                    playerView = this
                 }
             },
-            update = { view -> view.player = player },
+            update = { view ->
+                view.player = player
+                view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                view.subtitleView?.visibility = View.VISIBLE
+                playerView = view
+            },
             onRelease = { view -> view.player = null },
             modifier = Modifier.fillMaxSize(),
         )
@@ -2014,7 +2139,7 @@ fun InlineWatchPlayer(
                 .fillMaxSize()
                 .pointerInput(player) {
                     fun inControlZone(offset: androidx.compose.ui.geometry.Offset): Boolean {
-                        if (errorMessage != null) return true
+                        if (errorMessage != null || settingsTab != null) return true
                         if (controlsVisible && heightPx > 0 &&
                             offset.y > heightPx - bottomZonePx
                         ) {
@@ -2137,86 +2262,215 @@ fun InlineWatchPlayer(
             )
         }
 
-        // Bottom gradient bar: seek + times + fullscreen.
+        // Bottom gradient bar: Quality/Audio/CC/Speed chips, then seek +
+        // times + fullscreen.
         AnimatedVisibility(
             visible = showControls,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(tween(durationMillis = 250)),
+            exit = fadeOut(tween(durationMillis = 250)),
             modifier = Modifier.align(Alignment.BottomStart),
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(84.dp)
+                    .height(122.dp)
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.7f))
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.75f))
                         )
                     ),
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = formatTime(displayPositionMs),
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontFamily = FontFamily.Monospace,
-                    )
-                    Slider(
-                        value = seekFraction,
-                        onValueChange = { fraction ->
-                            if (durationMs != C.TIME_UNSET && durationMs > 0) {
-                                scrubPositionMs = (fraction * durationMs).toLong()
-                                interactionTick++
-                            }
-                        },
-                        onValueChangeFinished = {
-                            val target = scrubPositionMs
-                            scrubPositionMs = null
-                            if (target != null) {
-                                try {
-                                    player.seekTo(target)
-                                    positionMs = target
-                                } catch (_: Exception) {
-                                }
-                            }
-                            pokeControls()
-                        },
-                        enabled = durationMs != C.TIME_UNSET && durationMs > 0,
-                        colors = SliderDefaults.colors(
-                            thumbColor = Color.White,
-                            activeTrackColor = MaterialTheme.colorScheme.primary,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.3f),
-                            disabledThumbColor = Color.White.copy(alpha = 0.5f),
-                            disabledActiveTrackColor =
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
-                            disabledInactiveTrackColor =
-                                Color.White.copy(alpha = 0.2f),
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 8.dp),
-                    )
-                    Text(
-                        text = formatTime(durationMs),
-                        color = Color.White.copy(alpha = 0.85f),
-                        fontSize = 12.sp,
-                        fontFamily = FontFamily.Monospace,
-                    )
-                    IconButton(onClick = onFullscreen) {
-                        Icon(
-                            Icons.Filled.Fullscreen,
-                            contentDescription = "Fullscreen",
-                            tint = Color.White,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        ValueChip(
+                            label = qualityChipLabel(selectedVideo),
+                            icon = {
+                                Icon(
+                                    Icons.Filled.HighQuality,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            onClick = {
+                                settingsTab = PlayerSettingsTab.QUALITY
+                                pokeControls()
+                            },
                         )
+                        ValueChip(
+                            label = audioChipLabel(selectedAudio),
+                            icon = {
+                                Icon(
+                                    Icons.Filled.Audiotrack,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            onClick = {
+                                settingsTab = PlayerSettingsTab.AUDIO
+                                pokeControls()
+                            },
+                        )
+                        ValueChip(
+                            label = subtitleChipLabel(subtitlesOffPref, selectedText),
+                            icon = {
+                                Icon(
+                                    Icons.Filled.ClosedCaption,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            onClick = {
+                                settingsTab = PlayerSettingsTab.SUBTITLES
+                                pokeControls()
+                            },
+                        )
+                        ValueChip(
+                            label = formatSpeed(speed),
+                            icon = {
+                                Icon(
+                                    Icons.Filled.Speed,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            onClick = {
+                                settingsTab = PlayerSettingsTab.SPEED
+                                pokeControls()
+                            },
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = formatTime(displayPositionMs),
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                        Slider(
+                            value = seekFraction,
+                            onValueChange = { fraction ->
+                                if (durationMs != C.TIME_UNSET && durationMs > 0) {
+                                    scrubPositionMs = (fraction * durationMs).toLong()
+                                    interactionTick++
+                                }
+                            },
+                            onValueChangeFinished = {
+                                val target = scrubPositionMs
+                                scrubPositionMs = null
+                                if (target != null) {
+                                    try {
+                                        player.seekTo(target)
+                                        positionMs = target
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                                pokeControls()
+                            },
+                            enabled = durationMs != C.TIME_UNSET && durationMs > 0,
+                            colors = SliderDefaults.colors(
+                                thumbColor = Color.White,
+                                activeTrackColor = MaterialTheme.colorScheme.primary,
+                                inactiveTrackColor = Color.White.copy(alpha = 0.3f),
+                                disabledThumbColor = Color.White.copy(alpha = 0.5f),
+                                disabledActiveTrackColor =
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+                                disabledInactiveTrackColor =
+                                    Color.White.copy(alpha = 0.2f),
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 8.dp),
+                        )
+                        Text(
+                            text = formatTime(durationMs),
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                        IconButton(onClick = onFullscreen) {
+                            Icon(
+                                Icons.Filled.Fullscreen,
+                                contentDescription = "Fullscreen",
+                                tint = Color.White,
+                            )
+                        }
                     }
                 }
             }
+        }
+
+        // Same settings bottom sheet as fullscreen (no Resize inline: the
+        // detail layout owns the 16:9 frame).
+        val sheetTab = settingsTab
+        if (sheetTab != null && errorMessage == null) {
+            PlayerSettingsSheet(
+                tab = sheetTab,
+                showResize = false,
+                trackOptions = trackOptions,
+                selectedVideo = selectedVideo,
+                hasVideoOverride = hasOverride(player, C.TRACK_TYPE_VIDEO),
+                hasAudioOverride = hasOverride(player, C.TRACK_TYPE_AUDIO),
+                subtitlesOff = subtitlesOffPref,
+                speed = speed,
+                subtitleSize = subtitleSize,
+                subtitleColor = subtitleColor,
+                subtitleBackground = subtitleBackground,
+                resizeMode = ResizeModeOption.FIT,
+                onTabChange = { settingsTab = it },
+                onDismiss = {
+                    settingsTab = null
+                    pokeControls()
+                },
+                onAuto = { applyAuto(it) },
+                onTrack = { applyTrackOverride(it) },
+                onSubtitlesOff = {
+                    applySubtitlesOffTrack(player)
+                    subtitlesOffPref = true
+                    prefs.edit().putBoolean(PREF_SUBTITLES_OFF, true).apply()
+                    tracksVersion++
+                    settingsTab = null
+                    pokeControls()
+                },
+                onSpeed = { option ->
+                    speed = option
+                    try {
+                        player.setPlaybackSpeed(option)
+                    } catch (_: Exception) {
+                    }
+                    prefs.edit().putFloat("playback_speed", option).apply()
+                    settingsTab = null
+                    pokeControls()
+                },
+                onResize = { },
+                onSubtitleSize = { option ->
+                    subtitleSize = option
+                    prefs.edit().putString("subtitle_size", option.name).apply()
+                    interactionTick++
+                },
+                onSubtitleColor = { option ->
+                    subtitleColor = option
+                    prefs.edit().putString("subtitle_color", option.name).apply()
+                    interactionTick++
+                },
+                onSubtitleBackground = { option ->
+                    subtitleBackground = option
+                    prefs.edit()
+                        .putString("subtitle_background", option.name).apply()
+                    interactionTick++
+                },
+            )
         }
 
         // Error overlay with Retry.
@@ -2266,6 +2520,236 @@ fun InlineWatchPlayer(
             }
         }
     }
+}
+
+/**
+ * Shared player settings bottom sheet with Quality / Audio / Subtitles /
+ * Speed (/ Resize in fullscreen) tabs and checkmark lists. Selecting a
+ * track, speed or resize mode is handled by the caller (which closes the
+ * sheet); subtitle style rows keep it open so they can be combined.
+ */
+@Composable
+private fun PlayerSettingsSheet(
+    tab: PlayerSettingsTab,
+    showResize: Boolean,
+    trackOptions: List<TrackOption>,
+    selectedVideo: Format?,
+    hasVideoOverride: Boolean,
+    hasAudioOverride: Boolean,
+    subtitlesOff: Boolean,
+    speed: Float,
+    subtitleSize: SubtitleSize,
+    subtitleColor: SubtitleColor,
+    subtitleBackground: SubtitleBackground,
+    resizeMode: ResizeModeOption,
+    onTabChange: (PlayerSettingsTab) -> Unit,
+    onDismiss: () -> Unit,
+    onAuto: (Int) -> Unit,
+    onTrack: (TrackOption) -> Unit,
+    onSubtitlesOff: () -> Unit,
+    onSpeed: (Float) -> Unit,
+    onResize: (ResizeModeOption) -> Unit,
+    onSubtitleSize: (SubtitleSize) -> Unit,
+    onSubtitleColor: (SubtitleColor) -> Unit,
+    onSubtitleBackground: (SubtitleBackground) -> Unit,
+) {
+    val tabs = if (showResize) {
+        PlayerSettingsTab.entries
+    } else {
+        PlayerSettingsTab.entries.filter { it != PlayerSettingsTab.RESIZE }
+    }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = Color(0xFF141418),
+        contentColor = Color.White,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(start = 20.dp, end = 8.dp),
+            ) {
+                Text(
+                    text = "Settings",
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        Icons.Filled.Close,
+                        contentDescription = "Close settings",
+                        tint = Color.White,
+                    )
+                }
+            }
+            ScrollableTabRow(
+                selectedTabIndex = tabs.indexOf(tab).coerceAtLeast(0),
+                containerColor = Color.Transparent,
+                contentColor = Color.White,
+                edgePadding = 12.dp,
+            ) {
+                tabs.forEach { entry ->
+                    Tab(
+                        selected = entry == tab,
+                        onClick = { onTabChange(entry) },
+                        text = { Text(entry.label) },
+                        selectedContentColor = MaterialTheme.colorScheme.secondary,
+                        unselectedContentColor = Color.White.copy(alpha = 0.7f),
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 300.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                when (tab) {
+                    PlayerSettingsTab.QUALITY -> {
+                        val options = trackOptions.filter {
+                            it.type == C.TRACK_TYPE_VIDEO
+                        }
+                        if (options.isEmpty()) {
+                            MenuEmptyText(
+                                "No quality options yet. Wait for the video to load."
+                            )
+                        } else {
+                            MenuRow(
+                                label = "Auto",
+                                sublabel = selectedVideo
+                                    ?.takeIf { it.height > 0 }
+                                    ?.let { "Now playing ${it.height}p" },
+                                selected = !hasVideoOverride,
+                                onClick = { onAuto(C.TRACK_TYPE_VIDEO) },
+                            )
+                            options.forEach { option ->
+                                MenuRow(
+                                    label = trackLabel(option),
+                                    sublabel = trackSublabel(option),
+                                    selected = option.selected,
+                                    onClick = { onTrack(option) },
+                                )
+                            }
+                        }
+                    }
+                    PlayerSettingsTab.AUDIO -> {
+                        val options = trackOptions.filter {
+                            it.type == C.TRACK_TYPE_AUDIO
+                        }
+                        if (options.isEmpty()) {
+                            MenuEmptyText("No audio tracks in this video.")
+                        } else {
+                            MenuRow(
+                                label = "Auto",
+                                sublabel = null,
+                                selected = !hasAudioOverride,
+                                onClick = { onAuto(C.TRACK_TYPE_AUDIO) },
+                            )
+                            options.forEach { option ->
+                                MenuRow(
+                                    label = trackLabel(option),
+                                    sublabel = trackSublabel(option),
+                                    selected = option.selected,
+                                    onClick = { onTrack(option) },
+                                )
+                            }
+                        }
+                    }
+                    PlayerSettingsTab.SUBTITLES -> {
+                        val options = trackOptions.filter {
+                            it.type == C.TRACK_TYPE_TEXT
+                        }
+                        if (options.isEmpty()) {
+                            MenuEmptyText("No subtitle tracks in this video.")
+                        } else {
+                            MenuRow(
+                                label = "Off",
+                                sublabel = null,
+                                selected = subtitlesOff,
+                                onClick = onSubtitlesOff,
+                            )
+                            options.forEach { option ->
+                                MenuRow(
+                                    label = trackLabel(option),
+                                    sublabel = trackSublabel(option),
+                                    selected = option.selected && !subtitlesOff,
+                                    onClick = { onTrack(option) },
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.15f))
+                        MenuSectionLabel("Text size")
+                        SubtitleSize.entries.forEach { option ->
+                            MenuRow(
+                                label = option.label,
+                                sublabel = null,
+                                selected = option == subtitleSize,
+                                onClick = { onSubtitleSize(option) },
+                            )
+                        }
+                        MenuSectionLabel("Text color")
+                        SubtitleColor.entries.forEach { option ->
+                            MenuRow(
+                                label = option.label,
+                                sublabel = null,
+                                selected = option == subtitleColor,
+                                onClick = { onSubtitleColor(option) },
+                            )
+                        }
+                        MenuSectionLabel("Background")
+                        SubtitleBackground.entries.forEach { option ->
+                            MenuRow(
+                                label = option.label,
+                                sublabel = when (option) {
+                                    SubtitleBackground.NONE -> "Outline only"
+                                    SubtitleBackground.SHADOW -> "Drop shadow"
+                                    SubtitleBackground.BOX -> "Dark box behind text"
+                                },
+                                selected = option == subtitleBackground,
+                                onClick = { onSubtitleBackground(option) },
+                            )
+                        }
+                    }
+                    PlayerSettingsTab.SPEED -> {
+                        SPEED_OPTIONS.forEach { option ->
+                            MenuRow(
+                                label = formatSpeed(option),
+                                sublabel = if (option == 1f) "Normal" else null,
+                                selected = option == speed,
+                                onClick = { onSpeed(option) },
+                            )
+                        }
+                    }
+                    PlayerSettingsTab.RESIZE -> {
+                        ResizeModeOption.entries.forEach { option ->
+                            MenuRow(
+                                label = option.label,
+                                sublabel = option.sublabel,
+                                selected = option == resizeMode,
+                                onClick = { onResize(option) },
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun MenuSectionLabel(text: String) {
+    Text(
+        text = text,
+        color = Color.White,
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(start = 10.dp, top = 14.dp, bottom = 4.dp),
+    )
 }
 
 // ---- small shared controls ----
@@ -2355,7 +2839,7 @@ private fun MenuRow(
             Icon(
                 Icons.Filled.Check,
                 contentDescription = "Selected",
-                tint = MaterialTheme.colorScheme.primary,
+                tint = MaterialTheme.colorScheme.secondary,
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -2373,6 +2857,17 @@ private fun MenuEmptyText(text: String) {
 }
 
 // ---- player construction ----
+
+/** Inline player with the same subtitle/track defaults as fullscreen. */
+fun createInlineWatchPlayer(context: Context): ExoPlayer {
+    val prefs = playerPrefs(context)
+    val trackSelector = DefaultTrackSelector(context).apply {
+        setParameters(buildUponParameters().configureClypzoTrackSelection(prefs))
+    }
+    return ExoPlayer.Builder(context)
+        .setTrackSelector(trackSelector)
+        .build()
+}
 
 private fun buildPlayer(
     context: Context,
@@ -2442,6 +2937,280 @@ private data class TrackOption(
     val selected: Boolean,
 )
 
+
+private fun playerPrefs(context: Context): SharedPreferences =
+    context.getSharedPreferences("clypzo_player", Context.MODE_PRIVATE)
+
+private fun <T : Enum<T>> loadEnumPref(
+    prefs: SharedPreferences,
+    key: String,
+    entries: List<T>,
+    fallback: T,
+): T = entries.firstOrNull { it.name == prefs.getString(key, fallback.name) } ?: fallback
+
+/** Saved subtitle language first, then Bangla, then English. */
+private fun preferredTextLanguages(savedLanguage: String?): Array<String> =
+    listOfNotNull(savedLanguage, "bn", "en").distinct().toTypedArray()
+
+/**
+ * Initial track-selection parameters shared by the inline and fullscreen
+ * players (online and downloaded playback alike).
+ *
+ * This is the core subtitle fix: a bare [DefaultTrackSelector] has no
+ * preferred text language and `selectTextByDefault=false`, so for HLS
+ * subtitle renditions that are not marked DEFAULT it selects no text track
+ * at all and nothing renders. Here text is enabled (unless the user
+ * persisted Off), any text track may be selected by default, undetermined
+ * languages are allowed, and saved/Bangla/English are preferred by language
+ * and, when no language was saved, by rendition label too.
+ */
+private fun <T : TrackSelectionParameters.Builder> T.configureClypzoTrackSelection(
+    prefs: SharedPreferences,
+): T {
+    val subtitlesOff = prefs.getBoolean(PREF_SUBTITLES_OFF, false)
+    val savedTextLanguage = prefs.getString(PREF_SUBTITLE_LANGUAGE, null)
+        ?.let { normalizedLanguage(it) }
+    setTrackTypeDisabled(C.TRACK_TYPE_TEXT, subtitlesOff)
+    setSelectTextByDefault(!subtitlesOff)
+    setSelectUndeterminedTextLanguage(true)
+    setPreferredTextLanguages(*preferredTextLanguages(savedTextLanguage))
+    if (savedTextLanguage == null) {
+        setPreferredTextLabels("Bangla", "Bengali", "English")
+    } else {
+        setPreferredTextLabels()
+    }
+    prefs.getString(PREF_AUDIO_LANGUAGE, null)
+        ?.let { normalizedLanguage(it) }
+        ?.let { setPreferredAudioLanguage(it) }
+    return this
+}
+
+/** Applies an explicit track choice as an override on [player]. */
+private fun selectTrack(player: ExoPlayer, option: TrackOption) {
+    try {
+        val builder = player.trackSelectionParameters.buildUpon()
+        builder.setTrackTypeDisabled(option.type, false)
+        builder.setOverrideForType(
+            TrackSelectionOverride(option.group.mediaTrackGroup, option.indexInGroup)
+        )
+        when (option.type) {
+            C.TRACK_TYPE_VIDEO -> {
+                if (option.format.width > 0 && option.format.height > 0) {
+                    builder.setMaxVideoSize(option.format.width, option.format.height)
+                }
+            }
+            C.TRACK_TYPE_AUDIO ->
+                normalizedLanguage(option.format.language)?.let {
+                    builder.setPreferredAudioLanguage(it)
+                }
+            C.TRACK_TYPE_TEXT -> {
+                builder.setSelectTextByDefault(true)
+                builder.setSelectUndeterminedTextLanguage(true)
+                builder.setPreferredTextLanguages(
+                    *preferredTextLanguages(normalizedLanguage(option.format.language))
+                )
+                builder.setPreferredTextLabels()
+            }
+        }
+        player.setTrackSelectionParameters(builder.build())
+    } catch (_: Exception) {
+        // Track vanished between listing and tapping; ignore.
+    }
+}
+
+/** Back to automatic selection for [type] (quality/audio). */
+private fun applyAutoTrack(player: ExoPlayer, type: Int) {
+    try {
+        val builder = player.trackSelectionParameters.buildUpon()
+        builder.clearOverridesOfType(type)
+        builder.setTrackTypeDisabled(type, false)
+        when (type) {
+            C.TRACK_TYPE_VIDEO -> builder.clearVideoSizeConstraints()
+            C.TRACK_TYPE_AUDIO -> builder.setPreferredAudioLanguage(null)
+            C.TRACK_TYPE_TEXT -> {
+                builder.setSelectTextByDefault(true)
+                builder.setSelectUndeterminedTextLanguage(true)
+            }
+        }
+        player.setTrackSelectionParameters(builder.build())
+    } catch (_: Exception) {
+    }
+}
+
+/** User picked subtitles Off: disable the whole text track type. */
+private fun applySubtitlesOffTrack(player: ExoPlayer) {
+    try {
+        val builder = player.trackSelectionParameters.buildUpon()
+        builder.clearOverridesOfType(C.TRACK_TYPE_TEXT)
+        builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+        builder.setSelectTextByDefault(false)
+        player.setTrackSelectionParameters(builder.build())
+    } catch (_: Exception) {
+    }
+}
+
+/**
+ * Drops per-episode overrides (they reference the old episode's track
+ * groups) while keeping preferred languages, the subtitle Off choice and
+ * the quality size cap.
+ */
+private fun clearTrackOverrides(player: ExoPlayer) {
+    try {
+        val builder = player.trackSelectionParameters.buildUpon()
+        builder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+        builder.clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+        builder.clearOverridesOfType(C.TRACK_TYPE_TEXT)
+        player.setTrackSelectionParameters(builder.build())
+    } catch (_: Exception) {
+    }
+}
+
+/**
+ * Force-enables a subtitle track when one exists but none is selected
+ * (saved language, then Bangla, then English, then DEFAULT/FORCED, then
+ * first). No-op when a track is already selected or the user persisted
+ * Off (in which case Off is enforced). Returns the key of the last forced
+ * track so a track that still does not select is not re-applied in a loop;
+ * the key resets once a track is selected or tracks disappear (episode
+ * switch), so the next episode force-enables again. Works the same for
+ * online HLS and downloaded playback (downloadId cache), since it only
+ * reads [ExoPlayer.getCurrentTracks] and sets selection parameters.
+ */
+private fun ensureSubtitleTrackSelected(
+    player: ExoPlayer,
+    subtitlesOff: Boolean,
+    preferredLanguage: String?,
+    lastForcedKey: String?,
+): String? {
+    return try {
+        if (subtitlesOff) {
+            if (!player.trackSelectionParameters.disabledTrackTypes
+                    .contains(C.TRACK_TYPE_TEXT)
+            ) {
+                applySubtitlesOffTrack(player)
+            }
+            return null
+        }
+        val options = collectTrackOptions(player).filter {
+            it.type == C.TRACK_TYPE_TEXT
+        }
+        if (options.isEmpty()) return null
+        if (options.any { it.selected }) {
+            if (player.trackSelectionParameters.disabledTrackTypes
+                    .contains(C.TRACK_TYPE_TEXT)
+            ) {
+                val builder = player.trackSelectionParameters.buildUpon()
+                builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                builder.setSelectTextByDefault(true)
+                player.setTrackSelectionParameters(builder.build())
+            }
+            return null
+        }
+        val chosen = options.minWithOrNull(
+            compareBy<TrackOption> { subtitleRank(it, preferredLanguage) }
+                .thenBy { it.indexInGroup }
+        ) ?: return null
+        val key = chosen.group.mediaTrackGroup.id + ":" + chosen.indexInGroup +
+            ":" + (chosen.format.id ?: "")
+        if (key == lastForcedKey) return key
+        selectTrack(player, chosen)
+        key
+    } catch (_: Exception) {
+        lastForcedKey
+    }
+}
+
+private fun subtitleRank(option: TrackOption, preferredLanguage: String?): Int {
+    val language = normalizedLanguage(option.format.language)
+    val label = option.format.label?.lowercase(Locale.US).orEmpty()
+    return when {
+        preferredLanguage != null && language == preferredLanguage -> 0
+        language == "bn" || "bangla" in label || "bengali" in label -> 1
+        language == "en" || "english" in label -> 2
+        option.format.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0 -> 3
+        option.format.selectionFlags and C.SELECTION_FLAG_FORCED != 0 -> 4
+        else -> 5
+    }
+}
+
+/**
+ * Applies the persisted subtitle style to the PlayerView's SubtitleView and
+ * forces it visible (embedded cue styles/sizes are ignored so the user's
+ * size/color/background always win).
+ */
+private fun applySubtitleStyle(
+    playerView: PlayerView?,
+    size: SubtitleSize,
+    color: SubtitleColor,
+    background: SubtitleBackground,
+    liftAboveControls: Boolean,
+) {
+    val subtitleView = playerView?.subtitleView ?: return
+    try {
+        subtitleView.visibility = View.VISIBLE
+        subtitleView.setApplyEmbeddedStyles(false)
+        subtitleView.setApplyEmbeddedFontSizes(false)
+        val (backgroundColor, edgeType, edgeColor) = when (background) {
+            SubtitleBackground.NONE -> Triple(
+                android.graphics.Color.TRANSPARENT,
+                CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                android.graphics.Color.BLACK,
+            )
+            SubtitleBackground.SHADOW -> Triple(
+                android.graphics.Color.TRANSPARENT,
+                CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+                android.graphics.Color.BLACK,
+            )
+            SubtitleBackground.BOX -> Triple(
+                android.graphics.Color.argb(165, 0, 0, 0),
+                CaptionStyleCompat.EDGE_TYPE_NONE,
+                android.graphics.Color.TRANSPARENT,
+            )
+        }
+        subtitleView.setStyle(
+            CaptionStyleCompat(
+                color.argb,
+                backgroundColor,
+                android.graphics.Color.TRANSPARENT,
+                edgeType,
+                edgeColor,
+                Typeface.DEFAULT,
+            )
+        )
+        subtitleView.setFractionalTextSize(size.fraction)
+        subtitleView.setBottomPaddingFraction(if (liftAboveControls) 0.16f else 0.08f)
+    } catch (_: Exception) {
+    }
+}
+
+private fun ResizeModeOption.playerViewResizeMode(): Int = when (this) {
+    // 16:9 / 4:3 constrain the container box instead; video fits inside it.
+    ResizeModeOption.FIT,
+    ResizeModeOption.RATIO_16_9,
+    ResizeModeOption.RATIO_4_3 -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+    ResizeModeOption.CROP -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+    ResizeModeOption.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+}
+
+private fun qualityChipLabel(selected: Format?): String =
+    selected?.takeIf { it.height > 0 }?.let { "${it.height}p" } ?: "Quality"
+
+private fun audioChipLabel(selected: Format?): String =
+    selected?.let { format ->
+        languageCode(format.language)
+            ?: format.label?.takeIf { it.isNotBlank() }?.take(12)
+    } ?: "Audio"
+
+private fun subtitleChipLabel(subtitlesOff: Boolean, selected: Format?): String = when {
+    subtitlesOff -> "CC Off"
+    selected != null -> "CC " + (
+        languageCode(selected.language)
+            ?: selected.label?.takeIf { it.isNotBlank() }?.take(8)
+            ?: "On"
+        )
+    else -> "CC"
+}
+
 private fun collectTrackOptions(player: ExoPlayer): List<TrackOption> {
     val result = mutableListOf<TrackOption>()
     val tracks = try {
@@ -2494,23 +3263,14 @@ private fun selectedFormat(player: ExoPlayer, type: Int): Format? {
     }
 }
 
-private fun hasOverride(trackSelector: DefaultTrackSelector, type: Int): Boolean =
+private fun hasOverride(player: ExoPlayer, type: Int): Boolean =
     try {
-        trackSelector.parameters.overrides.values.any {
+        player.trackSelectionParameters.overrides.values.any {
             it.mediaTrackGroup.type == type
         }
     } catch (_: Exception) {
         false
     }
-
-private fun isTrackTypeDisabled(
-    trackSelector: DefaultTrackSelector,
-    type: Int,
-): Boolean = try {
-    trackSelector.parameters.disabledTrackTypes.contains(type)
-} catch (_: Exception) {
-    false
-}
 
 private fun trackLabel(option: TrackOption): String {
     val format = option.format
@@ -2573,39 +3333,64 @@ private fun trackSublabel(option: TrackOption): String? {
     return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
 }
 
-/** "en" / "eng" -> "English"; null for missing or undetermined codes. */
-private fun languageName(code: String?): String? {
-    val cleaned = code?.trim()?.lowercase(Locale.US)
+/** "ben"/"bn"/"bn-BD" -> "bn"; null for missing or undetermined codes. */
+private fun normalizedLanguage(code: String?): String? {
+    val cleaned = code?.trim()?.lowercase(Locale.US)?.substringBefore('-')
+        ?.substringBefore('_')
     if (cleaned.isNullOrBlank() || cleaned == "und" || cleaned == "unknown") {
         return null
     }
+    return when (cleaned) {
+        "ben" -> "bn"
+        "eng" -> "en"
+        "hin" -> "hi"
+        "tam" -> "ta"
+        "tel" -> "te"
+        "mal" -> "ml"
+        "kan" -> "kn"
+        "mar" -> "mr"
+        "urd" -> "ur"
+        "ara" -> "ar"
+        "spa" -> "es"
+        "fra", "fre" -> "fr"
+        "deu", "ger" -> "de"
+        "jpn" -> "ja"
+        "kor" -> "ko"
+        "zho", "chi" -> "zh"
+        "ind" -> "id"
+        "msa", "may" -> "ms"
+        "tha" -> "th"
+        "vie" -> "vi"
+        "por" -> "pt"
+        "rus" -> "ru"
+        else -> cleaned
+    }
+}
+
+/** "en" / "eng" -> "English"; null for missing or undetermined codes. */
+private fun languageName(code: String?): String? {
+    val normalized = normalizedLanguage(code) ?: return null
     return try {
-        val name = Locale.forLanguageTag(cleaned)
+        val name = Locale.forLanguageTag(normalized)
             .getDisplayLanguage(Locale.ENGLISH)
-        name.takeIf { it.isNotBlank() && !it.equals(cleaned, ignoreCase = true) }
-            ?.replaceFirstChar { it.titlecase(Locale.ENGLISH) }
+        name.takeIf {
+            it.isNotBlank() && !it.equals(normalized, ignoreCase = true)
+        }?.replaceFirstChar { it.titlecase(Locale.ENGLISH) }
     } catch (_: Exception) {
         null
     }
 }
 
 /** "en" / "eng" -> "EN" for the value chips. */
-private fun languageCode(code: String?): String? {
-    val cleaned = code?.trim()?.lowercase(Locale.US)
-    if (cleaned.isNullOrBlank() || cleaned == "und" || cleaned == "unknown") {
-        return null
-    }
-    val normalized = try {
-        Locale.forLanguageTag(cleaned).language
-    } catch (_: Exception) {
-        cleaned
-    }
-    return normalized.takeIf { it.isNotBlank() }?.uppercase(Locale.US)
-}
+private fun languageCode(code: String?): String? =
+    normalizedLanguage(code)?.uppercase(Locale.US)
 
 // ---- small helpers ----
 
 private val SPEED_OPTIONS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+private const val PREF_SUBTITLES_OFF = "subtitles_off"
+private const val PREF_SUBTITLE_LANGUAGE = "subtitle_language"
+private const val PREF_AUDIO_LANGUAGE = "audio_language"
 private const val DOUBLE_TAP_WINDOW_MS = 320L
 private const val SKIP_ACCUMULATION_WINDOW_MS = 900L
 private const val TAP_MAX_DURATION_MS = 400L

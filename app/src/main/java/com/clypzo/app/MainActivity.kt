@@ -6,6 +6,15 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -49,7 +58,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.background
 import com.clypzo.app.data.ContentSummary
 import com.clypzo.app.download.DownloadsScreen
 import com.clypzo.app.player.PlayerScreen
@@ -78,6 +86,17 @@ private enum class Tab(val label: String, val icon: ImageVector) {
     ANIME("Anime", Icons.Outlined.Animation),
     DOWNLOADS("Downloads", Icons.Filled.Download),
 }
+
+/**
+ * Snapshot of the visible page, used as AnimatedContent's target state so
+ * the exiting page keeps rendering its own tab/detail during the transition
+ * instead of reading already-changed navigation state.
+ */
+private data class ScreenState(
+    val tab: Tab,
+    val searching: Boolean,
+    val detail: ContentSummary?,
+)
 
 @Composable
 private fun ClypzoApp() {
@@ -137,7 +156,9 @@ private fun ClypzoApp() {
                 bottomBar = {
                     // Visible on every page (detail/search/downloads too);
                     // only the fullscreen player (returned above) hides it.
-                    NavigationBar(containerColor = MaterialTheme.colorScheme.background) {
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    ) {
                         Tab.entries.forEach { entry ->
                             NavigationBarItem(
                                 selected = tab == entry && !searching,
@@ -158,34 +179,61 @@ private fun ClypzoApp() {
                         .fillMaxSize()
                         .padding(padding)
                 ) {
-                    val currentDetail = detail
-                    when {
-                        currentDetail != null -> DetailScreen(
-                            summary = currentDetail,
-                            onBack = { detail = null },
-                            onPlay = { play = it },
-                            onItem = { detail = it },
-                            onOpenDownloads = {
-                                detail = null
-                                searching = false
-                                tab = Tab.DOWNLOADS
-                            },
-                        )
-                        searching -> SearchScreen(onItem = { detail = it })
-                        tab == Tab.HOME -> HomeScreen(onItem = { detail = it })
-                        tab == Tab.MOVIES -> CatalogScreen("movies", onItem = { detail = it })
-                        tab == Tab.SERIES -> CatalogScreen("series", onItem = { detail = it })
-                        tab == Tab.ANIME -> CatalogScreen("anime", onItem = { detail = it })
-                        tab == Tab.DOWNLOADS -> DownloadsScreen { entry ->
-                            play = PlayRequest(
-                                title = entry.title + when {
-                                    entry.season != null && entry.episode != null ->
-                                        " S%02d E%02d".format(entry.season, entry.episode)
-                                    else -> ""
+                    // Directional fade/slide between tabs and pages: detail
+                    // and search slide in from the right, back slides left,
+                    // tab switches follow bottom-nav order. Bottom bar and
+                    // the fullscreen-player early return above are unchanged.
+                    AnimatedContent(
+                        targetState = ScreenState(tab, searching, detail),
+                        transitionSpec = {
+                            val forward = when {
+                                targetState.detail != null || targetState.searching -> true
+                                initialState.detail != null || initialState.searching -> false
+                                else -> targetState.tab.ordinal >= initialState.tab.ordinal
+                            }
+                            val dir = if (forward) 1 else -1
+                            (fadeIn(tween(280)) +
+                                slideInHorizontally(tween(320)) { width -> dir * width / 10 } +
+                                scaleIn(tween(320), initialScale = 0.985f)) togetherWith
+                                (fadeOut(tween(200)) +
+                                    slideOutHorizontally(tween(320)) { width ->
+                                        -dir * width / 10
+                                    })
+                        },
+                        label = "pageTransition",
+                    ) { screen ->
+                        val currentDetail = screen.detail
+                        when {
+                            currentDetail != null -> DetailScreen(
+                                summary = currentDetail,
+                                onBack = { detail = null },
+                                onPlay = { play = it },
+                                onItem = { detail = it },
+                                onOpenDownloads = {
+                                    detail = null
+                                    searching = false
+                                    tab = Tab.DOWNLOADS
                                 },
-                                m3u8Url = "",
-                                downloadId = entry.id,
                             )
+                            screen.searching -> SearchScreen(onItem = { detail = it })
+                            screen.tab == Tab.HOME -> HomeScreen(onItem = { detail = it })
+                            screen.tab == Tab.MOVIES ->
+                                CatalogScreen("movies", onItem = { detail = it })
+                            screen.tab == Tab.SERIES ->
+                                CatalogScreen("series", onItem = { detail = it })
+                            screen.tab == Tab.ANIME ->
+                                CatalogScreen("anime", onItem = { detail = it })
+                            screen.tab == Tab.DOWNLOADS -> DownloadsScreen { entry ->
+                                play = PlayRequest(
+                                    title = entry.title + when {
+                                        entry.season != null && entry.episode != null ->
+                                            " S%02d E%02d".format(entry.season, entry.episode)
+                                        else -> ""
+                                    },
+                                    m3u8Url = "",
+                                    downloadId = entry.id,
+                                )
+                            }
                         }
                     }
                 }

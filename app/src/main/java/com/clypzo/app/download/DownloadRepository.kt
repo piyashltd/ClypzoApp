@@ -33,9 +33,11 @@ import org.json.JSONObject
  * chosen video quality plus ALL audio/subtitle renditions (stream keys).
  * Preparation is asynchronous and runs one item at a time (a season enqueue
  * must not fire off a master-playlist fetch per episode in parallel); the
- * entry shows as queued meanwhile. If preparation fails for any reason the
- * old variant-playlist download is enqueued instead, so downloads never
- * break because of rendition selection.
+ * entry shows as queued meanwhile. A failed preparation is retried once
+ * (a transient network error must not silently drop the separate
+ * audio/subtitle renditions); only if that also fails is the old
+ * variant-playlist download enqueued instead, so downloads never break
+ * because of rendition selection.
  *
  * All commands go through [DownloadService] intents so the foreground service
  * (and its notification) is started even if it was not running; if starting
@@ -65,6 +67,9 @@ class DownloadRepository private constructor(context: Context) {
     private val prepareQueue = ArrayDeque<Pair<String, DownloadRequestData>>()
     private val preparingIds = mutableSetOf<String>()
     private var activePrepareId: String? = null
+
+    /** Ids whose master preparation already used its one retry. */
+    private val retriedPrepareIds = mutableSetOf<String>()
 
     /** Guards the one-shot recovery of metadata entries never added (below). */
     private var recoveredMissingDownloads = false
@@ -176,6 +181,7 @@ class DownloadRepository private constructor(context: Context) {
             value
         }
         synchronized(removedIds) { removedIds.remove(id) }
+        synchronized(prepareLock) { retriedPrepareIds.remove(id) }
         if (existingState == Download.STATE_COMPLETED) {
             refresh()
             return
@@ -211,8 +217,10 @@ class DownloadRepository private constructor(context: Context) {
 
     /**
      * A master prepare finished: enqueue the master download (all
-     * renditions), or the variant fallback when [plan] is null. Skipped
-     * entirely if the user removed the entry while it was preparing.
+     * renditions), retry the preparation once when [plan] is null, or
+     * fall back to the variant playlist when the retry also failed.
+     * Skipped entirely if the user removed the entry while it was
+     * preparing.
      */
     private fun onPrepareFinished(
         id: String,
@@ -225,6 +233,26 @@ class DownloadRepository private constructor(context: Context) {
         }
         val stillWanted = synchronized(metadata) { metadata.containsKey(id) } &&
             synchronized(removedIds) { id !in removedIds }
+        if (plan == null && stillWanted) {
+            // One retry before giving up the separate audio/subtitle
+            // renditions: most prepare failures are a transient fetch
+            // error. The entry stays "queued" meanwhile; the worst case
+            // is one extra prepare timeout before the fallback starts.
+            val shouldRetry = synchronized(prepareLock) {
+                if (retriedPrepareIds.add(id)) {
+                    preparingIds.add(id)
+                    prepareQueue.addFirst(id to request)
+                    true
+                } else {
+                    false
+                }
+            }
+            if (shouldRetry) {
+                refresh()
+                processNextPrepare()
+                return
+            }
+        }
         if (stillWanted) {
             if (plan != null) {
                 updateMetadata(id) { current ->
@@ -238,9 +266,15 @@ class DownloadRepository private constructor(context: Context) {
             } else {
                 // Fallback: the exact pre-rendition behaviour. Audio/
                 // subtitles muxed into the variant segments are included;
-                // separate EXT-X-MEDIA renditions are not.
+                // separate EXT-X-MEDIA renditions are not. Clear any
+                // rendition languages learned earlier so metadata never
+                // claims audio/subtitles this download does not contain.
                 updateMetadata(id) { current ->
-                    current.copy(downloadedViaMaster = false)
+                    current.copy(
+                        audioLanguages = emptyList(),
+                        subtitleLanguages = emptyList(),
+                        downloadedViaMaster = false,
+                    )
                 }
                 val uri = request.variantUrl ?: request.m3u8Url
                 sendAddDownload(
@@ -392,6 +426,7 @@ class DownloadRepository private constructor(context: Context) {
         synchronized(prepareLock) {
             prepareQueue.removeAll { it.first == id }
             if (activePrepareId != id) preparingIds.remove(id)
+            retriedPrepareIds.remove(id)
         }
         try {
             DownloadService.sendRemoveDownload(
