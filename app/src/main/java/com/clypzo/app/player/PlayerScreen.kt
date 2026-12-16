@@ -3156,7 +3156,7 @@ private fun rememberExternalSubtitles(
     return controller
 }
 
-/** Saved subtitles for a download: filesDir/subtitles/{downloadId}/*.ass. */
+/** Saved subtitles for a download: filesDir/subtitles/{downloadId}/<lang>.ass. */
 private fun offlineSubtitles(
     context: Context,
     downloadId: String,
