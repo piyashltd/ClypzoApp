@@ -1,18 +1,17 @@
-# Build Clypzo APK
+# Build Clypzo release APK + AAB
 #
-# Placement note:
-#   This file is authored in clypzo-android/.github/workflows/ and is meant
-#   to be copied to the repository root as:
-#       .github/workflows/build-apk.yml
-#   with the Android project living in the repo-root `android/` folder.
-#   That is why the trigger paths and the artifact path below are prefixed
+# Placement: repository root as .github/workflows/build-apk.yml
+# (Android project at the repo root, so paths start with app/).
 #
 # No wrapper jar is committed, so Gradle is installed by
 # gradle/actions/setup-gradle (pinned to 8.9) instead of ./gradlew.
 #
-# v1 builds a debug APK only. Release signing comes later, with the
-# keystore supplied through GitHub Secrets — never committed to the repo
-# and never shared in chat. See README.md ("Release signing, later").
+# Release signing: if the KEYSTORE_BASE64 secret exists it is decoded to a
+# temp keystore and passed to Gradle via KEYSTORE_PATH / KEYSTORE_PASSWORD /
+# KEY_ALIAS / KEY_PASSWORD. If the secret is absent, Gradle falls back to
+# debug signing so the APK still installs for testing.
+# The keystore and its passwords must NEVER be committed to the repo or
+# shared in chat — GitHub Secrets only. See release-key-guide-bn.md.
 
 name: Build Clypzo APK
 
@@ -33,8 +32,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-debug:
-    name: Build debug APK
+  build-release:
+    name: Build release APK + AAB
     runs-on: ubuntu-latest
 
     steps:
@@ -53,13 +52,40 @@ jobs:
         with:
           gradle-version: "8.9"
 
-      - name: Build debug APK
-        run: gradle assembleDebug --stacktrace
+      # Decode the release keystore from GitHub Secrets when present.
+      # When KEYSTORE_BASE64 is empty, KEYSTORE_PATH stays unset and
+      # Gradle uses debug signing (testing only).
+      - name: Decode release keystore (if secret present)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/clypzo-release.keystore"
+            echo "KEYSTORE_PATH=$RUNNER_TEMP/clypzo-release.keystore" >> "$GITHUB_ENV"
+            echo "Release keystore decoded; building with release signing."
+          else
+            echo "No KEYSTORE_BASE64 secret; falling back to debug signing."
+          fi
 
-      - name: Upload debug APK artifact
+      - name: Build release APK and AAB
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: gradle assembleRelease bundleRelease --stacktrace
+
+      - name: Upload release APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: clypzo-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: clypzo-release-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload release AAB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: clypzo-release-aab
+          path: app/build/outputs/bundle/release/*.aab
           if-no-files-found: error
           retention-days: 30
