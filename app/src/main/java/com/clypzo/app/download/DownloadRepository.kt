@@ -6,14 +6,16 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.StreamKey
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadManager
 import androidx.media3.exoplayer.offline.DownloadRequest
-import androidx.media3.exoplayer.offline.Requirements
 import androidx.media3.exoplayer.offline.DownloadService
+import androidx.media3.exoplayer.offline.Requirements
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -25,6 +27,15 @@ import org.json.JSONObject
  * JSON map in SharedPreferences (org.json, no extra dependency) and merged
  * with the manager's index into [entries]. That merge is what makes the
  * Downloads screen survive an app restart.
+ *
+ * Enqueueing first prepares the MASTER playlist via
+ * [DownloadEngine.prepareMasterDownload] so the download includes the
+ * chosen video quality plus ALL audio/subtitle renditions (stream keys).
+ * Preparation is asynchronous and runs one item at a time (a season enqueue
+ * must not fire off a master-playlist fetch per episode in parallel); the
+ * entry shows as queued meanwhile. If preparation fails for any reason the
+ * old variant-playlist download is enqueued instead, so downloads never
+ * break because of rendition selection.
  *
  * All commands go through [DownloadService] intents so the foreground service
  * (and its notification) is started even if it was not running; if starting
@@ -43,9 +54,20 @@ class DownloadRepository private constructor(context: Context) {
     /**
      * Ids the user just removed. Removal is asynchronous in Media3, so without
      * this a deleted row would briefly reappear (metadata gone, download still
-     * in the index) until the manager finishes removing it.
+     * in the index) until the manager finishes removing it. Also stops a
+     * still-preparing download from being added after the user deleted it.
      */
     private val removedIds: MutableSet<String> = mutableSetOf()
+
+    // Master-playlist preparation queue: one prepare at a time, in enqueue
+    // order. Guarded by prepareLock; callbacks arrive on the main thread.
+    private val prepareLock = Any()
+    private val prepareQueue = ArrayDeque<Pair<String, DownloadRequestData>>()
+    private val preparingIds = mutableSetOf<String>()
+    private var activePrepareId: String? = null
+
+    /** Guards the one-shot recovery of metadata entries never added (below). */
+    private var recoveredMissingDownloads = false
 
     private val _entries = MutableStateFlow<List<DownloadEntry>>(emptyList())
 
@@ -53,7 +75,10 @@ class DownloadRepository private constructor(context: Context) {
     val entries: StateFlow<List<DownloadEntry>> = _entries.asStateFlow()
 
     private val listener = object : DownloadManager.Listener {
-        override fun onInitialized(downloadManager: DownloadManager) = refresh()
+        override fun onInitialized(downloadManager: DownloadManager) {
+            refresh()
+            recoverMissingDownloads()
+        }
 
         override fun onDownloadChanged(
             downloadManager: DownloadManager,
@@ -119,7 +144,12 @@ class DownloadRepository private constructor(context: Context) {
         }
     }
 
-    /** Enqueue one movie/episode. Re-enqueueing a completed item is a no-op. */
+    /**
+     * Enqueue one movie/episode. Re-enqueueing a completed item is a no-op
+     * (so a legacy variant-only download stays as-is until the user deletes
+     * and re-downloads it). Otherwise the master playlist is prepared
+     * asynchronously; see the class doc.
+     */
     fun enqueue(request: DownloadRequestData) {
         val id = DownloadEngine.stableId(request)
         val existingState = try {
@@ -127,21 +157,104 @@ class DownloadRepository private constructor(context: Context) {
         } catch (e: Exception) {
             null
         }
-        synchronized(metadata) {
-            metadata[id] = request
+        // Preserve rendition metadata learned by an earlier prepare of the
+        // same id; the sheet's fresh request does not carry it.
+        val merged = synchronized(metadata) {
+            val existing = metadata[id]
+            val value = request.copy(
+                audioLanguages = request.audioLanguages.ifEmpty {
+                    existing?.audioLanguages ?: emptyList()
+                },
+                subtitleLanguages = request.subtitleLanguages.ifEmpty {
+                    existing?.subtitleLanguages ?: emptyList()
+                },
+                downloadedViaMaster = existing?.downloadedViaMaster
+                    ?: request.downloadedViaMaster,
+            )
+            metadata[id] = value
             saveMetadataLocked()
+            value
         }
         synchronized(removedIds) { removedIds.remove(id) }
         if (existingState == Download.STATE_COMPLETED) {
             refresh()
             return
         }
-        // NOTE: variant playlist download includes muxed audio/subtitles;
-        // separate-rendition audio (EXT-X-MEDIA) may not be included in v1.
-        val uri = request.variantUrl ?: request.m3u8Url
-        val downloadRequest = DownloadRequest.Builder(id, Uri.parse(uri))
-            .setMimeType(MimeTypes.APPLICATION_M3U8)
-            .build()
+        synchronized(prepareLock) {
+            if (id !in preparingIds) {
+                preparingIds.add(id)
+                prepareQueue.addLast(id to merged)
+            }
+        }
+        refresh()
+        processNextPrepare()
+    }
+
+    /** Enqueue a whole season. Prepares run sequentially, downloads max 2 parallel. */
+    fun enqueueSeason(requests: List<DownloadRequestData>) {
+        requests.forEach { enqueue(it) }
+    }
+
+    /** Start preparing the next queued master playlist, if none is active. */
+    private fun processNextPrepare() {
+        val next: Pair<String, DownloadRequestData> = synchronized(prepareLock) {
+            if (activePrepareId != null) return
+            val queued = prepareQueue.removeFirstOrNull() ?: return
+            activePrepareId = queued.first
+            queued
+        }
+        val (id, request) = next
+        DownloadEngine.prepareMasterDownload(appContext, request, id) { plan ->
+            onPrepareFinished(id, request, plan)
+        }
+    }
+
+    /**
+     * A master prepare finished: enqueue the master download (all
+     * renditions), or the variant fallback when [plan] is null. Skipped
+     * entirely if the user removed the entry while it was preparing.
+     */
+    private fun onPrepareFinished(
+        id: String,
+        request: DownloadRequestData,
+        plan: MasterDownloadPlan?,
+    ) {
+        synchronized(prepareLock) {
+            preparingIds.remove(id)
+            if (activePrepareId == id) activePrepareId = null
+        }
+        val stillWanted = synchronized(metadata) { metadata.containsKey(id) } &&
+            synchronized(removedIds) { id !in removedIds }
+        if (stillWanted) {
+            if (plan != null) {
+                updateMetadata(id) { current ->
+                    current.copy(
+                        audioLanguages = plan.audioLanguages,
+                        subtitleLanguages = plan.subtitleLanguages,
+                        downloadedViaMaster = true,
+                    )
+                }
+                sendAddDownload(plan.downloadRequest)
+            } else {
+                // Fallback: the exact pre-rendition behaviour. Audio/
+                // subtitles muxed into the variant segments are included;
+                // separate EXT-X-MEDIA renditions are not.
+                updateMetadata(id) { current ->
+                    current.copy(downloadedViaMaster = false)
+                }
+                val uri = request.variantUrl ?: request.m3u8Url
+                sendAddDownload(
+                    DownloadRequest.Builder(id, Uri.parse(uri))
+                        .setMimeType(MimeTypes.APPLICATION_M3U8)
+                        .build()
+                )
+            }
+        }
+        refresh()
+        processNextPrepare()
+    }
+
+    private fun sendAddDownload(downloadRequest: DownloadRequest) {
         try {
             DownloadService.sendAddDownload(
                 appContext,
@@ -156,12 +269,56 @@ class DownloadRepository private constructor(context: Context) {
                 // Entry stays visible as queued; user can retry from the UI.
             }
         }
-        refresh()
     }
 
-    /** Enqueue a whole season. The manager runs at most 2 in parallel. */
-    fun enqueueSeason(requests: List<DownloadRequestData>) {
-        requests.forEach { enqueue(it) }
+    /** Apply [transform] to the stored metadata for [id], if it still exists. */
+    private fun updateMetadata(
+        id: String,
+        transform: (DownloadRequestData) -> DownloadRequestData,
+    ) {
+        synchronized(metadata) {
+            val current = metadata[id] ?: return
+            metadata[id] = transform(current)
+            saveMetadataLocked()
+        }
+    }
+
+    /**
+     * Metadata entries with no download in the manager's index were enqueued
+     * but never added (app killed while the master playlist was preparing,
+     * or the add failed). Re-enqueue them once per process so they do not
+     * sit "queued" forever. Entries the user removed have no metadata, so
+     * this cannot resurrect a deleted download.
+     */
+    private fun recoverMissingDownloads() {
+        synchronized(this) {
+            if (recoveredMissingDownloads) return
+            recoveredMissingDownloads = true
+        }
+        val indexIds = mutableSetOf<String>()
+        try {
+            val cursor = manager.downloadIndex.getDownloads()
+            try {
+                while (cursor.moveToNext()) {
+                    indexIds.add(cursor.download.request.id)
+                }
+            } finally {
+                cursor.close()
+            }
+        } catch (e: Exception) {
+            return
+        }
+        val missing = synchronized(metadata) {
+            metadata.entries
+                .filter { (id, _) -> id !in indexIds }
+                .map { it.value }
+        }
+        val removedCopy = synchronized(removedIds) { HashSet(removedIds) }
+        for (request in missing) {
+            if (DownloadEngine.stableId(request) !in removedCopy) {
+                enqueue(request)
+            }
+        }
     }
 
     /** Pause one download (stop reason != NONE). */
@@ -185,7 +342,8 @@ class DownloadRepository private constructor(context: Context) {
 
     /**
      * Resume a paused download. A FAILED download cannot be resumed by clearing
-     * its stop reason, so it is re-enqueued from its saved metadata instead.
+     * its stop reason, so it is re-enqueued from its saved metadata instead
+     * (which re-prepares the master playlist, renditions included).
      */
     fun resume(id: String) {
         val state = try {
@@ -228,6 +386,13 @@ class DownloadRepository private constructor(context: Context) {
             metadata.remove(id)
             saveMetadataLocked()
         }
+        // If it is still queued for master preparation, drop it from the
+        // queue; an already-active prepare is discarded on completion by
+        // the metadata/removed check in onPrepareFinished.
+        synchronized(prepareLock) {
+            prepareQueue.removeAll { it.first == id }
+            if (activePrepareId != id) preparingIds.remove(id)
+        }
         try {
             DownloadService.sendRemoveDownload(
                 appContext,
@@ -245,13 +410,36 @@ class DownloadRepository private constructor(context: Context) {
     }
 
     /**
-     * The exact URI that was downloaded for [id] (variant playlist if one was
-     * chosen). The player uses this for offline playback so the playlist URI
-     * matches what is actually in the download cache.
+     * The exact URI that was downloaded for [id]: the master playlist for
+     * rendition-aware downloads, the variant playlist for fallback/legacy
+     * ones. The player uses this for offline playback so the playlist URI
+     * matches what is actually in the download cache. For master downloads
+     * the player must ALSO pass [downloadedStreamKeysFor] to the media item,
+     * otherwise its track selector may pick a variant/rendition that was
+     * not downloaded.
      */
     internal fun downloadedUriFor(id: String): String? {
         val request = synchronized(metadata) { metadata[id] } ?: return null
-        return request.variantUrl ?: request.m3u8Url
+        return if (request.downloadedViaMaster) {
+            request.m3u8Url
+        } else {
+            request.variantUrl ?: request.m3u8Url
+        }
+    }
+
+    /**
+     * Stream keys of the download [id] (chosen video + all audio/subtitle
+     * renditions), read back from Media3's persisted download request so
+     * they survive app restarts. Empty for fallback/legacy downloads and
+     * unknown ids. The player should apply these via
+     * `MediaItem.Builder.setStreamKeys(...)` for offline playback.
+     */
+    internal fun downloadedStreamKeysFor(id: String): List<StreamKey> {
+        return try {
+            manager.downloadIndex.getDownload(id)?.request?.streamKeys ?: emptyList()
+        } catch (e: Exception) {
+            emptyList()
+        }
     }
 
     /**
@@ -311,6 +499,8 @@ class DownloadRepository private constructor(context: Context) {
                 percent = percent,
                 bytesDownloaded = (download?.bytesDownloaded ?: 0L).coerceAtLeast(0L),
                 contentLength = download?.contentLength ?: -1L,
+                audioLanguages = meta?.audioLanguages ?: emptyList(),
+                subtitleLanguages = meta?.subtitleLanguages ?: emptyList(),
             )
         }.sortedWith(
             compareBy<DownloadEntry> { it.title.lowercase() }
@@ -348,11 +538,24 @@ class DownloadRepository private constructor(context: Context) {
                     },
                     episodeTitle = obj.optString("episodeTitle"),
                     duration = obj.optString("duration"),
+                    audioLanguages = obj.optJSONArray("audioLanguages").toStringList(),
+                    subtitleLanguages = obj.optJSONArray("subtitleLanguages").toStringList(),
+                    downloadedViaMaster = obj.optBoolean("downloadedViaMaster", false),
                 )
             }
         } catch (e: Exception) {
             // Corrupt prefs must never crash the app; downloads still list
             // from the Media3 index with fallback titles.
+        }
+        return result
+    }
+
+    private fun JSONArray?.toStringList(): List<String> {
+        if (this == null) return emptyList()
+        val result = mutableListOf<String>()
+        for (index in 0 until length()) {
+            val value = optString(index)
+            if (value.isNotBlank()) result.add(value)
         }
         return result
     }
@@ -374,6 +577,13 @@ class DownloadRepository private constructor(context: Context) {
                 if (request.variantUrl != null) obj.put("variantUrl", request.variantUrl)
                 if (request.episodeTitle.isNotBlank()) obj.put("episodeTitle", request.episodeTitle)
                 if (request.duration.isNotBlank()) obj.put("duration", request.duration)
+                if (request.audioLanguages.isNotEmpty()) {
+                    obj.put("audioLanguages", JSONArray(request.audioLanguages))
+                }
+                if (request.subtitleLanguages.isNotEmpty()) {
+                    obj.put("subtitleLanguages", JSONArray(request.subtitleLanguages))
+                }
+                if (request.downloadedViaMaster) obj.put("downloadedViaMaster", true)
                 root.put(id, obj)
             }
             prefs.edit().putString(KEY_METADATA, root.toString()).apply()

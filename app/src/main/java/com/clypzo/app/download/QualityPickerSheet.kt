@@ -79,6 +79,21 @@ private data class QualityOption(
     val height: Int? = null,
 )
 
+/**
+ * Audio/subtitle renditions declared in the master playlist
+ * (`EXT-X-MEDIA`), as display names. Every one of them is included in the
+ * download, whichever video quality is picked.
+ */
+private data class RenditionInfo(
+    val audioLanguages: List<String> = emptyList(),
+    val subtitleLanguages: List<String> = emptyList(),
+)
+
+private data class QualityProbe(
+    val options: List<QualityOption>,
+    val renditions: RenditionInfo,
+)
+
 private val qualityHttpClient: OkHttpClient = OkHttpClient.Builder()
     .connectTimeout(15, TimeUnit.SECONDS)
     .readTimeout(20, TimeUnit.SECONDS)
@@ -98,6 +113,10 @@ private const val STATE_FAILED = 4
  * For a movie [templatesBySeason] has one entry and no checklist is shown.
  * Qualities are probed from the current season's first episode master
  * playlist; the caller resolves the same quality for every selected episode.
+ * The master playlist's `EXT-X-MEDIA` audio/subtitle renditions are shown
+ * as "Included in download" chips — all of them are downloaded with the
+ * chosen quality (the repository re-discovers them per episode when it
+ * prepares each master playlist, so no signature change is needed here).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -136,6 +155,7 @@ fun DownloadSheet(
     var loading by remember(probeUrl) { mutableStateOf(true) }
     var error by remember(probeUrl) { mutableStateOf<String?>(null) }
     var options by remember(probeUrl) { mutableStateOf<List<QualityOption>>(emptyList()) }
+    var renditions by remember(probeUrl) { mutableStateOf(RenditionInfo()) }
     // Kept across season switches so the quality choice survives.
     var selectedQualityLabel by remember { mutableStateOf<String?>(null) }
     var reloadKey by remember(probeUrl) { mutableIntStateOf(0) }
@@ -178,8 +198,10 @@ fun DownloadSheet(
         loading = true
         error = null
         try {
-            val loaded = loadQualityOptions(probeUrl)
+            val probe = loadQualityOptions(probeUrl)
+            val loaded = probe.options
             options = loaded
+            renditions = probe.renditions
             // Keep the current choice across seasons; otherwise preselect the
             // closest height to the last chosen quality, else the highest.
             val keep = loaded.firstOrNull { it.label == selectedQualityLabel }
@@ -194,6 +216,7 @@ fun DownloadSheet(
         } catch (e: Exception) {
             error = e.message ?: "Could not load qualities"
             options = emptyList()
+            renditions = RenditionInfo()
         }
         loading = false
     }
@@ -314,6 +337,7 @@ fun DownloadSheet(
                     Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
                         TextButton(onClick = {
                             options = listOf(QualityOption("Original", "", null, null))
+                            renditions = RenditionInfo()
                             selectedQualityLabel = "Original"
                             error = null
                         }) { Text("Use original") }
@@ -380,6 +404,41 @@ fun DownloadSheet(
                                     },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // ---- Included audio/subtitle renditions ----
+            // All EXT-X-MEDIA renditions are downloaded with whichever
+            // quality is picked, so this is information, not a choice.
+            if (!loading && error == null &&
+                (renditions.audioLanguages.isNotEmpty() ||
+                    renditions.subtitleLanguages.isNotEmpty())
+            ) {
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    "Included in download",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.height(8.dp))
+                val chips = renditions.audioLanguages.map { "Audio: $it" } +
+                    renditions.subtitleLanguages.map { "Subtitles: $it" }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(chips, key = { it }) { chip ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                chip,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
                             )
                         }
                     }
@@ -680,18 +739,25 @@ private fun DownloadRequestData.episodeKey(): String =
     "${season ?: 0}-${episode ?: 0}-$m3u8Url"
 
 /**
- * Fetch + parse the master playlist. For each variant (capped) also fetch the
- * variant playlist and sum EXTINF durations so we can estimate the download
- * size as bitrate * duration / 8. Every extra fetch fails gracefully: the
- * option is still shown, just without a size.
+ * Fetch + parse the master playlist: video variants plus every
+ * `EXT-X-MEDIA` audio/subtitle rendition (all included in the download).
+ * For each variant (capped) also fetch the variant playlist and sum EXTINF
+ * durations so we can estimate the download size as bitrate * duration / 8.
+ * Every extra fetch fails gracefully: the option is still shown, just
+ * without a size. The estimate covers the video variant only; separate
+ * audio renditions add a little on top.
  */
-private suspend fun loadQualityOptions(m3u8Url: String): List<QualityOption> =
+private suspend fun loadQualityOptions(m3u8Url: String): QualityProbe =
     withContext(Dispatchers.IO) {
         val playlist = fetchText(m3u8Url)
+        val renditions = parseRenditions(playlist)
         val variants = parseMasterPlaylist(playlist, m3u8Url)
         if (variants.isEmpty()) {
-            return@withContext listOf(
-                QualityOption(label = "Original", detail = "", variantUrl = null, estimatedBytes = null)
+            return@withContext QualityProbe(
+                options = listOf(
+                    QualityOption(label = "Original", detail = "", variantUrl = null, estimatedBytes = null)
+                ),
+                renditions = renditions,
             )
         }
 
@@ -703,7 +769,7 @@ private suspend fun loadQualityOptions(m3u8Url: String): List<QualityOption> =
         // must still differ, otherwise both map to the same download id.
         val heightCounts = sorted.groupingBy { it.height }.eachCount()
 
-        sorted.take(MAX_VARIANTS).map { variant ->
+        val options = sorted.take(MAX_VARIANTS).map { variant ->
             val mbps = variant.bandwidth?.let { it / 1_000_000.0 }
             val baseLabel = when {
                 variant.height != null && variant.height > 0 -> "${variant.height}p"
@@ -740,9 +806,44 @@ private suspend fun loadQualityOptions(m3u8Url: String): List<QualityOption> =
                 height = variant.height,
             )
         }
+        QualityProbe(options = options, renditions = renditions)
     }
 
 private const val MAX_VARIANTS = 10
+
+/**
+ * Parse `EXT-X-MEDIA` audio/subtitle renditions from a master playlist
+ * into display names, e.g.
+ * `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="Hindi",LANGUAGE="hi",URI="hi.m3u8"`.
+ * Closed captions are skipped (in-band, no playlist of their own).
+ * Renditions are de-duplicated by display name: two Hindi audio tracks
+ * (stereo + 5.1) still show one "Audio: Hindi" chip, though both tracks
+ * are downloaded.
+ */
+private fun parseRenditions(playlist: String): RenditionInfo {
+    val audio = mutableListOf<String>()
+    val subtitles = mutableListOf<String>()
+    for (rawLine in playlist.lines()) {
+        val line = rawLine.trim()
+        if (!line.startsWith("#EXT-X-MEDIA:")) continue
+        val attrs = line.substringAfter(':', "")
+        val type = Regex("""(?:^|,)TYPE=([^,]+)""")
+            .find(attrs)?.groupValues?.get(1)?.trim()?.uppercase(Locale.US)
+            ?: continue
+        if (type != "AUDIO" && type != "SUBTITLES") continue
+        val name = Regex("""(?:^|,)NAME="([^"]*)"""")
+            .find(attrs)?.groupValues?.get(1)
+        val language = Regex("""(?:^|,)LANGUAGE="([^"]*)"""")
+            .find(attrs)?.groupValues?.get(1)
+        val displayName = renditionDisplayName(name, language)
+        if (displayName.isEmpty()) continue
+        if (type == "AUDIO") audio.add(displayName) else subtitles.add(displayName)
+    }
+    return RenditionInfo(
+        audioLanguages = distinctRenditionNames(audio),
+        subtitleLanguages = distinctRenditionNames(subtitles),
+    )
+}
 
 private data class RawVariant(
     val url: String,

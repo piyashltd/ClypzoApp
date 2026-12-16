@@ -38,7 +38,6 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AssistChip
@@ -60,6 +59,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -74,7 +74,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
@@ -90,9 +89,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.PlayerView
 import com.clypzo.app.download.DownloadSheet
+import com.clypzo.app.player.InlineWatchPlayer
+import com.clypzo.app.player.PlayerEpisodeRef
+import com.clypzo.app.player.PlayerHandoff
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -107,6 +109,12 @@ data class PlayRequest(
     val title: String,
     val m3u8Url: String,
     val downloadId: String? = null,
+    /** Inline position to resume from in fullscreen (0 = start). */
+    val startPositionMs: Long = 0L,
+    /** Whether fullscreen should start playing (vs. paused like inline). */
+    val startPlaying: Boolean = true,
+    /** Title of the next episode, for the player's Next Episode button. */
+    val nextEpisodeTitle: String? = null,
 )
 
 private data class PendingDownload(
@@ -248,9 +256,24 @@ private fun DetailContent(
     var screenshotIndex by remember(item.id) { mutableStateOf<Int?>(null) }
     var seasonMenuOpen by remember { mutableStateOf(false) }
     var visibleEpisodes by remember(item.id) { mutableIntStateOf(20) }
+    // Returning from fullscreen: MainActivity disposed this screen while the
+    // player was open, so the player handed the final position/episode back
+    // through PlayerHandoff. Seed the inline player from it, then consume it.
+    val restore = remember(item.id) { PlayerHandoff.peekReturn(item.id) }
     var selectedEpisode by remember(item.id) { mutableStateOf<Episode?>(null) }
-    var inlineUrl by remember(item.id) { mutableStateOf<String?>(null) }
-    var inlineTitle by remember(item.id) { mutableStateOf(item.title) }
+    var inlineUrl by remember(item.id) {
+        mutableStateOf(restore?.url?.takeIf { it.isNotBlank() })
+    }
+    var inlineTitle by remember(item.id) {
+        mutableStateOf(restore?.title ?: item.title)
+    }
+    var pendingRestorePositionMs by remember(item.id) {
+        mutableLongStateOf(restore?.positionMs ?: 0L)
+    }
+    var pendingRestorePlaying by remember(item.id) {
+        mutableStateOf(restore?.wasPlaying ?: true)
+    }
+    var restoreApplied by remember(item.id) { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -277,6 +300,22 @@ private fun DetailContent(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+    LaunchedEffect(item.id) {
+        if (restore != null) PlayerHandoff.consumeReturn(item.id)
+    }
+    // Resolve the restored episode (and its season tab) once detail is known.
+    LaunchedEffect(detail, restore) {
+        if (restore != null && !restoreApplied) {
+            restoreApplied = true
+            val episode = detail.episodes.firstOrNull {
+                it.season == restore.season && it.number == restore.number
+            }
+            if (episode != null) {
+                selectedEpisode = episode
+                if (season != episode.season) onSeason(episode.season)
+            }
+        }
+    }
     LaunchedEffect(inlineUrl) {
         val url = inlineUrl ?: return@LaunchedEffect
         inlinePlayer.setMediaItem(
@@ -286,7 +325,14 @@ private fun DetailContent(
                 .build()
         )
         inlinePlayer.prepare()
-        inlinePlayer.playWhenReady = true
+        if (pendingRestorePositionMs > 0L) {
+            inlinePlayer.seekTo(pendingRestorePositionMs)
+            pendingRestorePositionMs = 0L
+        }
+        inlinePlayer.playWhenReady = pendingRestorePlaying
+        // Only the restored playback honors the old play/pause state; episode
+        // taps after this autoplay as before.
+        pendingRestorePlaying = true
     }
     // Keep selected episode visible when season changes.
     LaunchedEffect(season) {
@@ -324,6 +370,61 @@ private fun DetailContent(
             inlineUrl = episode.m3u8Url
         }
         scope.launch { listState.animateScrollToItem(0) }
+    }
+
+    fun openFullscreen() {
+        val url = inlineUrl ?: return
+        val positionMs = inlinePlayer.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = inlinePlayer.isPlaying ||
+            (inlinePlayer.playWhenReady &&
+                inlinePlayer.playbackState !=
+                Player.STATE_ENDED)
+        inlinePlayer.pause()
+        val playlist = if (detail.isMovie) {
+            emptyList()
+        } else {
+            detail.episodes
+                .filter { it.m3u8Url.isNotBlank() }
+                .sortedWith(compareBy({ it.season }, { it.number }))
+                .map { episode ->
+                    PlayerEpisodeRef(
+                        season = episode.season,
+                        number = episode.number,
+                        title = "${item.title} S%02d E%02d".format(
+                            Locale.US, episode.season, episode.number
+                        ),
+                        m3u8Url = episode.m3u8Url,
+                    )
+                }
+        }
+        PlayerHandoff.prepareFromInline(
+            contentKey = item.id,
+            title = inlineTitle,
+            url = url,
+            positionMs = positionMs,
+            wasPlaying = wasPlaying,
+            season = selectedEpisode?.season,
+            number = selectedEpisode?.number,
+            episodes = playlist,
+        )
+        val currentIndex = playlist.indexOfFirst {
+            it.season == selectedEpisode?.season &&
+                it.number == selectedEpisode?.number
+        }
+        val nextEpisode = if (currentIndex >= 0) {
+            playlist.getOrNull(currentIndex + 1)
+        } else {
+            null
+        }
+        onPlay(
+            PlayRequest(
+                title = inlineTitle,
+                m3u8Url = url,
+                startPositionMs = positionMs,
+                startPlaying = wasPlaying,
+                nextEpisodeTitle = nextEpisode?.title,
+            )
+        )
     }
 
     fun playMovie() {
@@ -399,41 +500,11 @@ private fun DetailContent(
                         }
                     }
                 } else {
-                    AndroidView(
-                        factory = { ctx ->
-                            PlayerView(ctx).apply {
-                                player = inlinePlayer
-                                useController = true
-                                controllerShowTimeoutMs = 3_000
-                                keepScreenOn = true
-                            }
-                        },
-                        update = { view -> view.player = inlinePlayer },
+                    InlineWatchPlayer(
+                        player = inlinePlayer,
+                        onFullscreen = { openFullscreen() },
                         modifier = Modifier.fillMaxSize(),
                     )
-                    IconButton(
-                        onClick = {
-                            inlinePlayer.pause()
-                            onPlay(
-                                PlayRequest(
-                                    title = inlineTitle,
-                                    m3u8Url = inlineUrl ?: "",
-                                )
-                            )
-                        },
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .statusBarsPadding()
-                            .padding(8.dp)
-                            .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.45f)),
-                    ) {
-                        Icon(
-                            Icons.Filled.Fullscreen,
-                            contentDescription = "Fullscreen",
-                            tint = Color.White,
-                        )
-                    }
                 }
                 IconButton(
                     onClick = onBack,
