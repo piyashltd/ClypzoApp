@@ -455,6 +455,13 @@ private fun ClypzoApp() {
                                 searching = true
                                 detail = null
                             },
+                            onLogoClick = {
+                                steerJob?.cancel()
+                                pendingRestorePage = null
+                                tab = Tab.HOME
+                                searching = false
+                                detail = null
+                            },
                             onToggleTheme = { toggleTheme() },
                             modifier = Modifier.align(Alignment.CenterStart),
                         )
@@ -462,13 +469,23 @@ private fun ClypzoApp() {
                 } else {
                     Scaffold(
                         topBar = {
-                            if (detail == null) {
-                                AppTopBar(
-                                    themeMode = themeMode,
-                                    onSearch = { searching = true },
-                                    onToggleTheme = { toggleTheme() },
-                                )
-                            }
+                            // Branding + search + theme on every page,
+                            // watch/detail included: the bar sits above
+                            // the thumbnail/inline player (fullscreen
+                            // returns earlier and has no bar).
+                            AppTopBar(
+                                themeMode = themeMode,
+                                onLogoClick = {
+                                    tab = Tab.HOME
+                                    searching = false
+                                    detail = null
+                                },
+                                onSearch = {
+                                    detail = null
+                                    searching = true
+                                },
+                                onToggleTheme = { toggleTheme() },
+                            )
                         },
                         bottomBar = {
                             // Visible on every page (detail/search/downloads too);
@@ -630,10 +647,12 @@ private fun TvSideRail(
     onMoveRightToContent: () -> Unit,
     onSelectTab: (Tab) -> Unit,
     onSearch: () -> Unit,
+    onLogoClick: () -> Unit,
     onToggleTheme: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var railHasFocus by remember { mutableStateOf(false) }
+    var logoFocused by remember { mutableStateOf(false) }
     val railWidth by animateDpAsState(
         targetValue = if (railHasFocus) TvRailExpandedWidth
         else TvRailCollapsedWidth,
@@ -689,9 +708,51 @@ private fun TvSideRail(
                 }
                 .padding(horizontal = 10.dp, vertical = 27.dp),
         ) {
+            // Logo is a real rail item: D-pad can land on it (◀ from the
+            // detail content, ▲ from Home), OK goes home. It never takes
+            // initial focus on a fresh page, so the detail Play button /
+            // hero Watch keep owning that.
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(start = 8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .focusRequester(requesterFor("LOGO"))
+                    .onFocusChanged { state ->
+                        logoFocused = state.isFocused
+                        if (state.isFocused) onRailFocused("LOGO")
+                    }
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(
+                        if (logoFocused) Color.White.copy(alpha = 0.14f)
+                        else Color.Transparent
+                    )
+                    .clickable(onClick = onLogoClick)
+                    .drawWithContent {
+                        drawContent()
+                        if (logoFocused) {
+                            val strokePx = 2.5.dp.toPx()
+                            val inset = strokePx / 2f
+                            drawRoundRect(
+                                color = Color.White,
+                                topLeft = Offset(inset, inset),
+                                size = Size(
+                                    width = (size.width - strokePx)
+                                        .coerceAtLeast(0f),
+                                    height = (size.height - strokePx)
+                                        .coerceAtLeast(0f),
+                                ),
+                                cornerRadius = CornerRadius(
+                                    14.dp.toPx(), 14.dp.toPx()
+                                ),
+                                style = Stroke(width = strokePx),
+                            )
+                        }
+                    }
+                    .tvInitialFocus(
+                        enabled = initialFocusEnabled && lastRailKey == "LOGO"
+                    )
+                    .padding(start = 8.dp),
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
@@ -723,7 +784,7 @@ private fun TvSideRail(
                     },
                 )
             }
-            Spacer(Modifier.height(36.dp))
+            Spacer(Modifier.height(28.dp))
             Tab.entries.forEach { entry ->
                 TvRailItem(
                     label = entry.label,
@@ -869,6 +930,7 @@ private fun TvRailItem(
 @Composable
 private fun AppTopBar(
     themeMode: ThemeMode,
+    onLogoClick: () -> Unit,
     onSearch: () -> Unit,
     onToggleTheme: () -> Unit,
 ) {
@@ -877,7 +939,13 @@ private fun AppTopBar(
             containerColor = MaterialTheme.colorScheme.background,
         ),
         title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClick = onLogoClick)
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+            ) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
