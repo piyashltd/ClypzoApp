@@ -351,6 +351,11 @@ private fun ClypzoApp() {
                         m3u8Url = currentPlay.m3u8Url,
                         downloadId = currentPlay.downloadId,
                         onBack = { closePlayer() },
+                        // Explicit resume state from the inline player;
+                        // with the shared ExoPlayer instance this only
+                        // sets play/pause (same media is not reloaded).
+                        startPositionMs = currentPlay.startPositionMs,
+                        startPlaying = currentPlay.startPlaying,
                         subtitleTitle = currentPlay.contentTitle,
                         season = currentPlay.season,
                         episode = currentPlay.episode,

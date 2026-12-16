@@ -49,6 +49,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -74,8 +75,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Tab
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -88,6 +87,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -110,7 +110,10 @@ import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -276,6 +279,101 @@ object PlayerHandoff {
     fun clear() {
         snapshot = null
     }
+}
+
+/**
+ * Process-wide holder for the ONE [ExoPlayer] shared by the inline detail
+ * player and the fullscreen player of the same title, so going fullscreen
+ * (and back) only swaps the [PlayerView] surface: no re-prepare, no
+ * rebuffer, and position / play-pause / buffered data / audio / subtitle /
+ * quality / speed all carry over untouched.
+ *
+ * MainActivity swaps the whole composition between DetailScreen and
+ * PlayerScreen, disposing whichever screen leaves. Ownership rules:
+ * - DetailScreen acquires the player for its content key and releases it
+ *   when the detail page is really left.
+ * - Opening fullscreen marks the entry retained, so the detail dispose
+ *   that follows does NOT release it.
+ * - Fullscreen exit only clears the retained flag; the recreated detail
+ *   page re-acquires the same instance and releases it when left.
+ * - Activity destroy releases everything (app end / recreate; the exit
+ *   position is already in [PlayerHandoff] for a recreated detail page).
+ * Entries are keyed by content id so a detail -> related-detail transition
+ * (both pages briefly composed) never steals the other page's player.
+ * Offline/download playback does not use this holder; it keeps its own
+ * player and release path. Main-thread only, like the rest of the UI.
+ */
+object SharedPlayerHolder {
+
+    private class Entry(val player: ExoPlayer) {
+        var currentUrl: String? = null
+        var retainedForFullscreen: Boolean = false
+    }
+
+    private val entries = HashMap<String, Entry>()
+
+    // Parsed external-subtitle controllers, keyed by
+    // title|isMovie|season|episode, so the ASS document (and the user's
+    // language/Off choice) survives the inline <-> fullscreen swap with
+    // no refetch or flicker. Cleared when a detail page releases.
+    private val subtitleControllers = HashMap<String, ExternalSubtitleController>()
+
+    /** The shared player for [contentKey], created on first use. */
+    fun acquire(context: Context, contentKey: String): ExoPlayer =
+        entries.getOrPut(contentKey) {
+            Entry(createInlineWatchPlayer(context.applicationContext))
+        }.player
+
+    /** True when the shared player already holds [url] as its media item. */
+    fun isCurrentMedia(contentKey: String, url: String): Boolean {
+        val entry = entries[contentKey] ?: return false
+        // Media item present covers buffering/ready/ended and the error
+        // state (IDLE with playerError), which callers surface as Retry
+        // instead of silently re-preparing.
+        return entry.currentUrl == url && entry.player.currentMediaItem != null
+    }
+
+    /** Records which URL the shared player's media item now is. */
+    fun setCurrentUrl(contentKey: String, url: String) {
+        entries[contentKey]?.currentUrl = url
+    }
+
+    /** Fullscreen is opening: detail dispose must not release. */
+    fun markFullscreen(contentKey: String) {
+        entries[contentKey]?.retainedForFullscreen = true
+    }
+
+    /** Fullscreen closed back to detail: detail owns release again. */
+    fun onFullscreenExit(contentKey: String) {
+        entries[contentKey]?.retainedForFullscreen = false
+    }
+
+    /**
+     * Detail page disposed. Releases unless fullscreen retained the
+     * player; returns true when it released.
+     */
+    fun releaseOnDetailDispose(contentKey: String): Boolean {
+        val entry = entries[contentKey] ?: return false
+        if (entry.retainedForFullscreen) return false
+        entries.remove(contentKey)
+        runCatching { entry.player.release() }
+        subtitleControllers.clear()
+        return true
+    }
+
+    /** Activity destroyed: release every shared player, retained or not. */
+    fun releaseAll() {
+        val all = entries.values.toList()
+        entries.clear()
+        subtitleControllers.clear()
+        all.forEach { runCatching { it.player.release() } }
+    }
+
+    internal fun subtitleController(
+        key: String,
+        initialOff: Boolean,
+    ): ExternalSubtitleController =
+        subtitleControllers.getOrPut(key) { ExternalSubtitleController(initialOff) }
 }
 
 private enum class PlayerSettingsTab(val label: String) {
@@ -458,27 +556,96 @@ fun PlayerScreen(
         )
     }
 
-    val trackSelector = remember {
-        DefaultTrackSelector(context).apply {
-            // Without this, DefaultTrackSelector often selects NO text track
-            // (no preferred language), which is why subtitles never showed.
-            // Prefer saved/Bangla/English, allow
-            // undetermined-language tracks, and honor a persisted Off.
-            setParameters(buildUponParameters().configureClypzoTrackSelection(prefs))
+    // Inline <-> fullscreen share ONE ExoPlayer via SharedPlayerHolder
+    // when this playback came from a detail page (handoff present, not a
+    // download): entering fullscreen then only swaps the PlayerView
+    // surface, with no re-prepare/rebuffer and every track/speed/buffer
+    // state intact. Downloads (and any direct open without a handoff)
+    // keep their own player, built and released exactly as before.
+    val sharedContentKey = if (downloadId == null) handoff?.contentKey else null
+    val player = remember(m3u8Url, downloadId) {
+        if (sharedContentKey != null) {
+            val shared = SharedPlayerHolder.acquire(context, sharedContentKey)
+            SharedPlayerHolder.markFullscreen(sharedContentKey)
+            if (SharedPlayerHolder.isCurrentMedia(sharedContentKey, m3u8Url)) {
+                // Same episode/movie already loaded inline: do not touch
+                // the media item, position, buffer or tracks. Only honor
+                // the requested play/pause, plus restart/retry when the
+                // user explicitly re-enters an ended/errored playback.
+                try {
+                    when {
+                        shared.playbackState == Player.STATE_ENDED &&
+                            resolvedStartPlaying -> {
+                            val duration = shared.duration
+                            val restartMs = if (duration != C.TIME_UNSET &&
+                                duration > 0 &&
+                                resolvedStartPositionMs >= duration - 500L
+                            ) {
+                                0L
+                            } else {
+                                resolvedStartPositionMs
+                            }
+                            shared.seekTo(restartMs)
+                            shared.playWhenReady = true
+                        }
+                        shared.playerError != null && resolvedStartPlaying -> {
+                            shared.prepare()
+                            shared.playWhenReady = true
+                        }
+                        else -> shared.playWhenReady = resolvedStartPlaying
+                    }
+                } catch (_: Exception) {
+                }
+            } else {
+                // Different episode (TV direct open, or playlist switch):
+                // load it on the same instance.
+                try {
+                    shared.setMediaSource(
+                        createMediaSource(context, m3u8Url, null)
+                    )
+                    shared.prepare()
+                    if (resolvedStartPositionMs > 0L) {
+                        shared.seekTo(resolvedStartPositionMs)
+                    }
+                    shared.setPlaybackSpeed(speed)
+                    shared.playWhenReady = resolvedStartPlaying
+                    SharedPlayerHolder.setCurrentUrl(sharedContentKey, m3u8Url)
+                } catch (_: Exception) {
+                }
+            }
+            shared
+        } else {
+            val trackSelector = DefaultTrackSelector(context).apply {
+                // Without this, DefaultTrackSelector often selects NO text
+                // track (no preferred language), which is why subtitles
+                // never showed. Prefer saved/Bangla/English, allow
+                // undetermined-language tracks, and honor a persisted Off.
+                setParameters(
+                    buildUponParameters().configureClypzoTrackSelection(prefs)
+                )
+            }
+            buildPlayer(
+                context = context,
+                trackSelector = trackSelector,
+                m3u8Url = m3u8Url,
+                downloadId = downloadId,
+                startPositionMs = resolvedStartPositionMs,
+                startPlaying = resolvedStartPlaying,
+                speed = speed,
+            )
         }
     }
-    val player = remember(m3u8Url, downloadId) {
-        buildPlayer(
-            context = context,
-            trackSelector = trackSelector,
-            m3u8Url = m3u8Url,
-            downloadId = downloadId,
-            startPositionMs = resolvedStartPositionMs,
-            startPlaying = resolvedStartPlaying,
-            speed = speed,
-        )
-    }
 
+    // The shared player may carry a speed set inline; reflect it exactly
+    // instead of re-applying the persisted value over it.
+    LaunchedEffect(player) {
+        val actual = try {
+            player.playbackParameters.speed
+        } catch (_: Exception) {
+            speed
+        }
+        if (actual in SPEED_OPTIONS) speed = actual
+    }
     var currentTitle by remember(m3u8Url, downloadId) { mutableStateOf(title) }
     var currentEpisodeKey by remember(m3u8Url, downloadId) {
         mutableStateOf<Pair<Int?, Int?>>(resolvedSeason to resolvedEpisode)
@@ -494,22 +661,61 @@ fun PlayerScreen(
         downloadId = downloadId,
     )
     var isPlaying by remember(m3u8Url, downloadId) {
-        mutableStateOf(resolvedStartPlaying)
+        mutableStateOf(
+            try {
+                player.isPlaying
+            } catch (_: Exception) {
+                resolvedStartPlaying
+            }
+        )
     }
     var playbackState by remember(m3u8Url, downloadId) {
-        mutableIntStateOf(Player.STATE_BUFFERING)
+        mutableIntStateOf(
+            try {
+                player.playbackState
+            } catch (_: Exception) {
+                Player.STATE_BUFFERING
+            }
+        )
     }
     var positionMs by remember(m3u8Url, downloadId) {
-        mutableLongStateOf(resolvedStartPositionMs)
+        mutableLongStateOf(
+            try {
+                player.currentPosition.coerceAtLeast(0L)
+            } catch (_: Exception) {
+                resolvedStartPositionMs
+            }
+        )
     }
     var durationMs by remember(m3u8Url, downloadId) {
-        mutableLongStateOf(C.TIME_UNSET)
+        mutableLongStateOf(
+            try {
+                player.duration
+            } catch (_: Exception) {
+                C.TIME_UNSET
+            }
+        )
+    }
+    var bufferedMs by remember(m3u8Url, downloadId) {
+        mutableLongStateOf(
+            try {
+                player.bufferedPosition.coerceAtLeast(0L)
+            } catch (_: Exception) {
+                0L
+            }
+        )
     }
     var scrubPositionMs by remember(m3u8Url, downloadId) {
         mutableStateOf<Long?>(null)
     }
     var errorMessage by remember(m3u8Url, downloadId) {
-        mutableStateOf<String?>(null)
+        mutableStateOf<String?>(
+            try {
+                player.playerError?.message
+            } catch (_: Exception) {
+                null
+            }
+        )
     }
     var tracksVersion by remember { mutableIntStateOf(0) }
     var lastSubtitleForceKey by remember { mutableStateOf<String?>(null) }
@@ -762,6 +968,9 @@ fun PlayerScreen(
         currentEpisodeKey = next.season to next.number
         try {
             player.setMediaSource(createMediaSource(context, next.m3u8Url, null))
+            sharedContentKey?.let {
+                SharedPlayerHolder.setCurrentUrl(it, next.m3u8Url)
+            }
             player.prepare()
             player.setPlaybackSpeed(speed)
             player.playWhenReady = true
@@ -1397,10 +1606,17 @@ fun PlayerScreen(
         player.addListener(listener)
         onDispose {
             // System-back path: MainActivity removes this screen without
-            // calling onBack, so record the exit here before releasing.
+            // calling onBack, so record the exit here first.
             recordExitOnce()
             player.removeListener(listener)
-            player.release()
+            if (sharedContentKey != null) {
+                // Back to the detail page: keep the same instance (and
+                // its buffer/position) for the inline player; detail
+                // releases it when the page is really left.
+                SharedPlayerHolder.onFullscreenExit(sharedContentKey)
+            } else {
+                player.release()
+            }
         }
     }
 
@@ -1477,6 +1693,15 @@ fun PlayerScreen(
                     } catch (_: Exception) {
                     }
                 }
+                Lifecycle.Event.ON_DESTROY -> {
+                    // App end / activity recreate while fullscreen: record
+                    // the exit position for a recreated detail page, then
+                    // release instead of leaking the retained instance.
+                    recordExitOnce()
+                    if (sharedContentKey != null) {
+                        SharedPlayerHolder.releaseAll()
+                    }
+                }
                 else -> Unit
             }
         }
@@ -1489,6 +1714,7 @@ fun PlayerScreen(
         while (true) {
             try {
                 positionMs = player.currentPosition.coerceAtLeast(0L)
+                bufferedMs = player.bufferedPosition.coerceAtLeast(0L)
                 durationMs = player.duration
                 playbackState = player.playbackState
                 isPlaying = player.isPlaying
@@ -1738,6 +1964,11 @@ fun PlayerScreen(
     val displayPositionMs = scrubPositionMs ?: positionMs
     val seekFraction = if (durationMs != C.TIME_UNSET && durationMs > 0) {
         (displayPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val bufferedFraction = if (durationMs != C.TIME_UNSET && durationMs > 0) {
+        (bufferedMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
     } else {
         0f
     }
@@ -2341,19 +2572,22 @@ fun PlayerScreen(
                         Text(
                             text = formatTime(displayPositionMs),
                             color = Color.White,
-                            fontSize = 13.sp,
+                            fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,
                         )
-                        Slider(
-                            value = seekFraction,
-                            onValueChange = { fraction ->
+                        MinimalSeekBar(
+                            fraction = seekFraction,
+                            bufferedFraction = bufferedFraction,
+                            enabled = durationMs != C.TIME_UNSET && durationMs > 0,
+                            focused = seekbarFocused,
+                            onScrubFraction = { fraction ->
                                 if (durationMs != C.TIME_UNSET && durationMs > 0) {
                                     scrubPositionMs =
                                         (fraction * durationMs).toLong()
                                     resetHideTimer()
                                 }
                             },
-                            onValueChangeFinished = {
+                            onScrubFinished = {
                                 val target = scrubPositionMs
                                 scrubPositionMs = null
                                 if (target != null) {
@@ -2365,17 +2599,6 @@ fun PlayerScreen(
                                 }
                                 pokeControls()
                             },
-                            enabled = durationMs != C.TIME_UNSET && durationMs > 0,
-                            colors = SliderDefaults.colors(
-                                thumbColor = Color.White,
-                                activeTrackColor = MaterialTheme.colorScheme.primary,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.3f),
-                                disabledThumbColor = Color.White.copy(alpha = 0.5f),
-                                disabledActiveTrackColor =
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
-                                disabledInactiveTrackColor =
-                                    Color.White.copy(alpha = 0.2f),
-                            ),
                             modifier = Modifier
                                 .weight(1f)
                                 .padding(horizontal = 10.dp)
@@ -2402,7 +2625,7 @@ fun PlayerScreen(
                         Text(
                             text = formatTime(durationMs),
                             color = Color.White.copy(alpha = 0.85f),
-                            fontSize = 13.sp,
+                            fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,
                         )
                     }
@@ -2915,6 +3138,147 @@ fun PlayerScreen(
 }
 
 /**
+ * Minimal seek bar shared by inline and fullscreen: a 3dp track (4dp
+ * while TV-focused), a light buffered layer under the played portion, a
+ * small round handle, and a 28dp touch/focus strip so it stays easy to
+ * scrub. Tap or drag scrubs (preview via [onScrubFraction], commit via
+ * [onScrubFinished], same contract the Material Slider had). It lives
+ * inside each screen's controls AnimatedVisibility, so it hides together
+ * with the controls. On TV it is focusable: fullscreen intercepts DPAD
+ * in its container key handler (scrub preview / OK commit / Back
+ * cancel); inline passes [onRemoteSeek] for Left/Right -/+10s.
+ */
+@Composable
+private fun MinimalSeekBar(
+    fraction: Float,
+    bufferedFraction: Float,
+    enabled: Boolean,
+    focused: Boolean,
+    onScrubFraction: (Float) -> Unit,
+    onScrubFinished: () -> Unit,
+    modifier: Modifier = Modifier,
+    onRemoteSeek: ((Int) -> Unit)? = null,
+) {
+    var widthPx by remember { mutableIntStateOf(0) }
+    var internalFocused by remember { mutableStateOf(false) }
+    val isFocused = focused || internalFocused
+    // Latest callbacks without restarting the pointer loop mid-drag.
+    val currentScrub by rememberUpdatedState(onScrubFraction)
+    val currentFinished by rememberUpdatedState(onScrubFinished)
+    val activeColor = MaterialTheme.colorScheme.primary
+    val played = fraction.coerceIn(0f, 1f)
+    val buffered = bufferedFraction.coerceIn(0f, 1f)
+
+    Box(
+        modifier = modifier
+            .height(28.dp)
+            .onSizeChanged { widthPx = it.width }
+            .onFocusChanged { internalFocused = it.isFocused }
+            .onPreviewKeyEvent { event ->
+                val seek = onRemoteSeek
+                if (seek == null || !enabled) {
+                    false
+                } else if (event.type == KeyEventType.KeyDown &&
+                    (event.key == Key.DirectionLeft ||
+                        event.key == Key.MediaRewind)
+                ) {
+                    seek(-1)
+                    true
+                } else if (event.type == KeyEventType.KeyDown &&
+                    (event.key == Key.DirectionRight ||
+                        event.key == Key.MediaFastForward)
+                ) {
+                    seek(1)
+                    true
+                } else {
+                    false
+                }
+            }
+            .focusable()
+            .semantics {
+                progressBarRangeInfo = ProgressBarRangeInfo(played, 0f..1f)
+                setProgress { target ->
+                    if (!enabled) {
+                        false
+                    } else {
+                        currentScrub(target.coerceIn(0f, 1f))
+                        currentFinished()
+                        true
+                    }
+                }
+            }
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                awaitPointerEventScope {
+                    while (true) {
+                        val downEvent = awaitPointerEvent()
+                        val down = downEvent.changes
+                            .firstOrNull { it.changedToDown() } ?: continue
+                        down.consume()
+                        fun scrubAt(x: Float) {
+                            if (widthPx > 0) {
+                                currentScrub(
+                                    (x / widthPx.toFloat()).coerceIn(0f, 1f)
+                                )
+                            }
+                        }
+                        scrubAt(down.position.x)
+                        var finished = false
+                        while (!finished) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes
+                                .firstOrNull { it.id == down.id } ?: break
+                            change.consume()
+                            scrubAt(change.position.x)
+                            if (!change.pressed) finished = true
+                        }
+                        currentFinished()
+                    }
+                }
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        // Track: faint remainder, light buffered, played portion.
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(if (isFocused) 4.dp else 3.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Color.White.copy(alpha = 0.18f)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(buffered)
+                    .background(Color.White.copy(alpha = 0.38f)),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(played)
+                    .background(
+                        if (enabled) activeColor
+                        else activeColor.copy(alpha = 0.5f)
+                    ),
+            )
+        }
+        // Small handle centred on the played edge.
+        Box(
+            modifier = Modifier
+                .size(if (isFocused) 14.dp else 10.dp)
+                .graphicsLayer {
+                    translationX = widthPx * played - size.width / 2f
+                }
+                .clip(CircleShape)
+                .background(
+                    if (enabled) Color.White
+                    else Color.White.copy(alpha = 0.5f)
+                ),
+        )
+    }
+}
+
+/**
  * Embedded 16:9 watch player for the detail page. Custom Compose controls
  * (PlayerView controller off): tap to show/hide, double-tap sides to skip
  * 10s, center play/pause, bottom Quality/Audio/CC/Speed chips opening the
@@ -2939,12 +3303,38 @@ fun InlineWatchPlayer(
 ) {
     val context = LocalContext.current
     val prefs = remember(context) { playerPrefs(context) }
-    var isPlaying by remember(player) { mutableStateOf(false) }
-    var playbackState by remember(player) { mutableIntStateOf(Player.STATE_IDLE) }
-    var positionMs by remember(player) { mutableLongStateOf(0L) }
-    var durationMs by remember(player) { mutableLongStateOf(C.TIME_UNSET) }
+    // Seed from the player itself: returning from fullscreen reuses the
+    // same instance, so the inline UI must show its real position/state
+    // on the first frame, not idle/0 with a play button flash.
+    var isPlaying by remember(player) {
+        mutableStateOf(runCatching { player.isPlaying }.getOrDefault(false))
+    }
+    var playbackState by remember(player) {
+        mutableIntStateOf(
+            runCatching { player.playbackState }.getOrDefault(Player.STATE_IDLE)
+        )
+    }
+    var positionMs by remember(player) {
+        mutableLongStateOf(
+            runCatching { player.currentPosition.coerceAtLeast(0L) }
+                .getOrDefault(0L)
+        )
+    }
+    var durationMs by remember(player) {
+        mutableLongStateOf(
+            runCatching { player.duration }.getOrDefault(C.TIME_UNSET)
+        )
+    }
+    var bufferedMs by remember(player) {
+        mutableLongStateOf(
+            runCatching { player.bufferedPosition.coerceAtLeast(0L) }
+                .getOrDefault(0L)
+        )
+    }
     var scrubPositionMs by remember(player) { mutableStateOf<Long?>(null) }
-    var errorMessage by remember(player) { mutableStateOf<String?>(null) }
+    var errorMessage by remember(player) {
+        mutableStateOf(runCatching { player.playerError?.message }.getOrNull())
+    }
     var controlsVisible by remember(player) { mutableStateOf(true) }
     var interactionTick by remember(player) { mutableIntStateOf(0) }
     var tracksVersion by remember(player) { mutableIntStateOf(0) }
@@ -3223,10 +3613,13 @@ fun InlineWatchPlayer(
         onDispose { player.removeListener(listener) }
     }
 
-    // Apply the persisted speed once (fullscreen shares the same pref).
+    // Speed: a fresh player gets the persisted speed; a shared player
+    // returning from fullscreen already carries the chosen speed, so
+    // reflect that in the chip instead of re-applying over it.
     LaunchedEffect(player) {
         try {
-            player.setPlaybackSpeed(speed)
+            val actual = player.playbackParameters.speed
+            if (actual in SPEED_OPTIONS) speed = actual
         } catch (_: Exception) {
         }
     }
@@ -3235,6 +3628,7 @@ fun InlineWatchPlayer(
         while (true) {
             try {
                 positionMs = player.currentPosition.coerceAtLeast(0L)
+                bufferedMs = player.bufferedPosition.coerceAtLeast(0L)
                 durationMs = player.duration
                 playbackState = player.playbackState
                 isPlaying = player.isPlaying
@@ -3334,6 +3728,11 @@ fun InlineWatchPlayer(
     val displayPositionMs = scrubPositionMs ?: positionMs
     val seekFraction = if (durationMs != C.TIME_UNSET && durationMs > 0) {
         (displayPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val bufferedFraction = if (durationMs != C.TIME_UNSET && durationMs > 0) {
+        (bufferedMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
     } else {
         0f
     }
@@ -3630,18 +4029,21 @@ fun InlineWatchPlayer(
                         Text(
                             text = formatTime(displayPositionMs),
                             color = Color.White,
-                            fontSize = 12.sp,
+                            fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,
                         )
-                        Slider(
-                            value = seekFraction,
-                            onValueChange = { fraction ->
+                        MinimalSeekBar(
+                            fraction = seekFraction,
+                            bufferedFraction = bufferedFraction,
+                            enabled = durationMs != C.TIME_UNSET && durationMs > 0,
+                            focused = false,
+                            onScrubFraction = { fraction ->
                                 if (durationMs != C.TIME_UNSET && durationMs > 0) {
                                     scrubPositionMs = (fraction * durationMs).toLong()
                                     interactionTick++
                                 }
                             },
-                            onValueChangeFinished = {
+                            onScrubFinished = {
                                 val target = scrubPositionMs
                                 scrubPositionMs = null
                                 if (target != null) {
@@ -3653,17 +4055,9 @@ fun InlineWatchPlayer(
                                 }
                                 pokeControls()
                             },
-                            enabled = durationMs != C.TIME_UNSET && durationMs > 0,
-                            colors = SliderDefaults.colors(
-                                thumbColor = Color.White,
-                                activeTrackColor = MaterialTheme.colorScheme.primary,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.3f),
-                                disabledThumbColor = Color.White.copy(alpha = 0.5f),
-                                disabledActiveTrackColor =
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
-                                disabledInactiveTrackColor =
-                                    Color.White.copy(alpha = 0.2f),
-                            ),
+                            // TV: Left/Right on the focused bar seeks
+                            // -/+10s, as the old Slider's key handling did.
+                            onRemoteSeek = { side -> remoteSeek(side, 0) },
                             modifier = Modifier
                                 .weight(1f)
                                 .padding(horizontal = 8.dp)
@@ -3672,7 +4066,7 @@ fun InlineWatchPlayer(
                         Text(
                             text = formatTime(durationMs),
                             color = Color.White.copy(alpha = 0.85f),
-                            fontSize = 12.sp,
+                            fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,
                         )
                         IconButton(
@@ -4281,12 +4675,16 @@ private fun MenuEmptyText(text: String) {
  * (subtitle_off / subtitle_lang, mirrored to the legacy subtitles_off /
  * subtitle_language keys the embedded-track logic already used).
  */
-private class ExternalSubtitleController(initialOff: Boolean) {
+internal class ExternalSubtitleController(initialOff: Boolean) {
     var options by mutableStateOf<List<ExternalSubtitle>>(emptyList())
     var loading by mutableStateOf(false)
     var selectedLang by mutableStateOf<String?>(null)
     var document by mutableStateOf<AssDocument?>(null)
     var off by mutableStateOf(initialOff)
+    /** Lookup key already resolved; a cached controller skips refetching. */
+    var loadedKey: String? = null
+    /** Language [document] was parsed for. */
+    var documentLang: String? = null
 }
 
 private fun readSubtitlesOffPref(prefs: SharedPreferences): Boolean =
@@ -4351,13 +4749,46 @@ private fun rememberExternalSubtitles(
     episode: Int?,
     downloadId: String?,
 ): ExternalSubtitleController {
-    val controller = remember {
-        ExternalSubtitleController(initialOff = readSubtitlesOffPref(prefs))
+    // Online controllers are cached in SharedPlayerHolder so the parsed
+    // ASS document and language/Off choice survive inline <-> fullscreen
+    // with no refetch/flicker. Downloads keep a per-composition controller.
+    val cacheKey = if (downloadId == null) {
+        "$title|$isMovie|$season|$episode"
+    } else {
+        null
+    }
+    val controller = remember(cacheKey, downloadId) {
+        if (cacheKey != null) {
+            SharedPlayerHolder.subtitleController(
+                cacheKey, readSubtitlesOffPref(prefs)
+            )
+        } else {
+            ExternalSubtitleController(initialOff = readSubtitlesOffPref(prefs))
+        }
     }
 
     LaunchedEffect(title, isMovie, season, episode, downloadId) {
+        // Already resolved for this title/episode (returning from
+        // fullscreen or back to a previous episode): keep the document
+        // and selection exactly as they are.
+        if (cacheKey != null && controller.loadedKey == cacheKey) {
+            // The persisted Off choice may have changed elsewhere (e.g.
+            // the download player) since this controller was cached.
+            val prefOff = readSubtitlesOffPref(prefs)
+            if (controller.off == prefOff) return@LaunchedEffect
+            controller.off = prefOff
+            if (prefOff) {
+                controller.selectedLang = null
+                controller.document = null
+                controller.documentLang = null
+                return@LaunchedEffect
+            }
+            // Turned back on elsewhere: fall through and re-resolve.
+            controller.loadedKey = null
+        }
         // Never show the previous episode's subtitles on the new one.
         controller.document = null
+        controller.documentLang = null
         controller.selectedLang = null
         controller.loading = true
         val offline = if (downloadId != null) {
@@ -4377,6 +4808,11 @@ private fun rememberExternalSubtitles(
             }.getOrDefault(emptyList())
         }
         controller.options = found
+        // Only a lookup that actually ran counts as loaded; an unknown
+        // episode/title retry must still fetch once identity is known.
+        if (title.isNotBlank() && (isMovie || episode != null)) {
+            controller.loadedKey = cacheKey
+        }
         controller.loading = false
         controller.selectedLang = if (controller.off || found.isEmpty()) {
             null
@@ -4399,6 +4835,13 @@ private fun rememberExternalSubtitles(
         }
         if (option == null) {
             controller.document = null
+            controller.documentLang = null
+            return@LaunchedEffect
+        }
+        // Cached controller already holds this language's document.
+        if (controller.document != null &&
+            controller.documentLang == option.lang
+        ) {
             return@LaunchedEffect
         }
         val parsed = runCatching {
@@ -4409,6 +4852,7 @@ private fun rememberExternalSubtitles(
         }.getOrNull()
         if (controller.selectedLang == option.lang) {
             controller.document = parsed
+            controller.documentLang = if (parsed != null) option.lang else null
             if (parsed == null) {
                 // Fetch/parse failed: fall back to embedded tracks.
                 controller.selectedLang = null
@@ -4568,13 +5012,20 @@ private fun parseEpisodeSuffix(title: String): Pair<Int, Int>? =
 
 /** Inline player with the same subtitle/track defaults as fullscreen. */
 fun createInlineWatchPlayer(context: Context): ExoPlayer {
-    val prefs = playerPrefs(context)
-    val trackSelector = DefaultTrackSelector(context).apply {
+    // Application context: the shared instance outlives individual
+    // screens and must never retain an Activity.
+    val appContext = context.applicationContext
+    val prefs = playerPrefs(appContext)
+    val trackSelector = DefaultTrackSelector(appContext).apply {
         setParameters(buildUponParameters().configureClypzoTrackSelection(prefs))
     }
-    return ExoPlayer.Builder(context)
+    val savedSpeed = prefs.getFloat("playback_speed", 1f)
+    return ExoPlayer.Builder(appContext)
         .setTrackSelector(trackSelector)
         .build()
+        .apply {
+            setPlaybackSpeed(if (savedSpeed in SPEED_OPTIONS) savedSpeed else 1f)
+        }
 }
 
 private fun buildPlayer(
@@ -4586,7 +5037,7 @@ private fun buildPlayer(
     startPlaying: Boolean,
     speed: Float,
 ): ExoPlayer {
-    return ExoPlayer.Builder(context)
+    return ExoPlayer.Builder(context.applicationContext)
         .setTrackSelector(trackSelector)
         .build()
         .apply {

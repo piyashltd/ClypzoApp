@@ -17,6 +17,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,7 +44,6 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -82,6 +82,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -112,7 +113,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import com.clypzo.app.download.DownloadSheet
 import com.clypzo.app.player.InlineWatchPlayer
-import com.clypzo.app.player.createInlineWatchPlayer
+import com.clypzo.app.player.SharedPlayerHolder
 import com.clypzo.app.player.PlayerEpisodeRef
 import com.clypzo.app.player.PlayerHandoff
 import kotlinx.coroutines.Dispatchers
@@ -319,7 +320,8 @@ fun DetailScreen(
 
     Box(Modifier.fillMaxSize()) {
         when {
-            loading && detail == null -> DetailLoadingShimmer()
+            loading && detail == null ->
+                DetailLoadingShimmer(isMovie = summary.type == "movies")
             error != null && detail == null -> ErrorState(error!!) { reloadKey++ }
             detail != null -> DetailContent(
                 detail = detail!!,
@@ -447,6 +449,9 @@ private fun DetailContent(
     // (fresh, or Back from fullscreen) can restore the exact control that
     // was focused last instead of always starting at the top.
     val hPad = if (isTv) 32.dp else 16.dp
+    // One shared shimmer brush for the poster/cast/screenshot placeholders
+    // shown while their images load (single animation for the whole page).
+    val shimmerBrush = rememberDetailShimmerBrush()
     val watchFocus = remember(item.id) { FocusRequester() }
     val backdropPlayFocus = remember(item.id) { FocusRequester() }
     val backFocus = remember(item.id) { FocusRequester() }
@@ -486,7 +491,7 @@ private fun DetailContent(
         delay(90)
         repeat(3) {
             val target = when {
-                stored == "back" -> backFocus
+                stored == "back" && inlineUrl == null -> backFocus
                 stored == "season" && detail.seasons.size > 1 -> seasonFocus
                 stored == "download" -> downloadFocus
                 stored == "play" && inlineUrl == null -> backdropPlayFocus
@@ -525,10 +530,15 @@ private fun DetailContent(
         }
     }
 
-    // Embedded player, created once per title; released when leaving page.
-    val inlinePlayer = remember(item.id) { createInlineWatchPlayer(context) }
-    DisposableEffect(inlinePlayer) {
-        onDispose { inlinePlayer.release() }
+    // Embedded player: the ONE instance shared with fullscreen via
+    // SharedPlayerHolder, so fullscreen/back only swaps the PlayerView
+    // surface (no reload/rebuffer). Released when this page is really
+    // left; opening fullscreen retains it across this screen's dispose.
+    val inlinePlayer = remember(item.id) {
+        SharedPlayerHolder.acquire(context, item.id)
+    }
+    DisposableEffect(item.id) {
+        onDispose { SharedPlayerHolder.releaseOnDetailDispose(item.id) }
     }
     // Pause when app goes to background; resume if it was playing.
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -541,6 +551,7 @@ private fun DetailContent(
                     inlinePlayer.pause()
                 }
                 Lifecycle.Event.ON_RESUME -> if (wasPlaying) inlinePlayer.play()
+                Lifecycle.Event.ON_DESTROY -> SharedPlayerHolder.releaseAll()
                 else -> Unit
             }
         }
@@ -565,12 +576,22 @@ private fun DetailContent(
     }
     LaunchedEffect(inlineUrl) {
         val url = inlineUrl ?: return@LaunchedEffect
+        if (SharedPlayerHolder.isCurrentMedia(item.id, url)) {
+            // Returning from fullscreen (or re-tapping the same episode):
+            // the shared player already holds this media with its buffer,
+            // position and play/pause state. Touch nothing, so playback
+            // continues exactly where it was, with no reload or shimmer.
+            pendingRestorePositionMs = 0L
+            pendingRestorePlaying = true
+            return@LaunchedEffect
+        }
         inlinePlayer.setMediaItem(
             MediaItem.Builder()
                 .setUri(url)
                 .setMimeType(MimeTypes.APPLICATION_M3U8)
                 .build()
         )
+        SharedPlayerHolder.setCurrentUrl(item.id, url)
         inlinePlayer.prepare()
         if (pendingRestorePositionMs > 0L) {
             inlinePlayer.seekTo(pendingRestorePositionMs)
@@ -620,7 +641,10 @@ private fun DetailContent(
         positionMs: Long,
         wasPlaying: Boolean,
     ) {
-        inlinePlayer.pause()
+        // Do NOT pause: the same ExoPlayer continues in fullscreen, only
+        // the PlayerView surface swaps. Retain it so this screen's
+        // dispose (MainActivity swaps the composition) cannot release it.
+        SharedPlayerHolder.markFullscreen(item.id)
         val playlist = if (detail.isMovie) {
             emptyList()
         } else {
@@ -692,7 +716,9 @@ private fun DetailContent(
             // player directly (whole screen, no side rail). Resumes the
             // inline position only when re-entering the same episode
             // after returning from fullscreen.
-            val resumeMs = if (inlineUrl == episode.m3u8Url) {
+            val resumeMs = if (inlineUrl == episode.m3u8Url &&
+                inlinePlayer.playbackState != Player.STATE_ENDED
+            ) {
                 inlinePlayer.currentPosition.coerceAtLeast(0L)
             } else {
                 0L
@@ -719,7 +745,9 @@ private fun DetailContent(
         if (isTv) {
             // TV: straight to fullscreen, like playEpisode.
             if (detail.movieM3u8Url.isBlank()) return
-            val resumeMs = if (inlineUrl == detail.movieM3u8Url) {
+            val resumeMs = if (inlineUrl == detail.movieM3u8Url &&
+                inlinePlayer.playbackState != Player.STATE_ENDED
+            ) {
                 inlinePlayer.currentPosition.coerceAtLeast(0L)
             } else {
                 0L
@@ -841,23 +869,30 @@ private fun DetailContent(
                         isMovie = detail.isMovie,
                     )
                 }
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .statusBarsPadding()
-                        .padding(8.dp)
-                        .focusRequester(backFocus)
-                        .then(trackFocus("back"))
-                        .tvWhiteFocusBorder(cornerRadius = 28.dp, focusedScale = 1.1f)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.45f)),
-                ) {
-                    Icon(
-                        AppIcons.ArrowBack,
-                        contentDescription = "Back",
-                        tint = Color.White,
-                    )
+                // Back arrow only on the backdrop stage. Once the inline
+                // player is showing it stays clean (system Back still
+                // leaves the page); fullscreen keeps its own back arrow.
+                if (inlineUrl == null) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .statusBarsPadding()
+                            .padding(8.dp)
+                            .focusRequester(backFocus)
+                            .then(trackFocus("back"))
+                            .tvWhiteFocusBorder(
+                                cornerRadius = 28.dp, focusedScale = 1.1f
+                            )
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.45f)),
+                    ) {
+                        Icon(
+                            AppIcons.ArrowBack,
+                            contentDescription = "Back",
+                            tint = Color.White,
+                        )
+                    }
                 }
             }
         }
@@ -865,16 +900,20 @@ private fun DetailContent(
         item {
             Column(Modifier.padding(horizontal = hPad, vertical = 12.dp)) {
                 Row {
-                    AsyncImage(
-                        model = posterUrl(item.poster),
-                        contentDescription = item.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
+                    Box(
+                        Modifier
                             .width(if (isTv) 150.dp else 96.dp)
                             .aspectRatio(2f / 3f)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant),
-                    )
+                    ) {
+                        ShimmerBox(shimmerBrush, Modifier.fillMaxSize())
+                        AsyncImage(
+                            model = posterUrl(item.poster),
+                            contentDescription = item.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
@@ -887,13 +926,16 @@ private fun DetailContent(
                             fontWeight = FontWeight.Bold,
                         )
                         Spacer(Modifier.height(6.dp))
+                        // One meta line: ★ rating · year · quality · country.
+                        val metaRest = listOf(item.year, item.quality, detail.country)
+                            .filter { it.isNotBlank() }.joinToString(" · ")
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (item.rating > 0) {
                                 Icon(
                                     AppIcons.Star,
                                     contentDescription = null,
                                     tint = Color(0xFFFFC107),
-                                    modifier = Modifier.size(16.dp),
+                                    modifier = Modifier.size(if (isTv) 20.dp else 16.dp),
                                 )
                                 Spacer(Modifier.width(3.dp))
                                 Text(
@@ -905,65 +947,136 @@ private fun DetailContent(
                                         MaterialTheme.typography.bodyMedium
                                     },
                                 )
-                                Spacer(Modifier.width(10.dp))
+                                if (metaRest.isNotBlank()) {
+                                    Text(
+                                        "  ·  ",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = if (isTv) {
+                                            MaterialTheme.typography.bodyLarge
+                                        } else {
+                                            MaterialTheme.typography.bodyMedium
+                                        },
+                                    )
+                                }
                             }
-                            Text(
-                                listOf(item.year, item.quality, detail.country)
-                                    .filter { it.isNotBlank() }.joinToString(" · "),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = if (isTv) {
-                                    MaterialTheme.typography.bodyLarge
-                                } else {
-                                    MaterialTheme.typography.bodyMedium
-                                },
-                            )
+                            if (metaRest.isNotBlank()) {
+                                Text(
+                                    metaRest,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = if (isTv) {
+                                        MaterialTheme.typography.bodyLarge
+                                    } else {
+                                        MaterialTheme.typography.bodyMedium
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                            }
                         }
                         // No status ("Completed"/"Ongoing") in the meta
                         // line for any type; it stays a catalog filter only.
-                        val statusLine = listOf(
-                            if (detail.subtitles.isNotEmpty()) {
-                                "Subtitles: " + detail.subtitles.joinToString(", ")
-                            } else "",
-                            if (item.languages.isNotEmpty()) {
-                                "Audio: " + item.languages.joinToString(", ")
-                            } else "",
-                        ).filter { it.isNotBlank() }
-                        statusLine.forEach { line ->
+                        // Subtitles/Audio each get a small icon line.
+                        if (detail.subtitles.isNotEmpty()) {
+                            Spacer(Modifier.height(5.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    AppIcons.ClosedCaption,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(if (isTv) 20.dp else 16.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    "Subtitles: " +
+                                        detail.subtitles.joinToString(", "),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = if (isTv) {
+                                        MaterialTheme.typography.bodyMedium
+                                    } else {
+                                        MaterialTheme.typography.bodySmall
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if (item.languages.isNotEmpty()) {
                             Spacer(Modifier.height(4.dp))
-                            Text(
-                                line,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = if (isTv) {
-                                    MaterialTheme.typography.bodyMedium
-                                } else {
-                                    MaterialTheme.typography.bodySmall
-                                },
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    AppIcons.Audiotrack,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(if (isTv) 20.dp else 16.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    "Audio: " + item.languages.joinToString(", "),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = if (isTv) {
+                                        MaterialTheme.typography.bodyMedium
+                                    } else {
+                                        MaterialTheme.typography.bodySmall
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }
                 if (item.genres.isNotEmpty()) {
                     Spacer(Modifier.height(12.dp))
+                    // Genre chips: light teal-filled pills with a small
+                    // dot, one horizontally scrolling line (display only,
+                    // never a TV focus stop).
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(item.genres) { genre ->
-                            AssistChip(
-                                onClick = {},
-                                label = {
-                                    Text(
-                                        genre,
-                                        style = if (isTv) {
-                                            MaterialTheme.typography.titleSmall
-                                        } else {
-                                            MaterialTheme.typography.labelLarge
-                                        },
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .tvSkipFocus()
+                                    .clip(CircleShape)
+                                    .background(
+                                        MaterialTheme.colorScheme.primary
+                                            .copy(alpha = 0.14f)
                                     )
-                                },
-                                modifier = Modifier.tvSkipFocus(),
-                            )
+                                    .border(
+                                        width = 1.dp,
+                                        color = MaterialTheme.colorScheme.primary
+                                            .copy(alpha = 0.28f),
+                                        shape = CircleShape,
+                                    )
+                                    .padding(
+                                        horizontal = if (isTv) 16.dp else 12.dp,
+                                        vertical = if (isTv) 9.dp else 7.dp,
+                                    ),
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            MaterialTheme.colorScheme.primary
+                                        )
+                                )
+                                Spacer(Modifier.width(7.dp))
+                                Text(
+                                    genre,
+                                    style = if (isTv) {
+                                        MaterialTheme.typography.titleSmall
+                                    } else {
+                                        MaterialTheme.typography.labelLarge
+                                    },
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                 }
-                // ---- Watch / Download actions ----
+                // ---- Play / Download actions ----
                 Spacer(Modifier.height(16.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Button(
@@ -982,11 +1095,10 @@ private fun DetailContent(
                         } else {
                             firstPlayable != null
                         },
+                        shape = RoundedCornerShape(28.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .then(
-                                if (isTv) Modifier.height(60.dp) else Modifier
-                            )
+                            .height(if (isTv) 60.dp else 52.dp)
                             .focusRequester(watchFocus)
                             .then(trackFocus("watch"))
                             .tvWhiteFocusBorder(
@@ -994,21 +1106,21 @@ private fun DetailContent(
                                 focusedScale = 1.03f,
                             ),
                     ) {
-                        Icon(AppIcons.PlayArrow, contentDescription = null)
+                        Icon(
+                            AppIcons.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(if (isTv) 28.dp else 24.dp),
+                        )
                         Spacer(Modifier.width(8.dp))
                         val watchTarget = selectedEpisode?.takeIf { it.season == season }
                             ?: firstPlayable
                         Text(
                             if (detail.isMovie || watchTarget == null) {
-                                "Watch Now"
+                                "Play"
                             } else {
-                                "Watch S${watchTarget.season} E${watchTarget.number}"
+                                "Play S${watchTarget.season} E${watchTarget.number}"
                             },
-                            style = if (isTv) {
-                                MaterialTheme.typography.titleMedium
-                            } else {
-                                MaterialTheme.typography.labelLarge
-                            },
+                            style = MaterialTheme.typography.titleMedium,
                         )
                     }
                     if (detail.isMovie) {
@@ -1018,7 +1130,7 @@ private fun DetailContent(
                             },
                             enabled = detail.movieM3u8Url.isNotBlank(),
                             modifier = Modifier
-                                .size(if (isTv) 60.dp else 48.dp)
+                                .size(if (isTv) 60.dp else 52.dp)
                                 .focusRequester(downloadFocus)
                                 .then(trackFocus("download"))
                                 .tvWhiteFocusBorder(
@@ -1081,15 +1193,23 @@ private fun DetailContent(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier.width(if (isTv) 92.dp else 72.dp),
                             ) {
-                                AsyncImage(
-                                    model = posterUrl(member.avatar, "w185"),
-                                    contentDescription = member.name,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
+                                Box(
+                                    Modifier
                                         .size(if (isTv) 72.dp else 56.dp)
                                         .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                                )
+                                ) {
+                                    ShimmerBox(
+                                        shimmerBrush,
+                                        Modifier.fillMaxSize(),
+                                        shape = CircleShape,
+                                    )
+                                    AsyncImage(
+                                        model = posterUrl(member.avatar, "w185"),
+                                        contentDescription = member.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
                                 Spacer(Modifier.height(4.dp))
                                 Text(
                                     member.name,
@@ -1123,6 +1243,7 @@ private fun DetailContent(
                     Spacer(Modifier.height(8.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
@@ -1135,6 +1256,96 @@ private fun DetailContent(
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.weight(1f),
                         )
+                        if (detail.seasons.size > 1) {
+                            Box {
+                                OutlinedButton(
+                                    onClick = { seasonMenuOpen = true },
+                                    modifier = Modifier
+                                        .then(
+                                            if (isTv) Modifier.height(56.dp)
+                                            else Modifier
+                                        )
+                                        .focusRequester(seasonFocus)
+                                        .then(trackFocus("season"))
+                                        .tvWhiteFocusBorder(
+                                            cornerRadius = 28.dp,
+                                            focusedScale = 1.05f,
+                                        ),
+                                ) {
+                                    Text(
+                                        "Season $season",
+                                        style = if (isTv) {
+                                            MaterialTheme.typography.titleMedium
+                                        } else {
+                                            MaterialTheme.typography.labelLarge
+                                        },
+                                    )
+                                    Icon(
+                                        AppIcons.ArrowDropDown,
+                                        contentDescription = "Select season",
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = seasonMenuOpen,
+                                    onDismissRequest = { seasonMenuOpen = false },
+                                    modifier = if (isTv) {
+                                        Modifier
+                                            .width(280.dp)
+                                            .background(Color(0xFF142326))
+                                    } else {
+                                        Modifier
+                                    },
+                                ) {
+                                    detail.seasons.forEach { s ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    "Season $s",
+                                                    style = if (isTv) {
+                                                        MaterialTheme.typography.titleMedium
+                                                    } else {
+                                                        MaterialTheme.typography.bodyLarge
+                                                    },
+                                                    color = if (isTv) {
+                                                        Color.White
+                                                    } else {
+                                                        Color.Unspecified
+                                                    },
+                                                )
+                                            },
+                                            leadingIcon = if (s == season) {
+                                                {
+                                                    Icon(
+                                                        AppIcons.Check,
+                                                        contentDescription = null,
+                                                    )
+                                                }
+                                            } else {
+                                                null
+                                            },
+                                            onClick = {
+                                                onSeason(s)
+                                                seasonMenuOpen = false
+                                            },
+                                            modifier = Modifier
+                                                .then(
+                                                    if (isTv) Modifier.height(56.dp)
+                                                    else Modifier
+                                                )
+                                                .focusRequester(
+                                                    seasonItemFocus.getOrPut(s) {
+                                                        FocusRequester()
+                                                    }
+                                                )
+                                                .tvWhiteFocusBorder(
+                                                    cornerRadius = 8.dp,
+                                                    focusedScale = 1.02f,
+                                                ),
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         FilledTonalIconButton(
                             onClick = {
                                 onDownloadSheet(
@@ -1161,97 +1372,6 @@ private fun DetailContent(
                                 AppIcons.Download,
                                 contentDescription = "Download episodes",
                             )
-                        }
-                    }
-                    if (detail.seasons.size > 1) {
-                        Spacer(Modifier.height(8.dp))
-                        Box {
-                            OutlinedButton(
-                                onClick = { seasonMenuOpen = true },
-                                modifier = Modifier
-                                    .then(
-                                        if (isTv) Modifier.height(56.dp)
-                                        else Modifier
-                                    )
-                                    .focusRequester(seasonFocus)
-                                    .then(trackFocus("season"))
-                                    .tvWhiteFocusBorder(
-                                        cornerRadius = 28.dp,
-                                        focusedScale = 1.05f,
-                                    ),
-                            ) {
-                                Text(
-                                    "Season $season",
-                                    style = if (isTv) {
-                                        MaterialTheme.typography.titleMedium
-                                    } else {
-                                        MaterialTheme.typography.labelLarge
-                                    },
-                                )
-                                Icon(
-                                    AppIcons.ArrowDropDown,
-                                    contentDescription = "Select season",
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = seasonMenuOpen,
-                                onDismissRequest = { seasonMenuOpen = false },
-                                modifier = if (isTv) {
-                                    Modifier
-                                        .width(280.dp)
-                                        .background(Color(0xFF142326))
-                                } else {
-                                    Modifier
-                                },
-                            ) {
-                                detail.seasons.forEach { s ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                "Season $s",
-                                                style = if (isTv) {
-                                                    MaterialTheme.typography.titleMedium
-                                                } else {
-                                                    MaterialTheme.typography.bodyLarge
-                                                },
-                                                color = if (isTv) {
-                                                    Color.White
-                                                } else {
-                                                    Color.Unspecified
-                                                },
-                                            )
-                                        },
-                                        leadingIcon = if (s == season) {
-                                            {
-                                                Icon(
-                                                    AppIcons.Check,
-                                                    contentDescription = null,
-                                                )
-                                            }
-                                        } else {
-                                            null
-                                        },
-                                        onClick = {
-                                            onSeason(s)
-                                            seasonMenuOpen = false
-                                        },
-                                        modifier = Modifier
-                                            .then(
-                                                if (isTv) Modifier.height(56.dp)
-                                                else Modifier
-                                            )
-                                            .focusRequester(
-                                                seasonItemFocus.getOrPut(s) {
-                                                    FocusRequester()
-                                                }
-                                            )
-                                            .tvWhiteFocusBorder(
-                                                cornerRadius = 8.dp,
-                                                focusedScale = 1.02f,
-                                            ),
-                                    )
-                                }
-                            }
                         }
                     }
                     Spacer(Modifier.height(8.dp))
@@ -1446,11 +1566,8 @@ private fun DetailContent(
                         ),
                     ) {
                         items(detail.screenshots.size) { index ->
-                            AsyncImage(
-                                model = posterUrl(detail.screenshots[index], "w500"),
-                                contentDescription = "Screenshot ${index + 1}",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
+                            Box(
+                                Modifier
                                     .width(if (isTv) 360.dp else 220.dp)
                                     .aspectRatio(16f / 9f)
                                     .focusRequester(
@@ -1464,9 +1581,16 @@ private fun DetailContent(
                                         focusedScale = 1.04f,
                                     )
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                                    .clickable { screenshotIndex = index },
-                            )
+                                    .clickable { screenshotIndex = index }
+                            ) {
+                                ShimmerBox(shimmerBrush, Modifier.fillMaxSize())
+                                AsyncImage(
+                                    model = posterUrl(detail.screenshots[index], "w500"),
+                                    contentDescription = "Screenshot ${index + 1}",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
                         }
                     }
                 }
@@ -1651,37 +1775,58 @@ private fun resolveVariant(masterUrl: String, qualityLabel: String): String? {
 }
 
 /**
- * Shimmer placeholder mirroring the detail layout (16:9 player, poster +
- * title lines, watch button, storyline, episode grid, screenshots) while
- * the detail payload loads. Local implementation; no spinner.
+ * Shared dark shimmer brush for the watch page: the full-page loading
+ * placeholder and the poster/cast/screenshot image placeholders all sweep
+ * together from this one animation. Dark themes (and TV always) get a
+ * deep teal-grey base with a restrained lighter band, so loading never
+ * flashes bright; the light theme keeps soft tones near its background.
  */
 @Composable
-private fun DetailLoadingShimmer() {
+private fun rememberDetailShimmerBrush(): Brush {
     val isTv = LocalIsTv.current
+    val scheme = MaterialTheme.colorScheme
+    val darkTheme = scheme.background.luminance() < 0.5f
     val transition = rememberInfiniteTransition(label = "detailShimmer")
     val progress by transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            animation = tween(durationMillis = 1300, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
         label = "detailShimmerProgress",
     )
-    // On TV the shimmer is always dark (even in the Light theme) so
-    // opening a title never flashes a bright placeholder on the big
-    // screen; placeholders also match the TV detail sizes so the layout
-    // does not jump when content arrives. Phone keeps the theme colours.
-    val base = if (isTv) Color(0xFF22363B) else MaterialTheme.colorScheme.surfaceVariant
-    val brush = Brush.linearGradient(
-        colors = listOf(
-            base.copy(alpha = 0.45f),
-            base.copy(alpha = 0.95f),
-            base.copy(alpha = 0.45f),
-        ),
-        start = Offset(x = -600f + 1400f * progress, y = 0f),
-        end = Offset(x = 0f + 1400f * progress, y = 0f),
+    val base = when {
+        isTv -> Color(0xFF1B2E33)
+        darkTheme -> scheme.surfaceContainerHigh
+        else -> scheme.surfaceVariant
+    }
+    val highlight = when {
+        isTv -> Color(0xFF2E474F)
+        darkTheme -> scheme.surfaceContainerHighest
+        else -> scheme.surfaceContainerLow
+    }
+    return Brush.linearGradient(
+        colors = listOf(base, highlight, base),
+        start = Offset(x = -700f + 1500f * progress, y = 0f),
+        end = Offset(x = 0f + 1500f * progress, y = 220f),
     )
+}
+
+/**
+ * Shimmer placeholder mirroring the real watch-page layout in the same
+ * order and sizes (player 16:9 / TV panel, poster + title/meta lines,
+ * genre chips, Play pill, storyline, cast circles, episode grid,
+ * screenshots) so content arriving does not make the page jump. Movies
+ * get the download circle beside Play and no episode grid; series get a
+ * full-width Play pill and the grid. Local implementation; no spinner.
+ */
+@Composable
+private fun DetailLoadingShimmer(isMovie: Boolean) {
+    val isTv = LocalIsTv.current
+    val brush = rememberDetailShimmerBrush()
+    val hPad = if (isTv) 32.dp else 16.dp
+    val lineShape = RoundedCornerShape(6.dp)
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1690,19 +1835,33 @@ private fun DetailLoadingShimmer() {
                 else Modifier
             )
     ) {
-        // 16:9 player area.
+        // Player stage: TV rounded panel capped like the real one,
+        // phone full-width 16:9.
+        val screenHeightDp = LocalConfiguration.current.screenHeightDp
         Box(
             Modifier
                 .fillMaxWidth()
-                .aspectRatio(16f / 9f)
+                .then(
+                    if (isTv) {
+                        Modifier
+                            .padding(
+                                start = TvContentPaddingH,
+                                end = TvContentPaddingH,
+                                top = 24.dp,
+                            )
+                            .height(
+                                (screenHeightDp * 0.48f).dp
+                                    .coerceIn(220.dp, 420.dp)
+                            )
+                            .clip(RoundedCornerShape(20.dp))
+                    } else {
+                        Modifier.aspectRatio(16f / 9f)
+                    }
+                )
                 .background(brush)
         )
-        Column(
-            Modifier.padding(
-                horizontal = if (isTv) 32.dp else 16.dp,
-                vertical = 12.dp,
-            )
-        ) {
+        Column(Modifier.padding(horizontal = hPad, vertical = 12.dp)) {
+            // Poster + title/meta.
             Row {
                 ShimmerBox(
                     brush,
@@ -1712,51 +1871,148 @@ private fun DetailLoadingShimmer() {
                 )
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
-                    ShimmerBox(brush, Modifier.fillMaxWidth(0.85f).height(26.dp))
+                    ShimmerBox(
+                        brush,
+                        Modifier.fillMaxWidth(0.85f)
+                            .height(if (isTv) 34.dp else 26.dp),
+                        shape = lineShape,
+                    )
                     Spacer(Modifier.height(10.dp))
-                    ShimmerBox(brush, Modifier.fillMaxWidth(0.55f).height(16.dp))
+                    ShimmerBox(
+                        brush,
+                        Modifier.fillMaxWidth(0.65f).height(16.dp),
+                        shape = lineShape,
+                    )
+                    Spacer(Modifier.height(9.dp))
+                    ShimmerBox(
+                        brush,
+                        Modifier.fillMaxWidth(0.5f).height(14.dp),
+                        shape = lineShape,
+                    )
                     Spacer(Modifier.height(8.dp))
-                    ShimmerBox(brush, Modifier.fillMaxWidth(0.7f).height(14.dp))
-                    Spacer(Modifier.height(8.dp))
-                    ShimmerBox(brush, Modifier.fillMaxWidth(0.45f).height(14.dp))
+                    ShimmerBox(
+                        brush,
+                        Modifier.fillMaxWidth(0.58f).height(14.dp),
+                        shape = lineShape,
+                    )
                 }
             }
+            // Genre chips.
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(84.dp, 104.dp, 72.dp).forEach { chipWidth ->
+                    ShimmerBox(
+                        brush,
+                        Modifier.width(chipWidth)
+                            .height(if (isTv) 38.dp else 32.dp),
+                        shape = CircleShape,
+                    )
+                }
+            }
+            // Play pill (full width; movies also get the download circle).
             Spacer(Modifier.height(16.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 ShimmerBox(
                     brush,
-                    Modifier.weight(1f).height(if (isTv) 60.dp else 48.dp),
+                    Modifier.weight(1f).height(if (isTv) 60.dp else 52.dp),
+                    shape = RoundedCornerShape(28.dp),
                 )
-                ShimmerBox(brush, Modifier.size(if (isTv) 60.dp else 48.dp))
-            }
-            Spacer(Modifier.height(18.dp))
-            ShimmerBox(brush, Modifier.width(110.dp).height(20.dp))
-            Spacer(Modifier.height(8.dp))
-            ShimmerBox(brush, Modifier.fillMaxWidth().height(14.dp))
-            Spacer(Modifier.height(6.dp))
-            ShimmerBox(brush, Modifier.fillMaxWidth(0.92f).height(14.dp))
-            Spacer(Modifier.height(6.dp))
-            ShimmerBox(brush, Modifier.fillMaxWidth(0.6f).height(14.dp))
-            Spacer(Modifier.height(20.dp))
-            ShimmerBox(brush, Modifier.width(90.dp).height(20.dp))
-            Spacer(Modifier.height(10.dp))
-            repeat(2) { row ->
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(
-                        if (isTv) 12.dp else 8.dp
+                if (isMovie) {
+                    ShimmerBox(
+                        brush,
+                        Modifier.size(if (isTv) 60.dp else 52.dp),
+                        shape = CircleShape,
                     )
-                ) {
-                    repeat(if (isTv) 8 else 5) {
+                }
+            }
+            // Storyline.
+            Spacer(Modifier.height(18.dp))
+            ShimmerBox(brush, Modifier.width(110.dp).height(20.dp), shape = lineShape)
+            Spacer(Modifier.height(8.dp))
+            ShimmerBox(brush, Modifier.fillMaxWidth().height(14.dp), shape = lineShape)
+            Spacer(Modifier.height(6.dp))
+            ShimmerBox(
+                brush,
+                Modifier.fillMaxWidth(0.92f).height(14.dp),
+                shape = lineShape,
+            )
+            Spacer(Modifier.height(6.dp))
+            ShimmerBox(
+                brush,
+                Modifier.fillMaxWidth(0.6f).height(14.dp),
+                shape = lineShape,
+            )
+            // Cast circles + name lines.
+            Spacer(Modifier.height(18.dp))
+            ShimmerBox(brush, Modifier.width(64.dp).height(20.dp), shape = lineShape)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                repeat(if (isTv) 7 else 5) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.width(if (isTv) 92.dp else 72.dp),
+                    ) {
                         ShimmerBox(
                             brush,
-                            Modifier.weight(1f)
-                                .height(if (isTv) 64.dp else 52.dp),
+                            Modifier.size(if (isTv) 72.dp else 56.dp),
+                            shape = CircleShape,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        ShimmerBox(
+                            brush,
+                            Modifier.fillMaxWidth(0.8f).height(12.dp),
+                            shape = lineShape,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        ShimmerBox(
+                            brush,
+                            Modifier.fillMaxWidth(0.6f).height(10.dp),
+                            shape = lineShape,
                         )
                     }
                 }
-                if (row == 0) Spacer(Modifier.height(if (isTv) 12.dp else 8.dp))
             }
+            if (!isMovie) {
+                // Episodes header (title + download circle) + grid.
+                Spacer(Modifier.height(20.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ShimmerBox(
+                        brush,
+                        Modifier.width(110.dp).height(20.dp),
+                        shape = lineShape,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    ShimmerBox(
+                        brush,
+                        Modifier.size(if (isTv) 56.dp else 40.dp),
+                        shape = CircleShape,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                repeat(2) { row ->
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(
+                            if (isTv) 12.dp else 8.dp
+                        )
+                    ) {
+                        repeat(if (isTv) 8 else 5) {
+                            ShimmerBox(
+                                brush,
+                                Modifier.weight(1f)
+                                    .height(if (isTv) 64.dp else 52.dp),
+                                shape = RoundedCornerShape(10.dp),
+                            )
+                        }
+                    }
+                    if (row == 0) {
+                        Spacer(Modifier.height(if (isTv) 12.dp else 8.dp))
+                    }
+                }
+            }
+            // Screenshots.
             Spacer(Modifier.height(20.dp))
+            ShimmerBox(brush, Modifier.width(130.dp).height(20.dp), shape = lineShape)
+            Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 repeat(2) {
                     ShimmerBox(
@@ -1772,10 +2028,14 @@ private fun DetailLoadingShimmer() {
 }
 
 @Composable
-private fun ShimmerBox(brush: Brush, modifier: Modifier) {
+private fun ShimmerBox(
+    brush: Brush,
+    modifier: Modifier,
+    shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(12.dp),
+) {
     Box(
         modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(shape)
             .background(brush)
     )
 }

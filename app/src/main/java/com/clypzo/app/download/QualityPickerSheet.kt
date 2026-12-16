@@ -63,12 +63,17 @@ import coil.compose.AsyncImage
 import com.clypzo.app.subtitle.SubtitleManifest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
 import java.net.URI
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 private data class QualityOption(
@@ -77,15 +82,57 @@ private data class QualityOption(
     val detail: String,
     val variantUrl: String?,
     /**
-     * Estimated size for ONE episode/movie at this quality, if known:
-     * chosen video variant + ALL audio renditions + ALL subtitle
-     * renditions (see [estimateDownloadSize]). Episode rows, the sheet
-     * total, the Download button and the storage check all use
+     * Declared `BANDWIDTH` of this video variant (null when unknown, in
+     * which case no size is shown rather than inventing one). There is
+     * deliberately no single size on the option: episodes have different
+     * lengths, so each episode's size is estimated from THIS bitrate plus
+     * ALL audio/subtitle rendition bitrates, multiplied by that episode's
+     * own duration (see [estimateDownloadSize] and [ResolvedDuration]).
+     * Episode rows, the quality-card range, the sheet total, the Download
+     * button and the storage check all use
      * [DownloadSizeEstimate.totalBytes], never the video part alone.
      */
-    val sizeEstimate: DownloadSizeEstimate?,
+    val videoBitrateBps: Long?,
     val height: Int? = null,
 )
+
+/** Where one episode's (or the movie's) duration came from. */
+private enum class DurationSource {
+    /** The API duration string for that episode (e.g. "1h 5m"). */
+    API,
+
+    /** Summed `#EXTINF` of that episode's own m3u8 playlist. */
+    PLAYLIST,
+
+    /**
+     * Neither was available: the median length of the season's episodes
+     * whose duration is known. Sizes from a fallback duration are marked
+     * "(estimated)" in the episode row so they are not mistaken for a
+     * measured length.
+     */
+    FALLBACK,
+}
+
+private data class ResolvedDuration(
+    val seconds: Double,
+    val source: DurationSource,
+) {
+    val isFallback: Boolean get() = source == DurationSource.FALLBACK
+}
+
+/**
+ * Process-wide cache of playlist durations by m3u8 URL, so reopening the
+ * sheet or switching seasons back and forth does not refetch the same
+ * episode playlist. Successes are kept for the process lifetime (a VOD
+ * episode's length does not change); failures are remembered only
+ * briefly, so a transient network error is retried on a later open
+ * instead of pinning the episode to the fallback estimate forever.
+ */
+private object EpisodeDurationCache {
+    val successes = ConcurrentHashMap<String, Double>()
+    val failures = ConcurrentHashMap<String, Long>() // url -> failed-at epoch ms
+    const val FAILURE_TTL_MS = 5 * 60 * 1000L
+}
 
 private data class QualityProbe(
     val options: List<QualityOption>,
@@ -111,6 +158,13 @@ private const val STATE_FAILED = 4
  * For a movie [templatesBySeason] has one entry and no checklist is shown.
  * Qualities are probed from the current season's first episode master
  * playlist; the caller resolves the same quality for every selected episode.
+ * Sizes are per episode: each episode uses its OWN duration — the API
+ * duration string when present, otherwise the summed `#EXTINF` of its own
+ * m3u8 playlist (cached per URL), otherwise a clearly marked fallback
+ * estimate from the season's other episodes — so episodes of different
+ * lengths show different sizes, quality cards show the per-episode
+ * min–max range, and the total is the real sum over the selected
+ * episodes. A movie is the single-template case of the same rule.
  * The master playlist's `EXT-X-MEDIA` audio/subtitle renditions are shown
  * as "Included in download" chips, audio and subtitles in separate rows —
  * all of them are downloaded with the chosen quality (the repository
@@ -196,6 +250,89 @@ fun DownloadSheet(
     val allSelected = downloadable.isNotEmpty() && selected.size == downloadable.size
     val downloadedCount = templates.count { entryFor(it)?.state == STATE_COMPLETED }
 
+    // Per-episode durations, keyed by episodeKey(). Kept across season
+    // switches (the key carries season + URL) so returning to a season
+    // shows sizes instantly; playlist durations are additionally cached
+    // process-wide in EpisodeDurationCache.
+    var durations by remember { mutableStateOf<Map<String, ResolvedDuration>>(emptyMap()) }
+    var durationsLoading by remember { mutableStateOf(true) }
+    val templatesKey = templates.joinToString("|") { it.episodeKey() + "#" + it.duration }
+    LaunchedEffect(templatesKey) {
+        if (templates.isEmpty()) {
+            durationsLoading = false
+            return@LaunchedEffect
+        }
+        // 1) API duration string per episode, when present and usable.
+        val apiResolved = templates.mapNotNull { template ->
+            parseDurationHintSeconds(template.duration)?.let { seconds ->
+                template.episodeKey() to ResolvedDuration(seconds, DurationSource.API)
+            }
+        }.toMap()
+        if (apiResolved.isNotEmpty()) durations = durations + apiResolved
+        // Episodes still needing a duration: not resolved from the API and
+        // not already measured earlier (a previous FALLBACK is retried,
+        // subject to the failure-cache TTL in the fetch).
+        val knownKeys = durations.filterValues { !it.isFallback }.keys + apiResolved.keys
+        val pending = templates.filter { it.episodeKey() !in knownKeys }
+        if (pending.isEmpty()) {
+            durationsLoading = false
+            return@LaunchedEffect
+        }
+        // Only block the size display when some pending episode has no
+        // duration at all yet; retrying a previous FALLBACK in the
+        // background keeps the existing (marked) sizes on screen.
+        durationsLoading = pending.any { durations[it.episodeKey()] == null }
+        // 2) Each pending episode's own m3u8 playlist, in parallel
+        // (capped, so a long season does not fire dozens of requests at
+        // once). Rows update as each duration lands.
+        coroutineScope {
+            val semaphore = Semaphore(MAX_PARALLEL_DURATION_FETCHES)
+            pending.distinctBy { it.m3u8Url }.map { template ->
+                async {
+                    val seconds = if (template.m3u8Url.isBlank()) {
+                        null
+                    } else {
+                        semaphore.withPermit {
+                            fetchEpisodeDurationSeconds(template.m3u8Url)
+                        }
+                    }
+                    template.m3u8Url to seconds
+                }
+            }.forEach { deferred ->
+                val (url, seconds) = deferred.await()
+                if (seconds != null) {
+                    durations = durations + pending
+                        .filter { it.m3u8Url == url }
+                        .associate {
+                            it.episodeKey() to
+                                ResolvedDuration(seconds, DurationSource.PLAYLIST)
+                        }
+                }
+            }
+        }
+        // 3) Fallback for episodes whose duration could not be loaded:
+        // the median length of this season's measured episodes, marked
+        // FALLBACK so the row can label its size "(estimated)". With no
+        // measured episode at all there is nothing honest to estimate
+        // from, so those rows show "Size unknown" instead.
+        val unresolved = pending.filter { durations[it.episodeKey()]?.isFallback != false }
+        if (unresolved.isNotEmpty()) {
+            val knownSeconds = templates.mapNotNull {
+                durations[it.episodeKey()]?.takeIf { d -> !d.isFallback }?.seconds
+            }
+            val fallbackSeconds = medianOrNull(knownSeconds)
+            durations = if (fallbackSeconds != null) {
+                durations + unresolved.associate {
+                    it.episodeKey() to
+                        ResolvedDuration(fallbackSeconds, DurationSource.FALLBACK)
+                }
+            } else {
+                durations - unresolved.map { it.episodeKey() }.toSet()
+            }
+        }
+        durationsLoading = false
+    }
+
     // External .ass subtitle languages (subtitle manifest) for the
     // selected episode(s) — or the season's templates when nothing is
     // selected (e.g. an already-downloaded movie, whose row is locked) —
@@ -240,10 +377,7 @@ fun DownloadSheet(
         loading = true
         error = null
         try {
-            val probe = loadQualityOptions(
-                probeUrl,
-                durationHintSeconds = parseDurationHintSeconds(templates.firstOrNull()?.duration),
-            )
+            val probe = loadQualityOptions(probeUrl)
             val loaded = probe.options
             options = loaded
             renditions = probe.renditions
@@ -267,7 +401,29 @@ fun DownloadSheet(
     }
 
     val selectedQuality = options.firstOrNull { it.label == selectedQualityLabel }
-    val totalBytes = selectedQuality?.sizeEstimate?.totalBytes?.let { it * selected.size }
+
+    /** This episode's estimated size at [option], from its own duration. */
+    fun estimateFor(template: DownloadRequestData, option: QualityOption?): DownloadSizeEstimate? {
+        if (option == null) return null
+        val duration = durations[template.episodeKey()] ?: return null
+        return estimateDownloadSize(option.videoBitrateBps, renditions, duration.seconds)
+    }
+
+    // Total is the real sum over the selected episodes (each with its own
+    // duration), never one episode's size multiplied by the count. It
+    // stays null while any selected episode's duration is still loading
+    // (the UI says "Calculating…" instead of showing a wrong number) and
+    // when the quality has no declared bitrate.
+    val selectedEstimates = selected.map { estimateFor(it, selectedQuality) }
+    val totalBytes: Long? = when {
+        selectedQuality?.videoBitrateBps == null -> null
+        selected.isEmpty() -> 0L
+        selectedEstimates.any { it == null } -> null
+        else -> selectedEstimates.sumOf { it?.totalBytes ?: 0L }
+    }
+    val totalCalculating = selectedQuality?.videoBitrateBps != null &&
+        selected.isNotEmpty() && totalBytes == null && durationsLoading
+    val hasFallbackDuration = templates.any { durations[it.episodeKey()]?.isFallback == true }
     val availableBytes = remember {
         runCatching { StatFs(context.filesDir.path).availableBytes }.getOrDefault(Long.MAX_VALUE)
     }
@@ -380,7 +536,7 @@ fun DownloadSheet(
                 if (isMovie) {
                     "Sizes include video + all audio + subtitles"
                 } else {
-                    "Sizes are per episode: video + all audio + subtitles"
+                    "Per-episode sizes by episode length: video + all audio + subtitles"
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -502,37 +658,64 @@ fun DownloadSheet(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                             )
-                            val estimate = option.sizeEstimate
-                            if (estimate != null) {
+                            // Per-episode range at this quality: every
+                            // episode in the season estimated from its own
+                            // duration (video variant + every audio/subtitle
+                            // rendition). Shown only once all durations are
+                            // in, so the range never silently widens; a
+                            // movie (or equal-length episodes) collapses to
+                            // a single size.
+                            val estimates = if (durationsLoading) {
+                                emptyList()
+                            } else {
+                                templates.mapNotNull { estimateFor(it, option) }
+                            }
+                            if (durationsLoading && option.videoBitrateBps != null) {
                                 Spacer(Modifier.height(6.dp))
-                                // Breakdown of the TOTAL: the chosen video
-                                // variant plus every audio/subtitle
-                                // rendition included in the download.
                                 Text(
-                                    "Video ~" + formatBytes(estimate.videoBytes),
+                                    "Calculating size…",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                 )
-                                if (estimate.audioBytes > 0) {
+                            } else if (estimates.isNotEmpty()) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    "Video ~" + formatBytesRange(
+                                        estimates.minOf { it.videoBytes },
+                                        estimates.maxOf { it.videoBytes },
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                                if (estimates.any { it.audioBytes > 0 }) {
                                     Text(
-                                        "Audio ~" + formatBytes(estimate.audioBytes),
+                                        "Audio ~" + formatBytesRange(
+                                            estimates.minOf { it.audioBytes },
+                                            estimates.maxOf { it.audioBytes },
+                                        ),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                     )
                                 }
-                                if (estimate.subtitleBytes > 0) {
+                                if (estimates.any { it.subtitleBytes > 0 }) {
                                     Text(
-                                        "Subtitles ~" + formatBytes(estimate.subtitleBytes),
+                                        "Subtitles ~" + formatBytesRange(
+                                            estimates.minOf { it.subtitleBytes },
+                                            estimates.maxOf { it.subtitleBytes },
+                                        ),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                     )
                                 }
                                 Text(
-                                    "Total ~" + formatBytes(estimate.totalBytes) +
-                                        if (isMovie) "" else " / episode",
+                                    "Total ~" + formatBytesRange(
+                                        estimates.minOf { it.totalBytes },
+                                        estimates.maxOf { it.totalBytes },
+                                    ),
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
@@ -541,6 +724,24 @@ fun DownloadSheet(
                         }
                     }
                 }
+            }
+
+            // Sizes are bitrate x duration estimates, so say so once,
+            // plainly, next to the numbers (every size carries a "~").
+            if (!loading && error == null && options.any { it.videoBitrateBps != null }) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "~ Estimated from bitrate × duration; the actual " +
+                        "download may be slightly smaller or larger." +
+                        if (hasFallbackDuration) {
+                            " Episodes marked (estimated) use the typical " +
+                                "length of the other episodes."
+                        } else {
+                            ""
+                        },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
 
             // ---- Included audio/subtitle renditions ----
@@ -681,11 +882,31 @@ fun DownloadSheet(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 val subParts = mutableListOf<String>()
-                                if (template.duration.isNotBlank()) {
-                                    subParts.add(template.duration)
+                                val episodeDuration = durations[template.episodeKey()]
+                                when {
+                                    template.duration.isNotBlank() ->
+                                        subParts.add(template.duration)
+                                    // Length measured from the playlist:
+                                    // show it, it is why sizes differ.
+                                    episodeDuration != null && !episodeDuration.isFallback ->
+                                        subParts.add(formatDurationShort(episodeDuration.seconds))
                                 }
-                                selectedQuality?.sizeEstimate?.totalBytes?.let { bytes ->
-                                    subParts.add("~" + formatBytes(bytes))
+                                val episodeEstimate = estimateFor(template, selectedQuality)
+                                when {
+                                    episodeEstimate != null -> subParts.add(
+                                        "~" + formatBytes(episodeEstimate.totalBytes) +
+                                            if (episodeDuration?.isFallback == true) {
+                                                " (estimated)"
+                                            } else {
+                                                ""
+                                            }
+                                    )
+                                    selectedQuality?.videoBitrateBps != null &&
+                                        durationsLoading ->
+                                        subParts.add("Calculating size…")
+                                    selectedQuality?.videoBitrateBps != null &&
+                                        !loading ->
+                                        subParts.add("Size unknown")
                                 }
                                 when {
                                     entry?.state == STATE_COMPLETED ->
@@ -822,7 +1043,10 @@ fun DownloadSheet(
             }
 
             // ---- Storage check ----
-            if (totalBytes != null) {
+            if (selected.isNotEmpty() &&
+                (totalBytes != null || totalCalculating ||
+                    selectedQuality?.videoBitrateBps != null)
+            ) {
                 Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (notEnoughStorage) {
@@ -835,12 +1059,19 @@ fun DownloadSheet(
                         Spacer(Modifier.width(8.dp))
                     }
                     Text(
-                        if (notEnoughStorage) {
-                            "Not enough storage: needs ~${formatBytes(totalBytes)}, " +
-                                "only ${formatBytes(availableBytes)} free"
-                        } else {
-                            "Total ~${formatBytes(totalBytes)} · " +
-                                "${formatBytes(availableBytes)} free"
+                        when {
+                            notEnoughStorage && totalBytes != null ->
+                                "Not enough storage: needs ~${formatBytes(totalBytes)}, " +
+                                    "only ${formatBytes(availableBytes)} free"
+                            totalBytes != null ->
+                                "Total ~${formatBytes(totalBytes)} · " +
+                                    "${formatBytes(availableBytes)} free"
+                            totalCalculating ->
+                                "Calculating total size… · " +
+                                    "${formatBytes(availableBytes)} free"
+                            else ->
+                                "Total size unknown · " +
+                                    "${formatBytes(availableBytes)} free"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (notEnoughStorage) {
@@ -881,16 +1112,17 @@ fun DownloadSheet(
             ) {
                 Icon(AppIcons.Download, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
+                val totalSuffix = totalBytes
+                    ?.takeIf { it > 0 }
+                    ?.let { " · ~" + formatBytes(it) }
+                    .orEmpty()
                 Text(
                     when {
                         isMovie && movieEntry?.state == STATE_COMPLETED ->
                             "Downloaded"
-                        isMovie -> "Download" +
-                            (totalBytes?.let { " · ~" + formatBytes(it) } ?: "")
-                        selected.size == 1 -> "Download 1 episode" +
-                            (totalBytes?.let { " · ~" + formatBytes(it) } ?: "")
-                        else -> "Download ${selected.size} episodes" +
-                            (totalBytes?.let { " · ~" + formatBytes(it) } ?: "")
+                        isMovie -> "Download" + totalSuffix
+                        selected.size == 1 -> "Download 1 episode" + totalSuffix
+                        else -> "Download ${selected.size} episodes" + totalSuffix
                     }
                 )
             }
@@ -904,21 +1136,17 @@ private fun DownloadRequestData.episodeKey(): String =
     "${season ?: 0}-${episode ?: 0}-$m3u8Url"
 
 /**
- * Fetch + parse the master playlist: video variants plus every
- * `EXT-X-MEDIA` audio/subtitle rendition (all included in the download).
- * For each variant (capped) also fetch the variant playlist and sum EXTINF
- * durations so the size can be estimated as bitrate * duration / 8, where
- * the bitrate is the TOTAL: chosen video variant + ALL audio renditions +
- * ALL subtitle renditions (declared `BANDWIDTH` when present, otherwise
+ * Fetch + parse the master playlist: video variants (with their declared
+ * `BANDWIDTH`) plus every `EXT-X-MEDIA` audio/subtitle rendition (all
+ * included in the download; declared `BANDWIDTH` when present, otherwise
  * 128 kbps per audio track / 8 kbps per subtitle track — see
- * [parseMasterRenditions]). [durationHintSeconds] (from the API duration
- * string) is only a fallback when a variant playlist cannot be fetched or
- * has no EXTINF. Every extra fetch fails gracefully: the option is still
- * shown, just without a size.
+ * [parseMasterRenditions]). No size is computed here: an option only
+ * carries its video bitrate, and each episode's size is estimated later
+ * from that bitrate + all rendition bitrates, times that episode's own
+ * duration (see [fetchEpisodeDurationSeconds]).
  */
 private suspend fun loadQualityOptions(
     m3u8Url: String,
-    durationHintSeconds: Double?,
 ): QualityProbe =
     withContext(Dispatchers.IO) {
         val playlist = fetchText(m3u8Url)
@@ -927,7 +1155,7 @@ private suspend fun loadQualityOptions(
         if (variants.isEmpty()) {
             return@withContext QualityProbe(
                 options = listOf(
-                    QualityOption(label = "Original", detail = "", variantUrl = null, sizeEstimate = null)
+                    QualityOption(label = "Original", detail = "", variantUrl = null, videoBitrateBps = null)
                 ),
                 renditions = renditions,
             )
@@ -954,14 +1182,6 @@ private suspend fun loadQualityOptions(
                 baseLabel
             }
 
-            val durationSeconds = if (variant.bandwidth != null && variant.bandwidth > 0) {
-                runCatching {
-                    val variantPlaylist = fetchText(variant.url)
-                    sumExtInfSeconds(variantPlaylist)
-                }.getOrNull() ?: durationHintSeconds
-            } else {
-                null
-            }
             QualityOption(
                 label = label,
                 detail = if (mbps != null && mbps > 0) {
@@ -970,11 +1190,7 @@ private suspend fun loadQualityOptions(
                     ""
                 },
                 variantUrl = variant.url,
-                sizeEstimate = estimateDownloadSize(
-                    videoBitrateBps = variant.bandwidth,
-                    renditions = renditions,
-                    durationSeconds = durationSeconds,
-                ),
+                videoBitrateBps = variant.bandwidth?.takeIf { it > 0 },
                 height = variant.height,
             )
         }
@@ -982,6 +1198,93 @@ private suspend fun loadQualityOptions(
     }
 
 private const val MAX_VARIANTS = 10
+
+/** Cap on simultaneous episode-playlist fetches for duration probing. */
+private const val MAX_PARALLEL_DURATION_FETCHES = 4
+
+/**
+ * Real length of one episode/movie from its own m3u8: fetch the playlist;
+ * if it is a media playlist, sum its `#EXTINF` segment durations; if it
+ * is a master playlist, follow one variant (the lowest-bandwidth one —
+ * every variant has the same length, and its playlist is no larger) and
+ * sum that variant's `#EXTINF`. Results are cached per URL in
+ * [EpisodeDurationCache]; failures return null (the caller falls back to
+ * a marked estimate) and are only remembered for
+ * [EpisodeDurationCache.FAILURE_TTL_MS].
+ */
+private suspend fun fetchEpisodeDurationSeconds(m3u8Url: String): Double? {
+    EpisodeDurationCache.successes[m3u8Url]?.let { return it }
+    val failedAt = EpisodeDurationCache.failures[m3u8Url]
+    if (failedAt != null &&
+        System.currentTimeMillis() - failedAt < EpisodeDurationCache.FAILURE_TTL_MS
+    ) {
+        return null
+    }
+    val seconds = try {
+        withContext(Dispatchers.IO) {
+            val playlist = fetchText(m3u8Url)
+            sumExtInfSeconds(playlist) ?: run {
+                val variant = parseMasterPlaylist(playlist, m3u8Url)
+                    .minByOrNull { it.bandwidth ?: Long.MAX_VALUE }
+                    ?: return@run null
+                sumExtInfSeconds(fetchText(variant.url))
+            }
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
+    }
+    if (seconds != null && seconds > 0) {
+        EpisodeDurationCache.successes[m3u8Url] = seconds
+        EpisodeDurationCache.failures.remove(m3u8Url)
+        return seconds
+    }
+    EpisodeDurationCache.failures[m3u8Url] = System.currentTimeMillis()
+    return null
+}
+
+/** Median of [values], or null when empty. */
+private fun medianOrNull(values: List<Double>): Double? {
+    if (values.isEmpty()) return null
+    val sorted = values.sorted()
+    val mid = sorted.size / 2
+    return if (sorted.size % 2 == 1) {
+        sorted[mid]
+    } else {
+        (sorted[mid - 1] + sorted[mid]) / 2.0
+    }
+}
+
+/**
+ * Compact byte range: "1.31 GB" when both ends are equal, "1.10–1.31 GB"
+ * when they share a unit, "950.00 MB–1.31 GB" otherwise.
+ */
+private fun formatBytesRange(minBytes: Long, maxBytes: Long): String {
+    if (minBytes >= maxBytes) return formatBytes(maxBytes)
+    val minText = formatBytes(minBytes)
+    val maxText = formatBytes(maxBytes)
+    val minUnit = minText.substringAfterLast(' ', "")
+    val maxUnit = maxText.substringAfterLast(' ', "")
+    return if (minUnit.isNotEmpty() && minUnit == maxUnit) {
+        minText.substringBeforeLast(' ') + "–" + maxText
+    } else {
+        "$minText–$maxText"
+    }
+}
+
+/** Short length label for a measured duration: "1h 05m", "52m", "45s". */
+private fun formatDurationShort(seconds: Double): String {
+    val total = seconds.toLong().coerceAtLeast(0)
+    val hours = total / 3600
+    val minutes = (total % 3600) / 60
+    val secs = total % 60
+    return when {
+        hours > 0 -> String.format(Locale.US, "%dh %02dm", hours, minutes)
+        minutes > 0 -> "${minutes}m"
+        else -> "${secs}s"
+    }
+}
 
 private data class RawVariant(
     val url: String,
@@ -1119,13 +1422,30 @@ private fun IncludedRenditionRow(
 }
 
 /**
- * Parse an API duration string ("1h 5m", "45m", "90s") into seconds, for
- * use only as a size-estimate fallback. Returns null when nothing usable
- * is found or the value is implausible (> 24h).
+ * Parse an API duration string into seconds: "1h 5m", "65min", "45m",
+ * "90s", and colon forms "1:05:30" (h:mm:ss) / "1:05" (h:mm) / "45:30"
+ * (mm:ss). A bare number ("65") is deliberately NOT guessed at — its
+ * unit is unknowable, and the playlist probe measures the real length
+ * instead. Returns null when nothing usable is found, the value is zero,
+ * or it is implausible (> 24h); the caller then probes the playlist.
  */
 private fun parseDurationHintSeconds(duration: String?): Double? {
     val text = duration?.trim()?.lowercase(Locale.US).orEmpty()
     if (text.isEmpty()) return null
+    // Colon form, only when the whole string is colon-separated numbers.
+    if (Regex("\\d+(?::\\d{1,2}){1,2}").matches(text)) {
+        val parts = text.split(':').map { it.toDouble() }
+        val total = when (parts.size) {
+            3 -> parts[0] * 3600.0 + parts[1] * 60.0 + parts[2]
+            // "1:05" is 1h05m; "45:30" cannot be hours, so it is 45m30s.
+            else -> if (parts[0] <= 6) {
+                parts[0] * 3600.0 + parts[1] * 60.0
+            } else {
+                parts[0] * 60.0 + parts[1]
+            }
+        }
+        return if (total > 0 && total <= 24 * 60 * 60) total else null
+    }
     val hours = Regex("""(\d+(?:\.\d+)?)\s*h""").find(text)
         ?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
     val minutes = Regex("""(\d+(?:\.\d+)?)\s*m(?!s)""").find(text)

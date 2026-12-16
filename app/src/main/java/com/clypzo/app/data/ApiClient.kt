@@ -106,6 +106,24 @@ object ApiClient {
     private fun JSONObject.str(key: String): String =
         optString(key).takeIf { it != "null" }.orEmpty()
 
+    /**
+     * Episode length as a human string ("1h 5m"), used for the download
+     * sheet's per-episode size estimate. The API's `duration` string is
+     * the primary source but is often blank; when it is, fall back to a
+     * numeric minutes field (`duration_minutes` / `runtime_minutes` /
+     * `runtime`, TMDB-style) and render it as e.g. "65m". Still blank
+     * when the API carries no length at all — the download sheet then
+     * measures the episode's own m3u8 playlist instead.
+     */
+    private fun JSONObject.episodeDuration(): String {
+        str("duration").takeIf { it.isNotBlank() }?.let { return it }
+        val minutes = listOf("duration_minutes", "runtime_minutes", "runtime")
+            .firstNotNullOfOrNull { key ->
+                optDouble(key, 0.0).takeIf { it > 0 && it <= 24 * 60 }
+            } ?: return ""
+        return if (minutes % 1.0 == 0.0) "${minutes.toInt()}m" else "${minutes}m"
+    }
+
     private fun parseSummary(obj: JSONObject): ContentSummary = ContentSummary(
         title = obj.str("title"),
         slug = obj.str("slug").takeIf { it.isNotBlank() },
@@ -131,7 +149,7 @@ object ApiClient {
                     season = ep.optInt("season", 1).coerceAtLeast(1),
                     number = ep.optInt("episode_number", 0),
                     title = ep.str("title"),
-                    duration = ep.str("duration"),
+                    duration = ep.episodeDuration(),
                     m3u8Url = ep.str("m3u8_url"),
                     isNew = ep.optBoolean("is_new", false),
                 )
