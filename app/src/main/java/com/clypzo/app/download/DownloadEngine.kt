@@ -20,7 +20,7 @@ import androidx.media3.exoplayer.offline.DownloadHelper
 import androidx.media3.exoplayer.offline.DownloadManager
 import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
-import androidx.media3.exoplayer.trackselection.MappedTrackInfo
+import androidx.media3.exoplayer.trackselection.MappingTrackSelector.MappedTrackInfo
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -199,14 +199,7 @@ internal object DownloadEngine {
             if (finished.get()) return@post
             try {
                 helper.prepare(object : DownloadHelper.Callback {
-                    override fun onPrepared(
-                        downloadHelper: DownloadHelper,
-                        tracksInfoAvailable: Boolean,
-                    ) {
-                        if (!tracksInfoAvailable) {
-                            finish(null)
-                            return
-                        }
+                    override fun onPrepared(downloadHelper: DownloadHelper) {
                         val plan = try {
                             buildMasterPlan(appContext, downloadHelper, request, id)
                         } catch (e: Exception) {

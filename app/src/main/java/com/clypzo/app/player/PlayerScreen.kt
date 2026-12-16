@@ -95,7 +95,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.changedToDown
-import androidx.compose.ui.input.pointer.changedToUpOrCanceled
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -1132,7 +1131,7 @@ fun PlayerScreen(
                                     if (mode == 1) gestureDragging = false
                                     mode = 3
                                 }
-                                if (change.changedToUpOrCanceled()) {
+                                if (!change.pressed) {
                                     upTimeMs = change.uptimeMillis
                                     cancelled = change.isConsumed
                                     break
