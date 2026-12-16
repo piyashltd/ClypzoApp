@@ -1211,6 +1211,9 @@ fun PlayerScreen(
                 delay(80L)
                 val focused = runCatching {
                     centerPlayFocusRequester.requestFocus()
+                    // requestFocus() returns Unit in Compose UI 1.7, so
+                    // success is observed via the focus flag instead.
+                    centerControlsFocused
                 }.getOrDefault(false)
                 if (focused) {
                     pendingControlsFocus = false
@@ -2605,6 +2608,9 @@ fun InlineWatchPlayer(
                 delay(80L)
                 val focused = runCatching {
                     centerPlayFocusRequester.requestFocus()
+                    // requestFocus() returns Unit in Compose UI 1.7, so
+                    // success is observed via the focus flag instead.
+                    centerControlsFocused
                 }.getOrDefault(false)
                 if (focused) {
                     pendingControlsFocus = false

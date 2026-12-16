@@ -60,8 +60,8 @@ val LocalIsTv = compositionLocalOf { false }
  * observes it via `hasFocus`, so the ring also shows when a focusable child
  * (e.g. the Watch button inside the hero slide) holds focus. Adding a
  * second focus target around a clickable would swallow the D-pad center /
- * Enter key before it reaches the clickable, so [focusable] stays false for
- * clickable elements and is only set for elements that have no click
+ * Enter key before it reaches the clickable, so [makeFocusable] stays false
+ * for clickable elements and is only set for elements that have no click
  * handling of their own.
  *
  * On phones this is a no-op (the modifier is returned unchanged), so touch
@@ -72,7 +72,9 @@ fun Modifier.tvFocusRing(
     cornerRadius: Dp = 12.dp,
     focusedScale: Float = 1.05f,
     ringWidth: Dp = 3.dp,
-    focusable: Boolean = false,
+    // Named makeFocusable (not focusable) so it cannot shadow the
+    // Modifier.focusable() extension called below.
+    makeFocusable: Boolean = false,
 ): Modifier {
     val tv = LocalIsTv.current
     var focused by remember { mutableStateOf(false) }
@@ -109,7 +111,7 @@ fun Modifier.tvFocusRing(
                 )
             }
         }
-        .then(if (focusable) Modifier.focusable() else Modifier)
+        .then(if (makeFocusable) Modifier.focusable() else Modifier)
 }
 
 /**
