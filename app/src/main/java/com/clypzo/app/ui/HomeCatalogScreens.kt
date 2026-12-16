@@ -98,9 +98,13 @@ fun HomeScreen(onItem: (ContentSummary) -> Unit) {
                 // Hero slider: latest updated titles first (the trending
                 // endpoint's recently-added list), topped up from popular
                 // so the slider always has up to 10 slides.
+                // Status ("Completed"/"Ongoing") is not shown in the hero
+                // meta line; blank it on the copies handed to the slider
+                // (the catalog filter sheet still filters by status).
                 val heroItems = (recent + popular)
                     .distinctBy { it.type + "/" + it.id }
                     .take(10)
+                    .map { it.copy(status = "") }
                 Spacer(Modifier.height(12.dp))
                 if (heroItems.isNotEmpty()) {
                     HeroSlider(items = heroItems, onItem = onItem)

@@ -72,6 +72,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -124,7 +125,43 @@ data class PlayRequest(
     val startPlaying: Boolean = true,
     /** Title of the next episode, for the player's Next Episode button. */
     val nextEpisodeTitle: String? = null,
+    /** Clean content title (no SxxExx suffix) for subtitle manifest lookup. */
+    val contentTitle: String? = null,
+    val season: Int? = null,
+    val episode: Int? = null,
+    val isMovie: Boolean = false,
 )
+
+/**
+ * Process-wide detail cache keyed by type+id. MainActivity swaps the whole
+ * composition to the fullscreen player, disposing this screen; without the
+ * cache, returning re-fetched the detail and flashed the loading shimmer.
+ * With it, the watch page renders immediately (and refreshes silently in
+ * the background), and the saved scroll position below is restored too.
+ */
+private object DetailCache {
+    private const val MAX_ENTRIES = 12
+    private val details = LinkedHashMap<String, ContentDetail>()
+    private val scrollPositions = HashMap<String, Pair<Int, Int>>()
+
+    private fun key(type: String, id: String) = "$type/$id"
+
+    fun get(type: String, id: String): ContentDetail? = details[key(type, id)]
+
+    fun put(detail: ContentDetail) {
+        details[key(detail.summary.type, detail.summary.id)] = detail
+        while (details.size > MAX_ENTRIES) {
+            details.remove(details.keys.first())
+        }
+    }
+
+    fun scroll(type: String, id: String): Pair<Int, Int>? =
+        scrollPositions[key(type, id)]
+
+    fun saveScroll(type: String, id: String, index: Int, offset: Int) {
+        scrollPositions[key(type, id)] = index to offset
+    }
+}
 
 private data class PendingDownload(
     val templatesBySeason: Map<Int, List<DownloadRequestData>>,
@@ -145,10 +182,21 @@ fun DetailScreen(
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     var reloadKey by remember(summary.type, summary.id) { mutableIntStateOf(0) }
-    var loading by remember(summary.type, summary.id) { mutableStateOf(true) }
+    // Seed from the cache so returning from fullscreen shows the watch page
+    // directly, with no shimmer, while a fresh copy loads in background.
+    val cachedDetail = remember(summary.type, summary.id) {
+        DetailCache.get(summary.type, summary.id)
+    }
+    var loading by remember(summary.type, summary.id) {
+        mutableStateOf(cachedDetail == null)
+    }
     var error by remember(summary.type, summary.id) { mutableStateOf<String?>(null) }
-    var detail by remember(summary.type, summary.id) { mutableStateOf<ContentDetail?>(null) }
-    var season by remember(summary.type, summary.id) { mutableIntStateOf(1) }
+    var detail by remember(summary.type, summary.id) {
+        mutableStateOf(cachedDetail)
+    }
+    var season by remember(summary.type, summary.id) {
+        mutableIntStateOf(cachedDetail?.seasons?.firstOrNull() ?: 1)
+    }
     var pending by remember { mutableStateOf<PendingDownload?>(null) }
 
     val notificationLauncher = rememberLauncherForActivityResult(
@@ -166,14 +214,22 @@ fun DetailScreen(
     }
 
     LaunchedEffect(summary.type, summary.id, reloadKey) {
-        loading = true
+        // Only a cache miss shows the shimmer; a cached page stays on
+        // screen during the background refresh.
+        if (detail == null) loading = true
         error = null
         try {
             val loaded = ApiClient.detail(summary.type, summary.id)
+            DetailCache.put(loaded)
             detail = loaded
-            season = loaded.seasons.firstOrNull() ?: 1
+            // Do not clobber the season restored from fullscreen playback.
+            if (season !in loaded.seasons) {
+                season = loaded.seasons.firstOrNull() ?: 1
+            }
         } catch (e: Exception) {
-            error = e.message ?: "Could not load. Check your internet."
+            if (detail == null) {
+                error = e.message ?: "Could not load. Check your internet."
+            }
         }
         loading = false
     }
@@ -283,7 +339,23 @@ private fun DetailContent(
         mutableStateOf(restore?.wasPlaying ?: true)
     }
     var restoreApplied by remember(item.id) { mutableStateOf(false) }
-    val listState = rememberLazyListState()
+    // Restore the scroll position only when returning from fullscreen
+    // (a handoff return is pending); a fresh visit starts at the top.
+    val savedScroll = remember(item.id) {
+        if (restore != null) DetailCache.scroll(item.type, item.id) else null
+    }
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = savedScroll?.first ?: 0,
+        initialFirstVisibleItemScrollOffset = savedScroll?.second ?: 0,
+    )
+    LaunchedEffect(listState, item.type, item.id) {
+        snapshotFlow {
+            listState.firstVisibleItemIndex to
+                listState.firstVisibleItemScrollOffset
+        }.collect { (index, offset) ->
+            DetailCache.saveScroll(item.type, item.id, index, offset)
+        }
+    }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
@@ -432,6 +504,10 @@ private fun DetailContent(
                 startPositionMs = positionMs,
                 startPlaying = wasPlaying,
                 nextEpisodeTitle = nextEpisode?.title,
+                contentTitle = item.title,
+                season = selectedEpisode?.season,
+                episode = selectedEpisode?.number,
+                isMovie = detail.isMovie,
             )
         )
     }
@@ -513,6 +589,10 @@ private fun DetailContent(
                         player = inlinePlayer,
                         onFullscreen = { openFullscreen() },
                         modifier = Modifier.fillMaxSize(),
+                        subtitleTitle = item.title,
+                        season = selectedEpisode?.season,
+                        episode = selectedEpisode?.number,
+                        isMovie = detail.isMovie,
                     )
                 }
                 IconButton(
@@ -576,8 +656,9 @@ private fun DetailContent(
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                         }
+                        // No status ("Completed"/"Ongoing") in the meta
+                        // line for any type; it stays a catalog filter only.
                         val statusLine = listOf(
-                            if (!detail.isMovie) item.status else "",
                             if (detail.subtitles.isNotEmpty()) {
                                 "Subtitles: " + detail.subtitles.joinToString(", ")
                             } else "",

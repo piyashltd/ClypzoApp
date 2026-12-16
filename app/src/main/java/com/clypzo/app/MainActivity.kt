@@ -132,6 +132,10 @@ private fun ClypzoApp() {
                     m3u8Url = currentPlay.m3u8Url,
                     downloadId = currentPlay.downloadId,
                     onBack = { play = null },
+                    subtitleTitle = currentPlay.contentTitle,
+                    season = currentPlay.season,
+                    episode = currentPlay.episode,
+                    isMovie = currentPlay.isMovie,
                 )
                 return@Surface
             }
@@ -232,6 +236,10 @@ private fun ClypzoApp() {
                                     },
                                     m3u8Url = "",
                                     downloadId = entry.id,
+                                    contentTitle = entry.title,
+                                    season = entry.season,
+                                    episode = entry.episode,
+                                    isMovie = entry.type == "movies",
                                 )
                             }
                         }

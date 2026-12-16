@@ -60,6 +60,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.clypzo.app.subtitle.SubtitleManifest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -113,7 +115,10 @@ private const val STATE_FAILED = 4
  * as "Included in download" chips, audio and subtitles in separate rows —
  * all of them are downloaded with the chosen quality (the repository
  * re-discovers them per episode when it prepares each master playlist, so
- * no signature change is needed here). Sizes are totals: video variant +
+ * no signature change is needed here). External `.ass` subtitles from the
+ * subtitle manifest for the selected season/episode(s) are merged into
+ * the Subtitles row (e.g. "Subtitles: English"); the repository downloads
+ * those files alongside the video on enqueue. Sizes are totals: video variant +
  * every audio rendition + every subtitle rendition, with a per-card
  * Video/Audio/Total breakdown. While qualities load, shimmer placeholder
  * cards are shown instead of a spinner.
@@ -189,6 +194,42 @@ fun DownloadSheet(
     val selected = downloadable.filter { it.episodeKey() in selectedKeys }
     val allSelected = downloadable.isNotEmpty() && selected.size == downloadable.size
     val downloadedCount = templates.count { entryFor(it)?.state == STATE_COMPLETED }
+
+    // External .ass subtitle languages (subtitle manifest) for the
+    // selected episode(s) — or the season's templates when nothing is
+    // selected (e.g. an already-downloaded movie, whose row is locked) —
+    // shown as chips in the "Included in download" Subtitles row next to
+    // any HLS subtitle renditions. Looked up off the composition path so
+    // it works whether the manifest lookup is suspending or not; a lookup
+    // failure just means no external-subtitle chips.
+    val subtitleLookupTargets = selected.ifEmpty { templates }
+    val subtitleLookupKey = subtitleLookupTargets
+        .joinToString(",") { "${it.season ?: 0}-${it.episode ?: 0}" }
+    var externalSubtitleLanguages by remember(title, isMovie, season) {
+        mutableStateOf<List<String>>(emptyList())
+    }
+    LaunchedEffect(title, isMovie, season, subtitleLookupKey) {
+        val languages = mutableListOf<String>()
+        for (template in subtitleLookupTargets) {
+            val found = try {
+                SubtitleManifest.lookup(
+                    title,
+                    isMovie,
+                    if (isMovie) 0 else template.season ?: season,
+                    template.episode ?: 0,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emptyList()
+            }
+            for (subtitle in found) {
+                val lang = subtitle.lang.trim()
+                if (lang.isNotEmpty()) languages.add(lang)
+            }
+        }
+        externalSubtitleLanguages = distinctRenditionNames(languages)
+    }
 
     LaunchedEffect(probeUrl, reloadKey) {
         if (probeUrl.isBlank()) {
@@ -468,7 +509,18 @@ fun DownloadSheet(
             // ---- Included audio/subtitle renditions ----
             // All EXT-X-MEDIA renditions are downloaded with whichever
             // quality is picked, so this is information, not a choice.
-            if (!loading && error == null && renditions.hasAnyRendition) {
+            // External .ass subtitles from the manifest (downloaded
+            // alongside the video) join the Subtitles row; they are known
+            // without the playlist probe, so that row can show even while
+            // qualities load or if the probe failed (the Audio row, which
+            // needs the probe, only shows once it succeeded).
+            val probeSucceeded = !loading && error == null
+            val includedSubtitleLanguages = distinctRenditionNames(
+                renditions.subtitleLanguages + externalSubtitleLanguages
+            )
+            if ((probeSucceeded && renditions.hasAnyRendition) ||
+                externalSubtitleLanguages.isNotEmpty()
+            ) {
                 Spacer(Modifier.height(14.dp))
                 Text(
                     "Included in download",
@@ -476,15 +528,17 @@ fun DownloadSheet(
                     fontWeight = FontWeight.Bold,
                 )
                 Spacer(Modifier.height(8.dp))
-                IncludedRenditionRow(
-                    label = "Audio",
-                    languages = renditions.audioLanguages,
-                    emptyText = "No separate audio tracks",
-                )
-                Spacer(Modifier.height(6.dp))
+                if (probeSucceeded) {
+                    IncludedRenditionRow(
+                        label = "Audio",
+                        languages = renditions.audioLanguages,
+                        emptyText = "No separate audio tracks",
+                    )
+                    Spacer(Modifier.height(6.dp))
+                }
                 IncludedRenditionRow(
                     label = "Subtitles",
-                    languages = renditions.subtitleLanguages,
+                    languages = includedSubtitleLanguages,
                     emptyText = "No separate subtitle tracks",
                 )
             }

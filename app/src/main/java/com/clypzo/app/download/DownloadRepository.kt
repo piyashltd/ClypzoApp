@@ -12,9 +12,14 @@ import androidx.media3.exoplayer.offline.DownloadManager
 import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
 import androidx.media3.exoplayer.scheduler.Requirements
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -42,6 +47,12 @@ import org.json.JSONObject
  * All commands go through [DownloadService] intents so the foreground service
  * (and its notification) is started even if it was not running; if starting
  * the service somehow fails we fall back to calling the manager directly.
+ *
+ * Enqueueing also fetches any external `.ass` subtitles for the title from
+ * the subtitle manifest into `filesDir/subtitles/{downloadId}/` (see
+ * [DownloadSubtitles]), on a background scope so a subtitle failure never
+ * blocks or breaks the video download. [remove] cancels that fetch and
+ * deletes the folder with the download.
  */
 class DownloadRepository private constructor(context: Context) {
 
@@ -73,6 +84,16 @@ class DownloadRepository private constructor(context: Context) {
 
     /** Guards the one-shot recovery of metadata entries never added (below). */
     private var recoveredMissingDownloads = false
+
+    /**
+     * Background scope for external-subtitle fetching/deletion. Supervisor
+     * so one failed subtitle fetch cannot cancel the others; IO because
+     * the work is network + disk and must never block enqueue/remove.
+     */
+    private val subtitleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** In-flight subtitle fetch per download id, so remove() can cancel it. */
+    private val subtitleJobs = mutableMapOf<String, Job>()
 
     private val _entries = MutableStateFlow<List<DownloadEntry>>(emptyList())
 
@@ -182,6 +203,13 @@ class DownloadRepository private constructor(context: Context) {
         }
         synchronized(removedIds) { removedIds.remove(id) }
         synchronized(prepareLock) { retriedPrepareIds.remove(id) }
+        // Bundle external .ass subtitles (manifest) with the download.
+        // Fire-and-forget on IO: never blocks enqueue, and a failure only
+        // means those subtitle files are missing, not a failed download.
+        // Runs even for an already-completed item so re-enqueueing can
+        // backfill subtitles for a legacy download; existing files are
+        // skipped inside DownloadSubtitles.
+        fetchExternalSubtitles(id, merged)
         if (existingState == Download.STATE_COMPLETED) {
             refresh()
             return
@@ -199,6 +227,38 @@ class DownloadRepository private constructor(context: Context) {
     /** Enqueue a whole season. Prepares run sequentially, downloads max 2 parallel. */
     fun enqueueSeason(requests: List<DownloadRequestData>) {
         requests.forEach { enqueue(it) }
+    }
+
+    /**
+     * Fetch external `.ass` subtitles for [id] in the background (see
+     * [DownloadSubtitles.downloadFor]). One fetch per id at a time — a
+     * season enqueue or a retry must not stack duplicate fetches. The
+     * fetch re-checks that the download still exists before writing, so
+     * removing the download mid-fetch leaves no orphan files.
+     */
+    private fun fetchExternalSubtitles(id: String, request: DownloadRequestData) {
+        synchronized(subtitleJobs) {
+            if (subtitleJobs[id]?.isActive == true) return
+            subtitleJobs[id] = subtitleScope.launch {
+                try {
+                    DownloadSubtitles.downloadFor(appContext, id, request) {
+                        synchronized(metadata) { metadata.containsKey(id) } &&
+                            synchronized(removedIds) { id !in removedIds }
+                    }
+                } catch (ignored: Exception) {
+                    // Subtitles are best-effort; the video download and
+                    // its state are completely unaffected by a failure.
+                } finally {
+                    synchronized(subtitleJobs) {
+                        // Only clear our own entry; a newer fetch for the
+                        // same id (remove + re-enqueue) must stay tracked.
+                        if (subtitleJobs[id] === coroutineContext[Job]) {
+                            subtitleJobs.remove(id)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /** Start preparing the next queued master playlist, if none is active. */
@@ -413,12 +473,30 @@ class DownloadRepository private constructor(context: Context) {
         refresh()
     }
 
-    /** Delete a download and its cached data. */
+    /**
+     * Delete a download and its cached data, including any external
+     * `.ass` subtitles bundled with it (`filesDir/subtitles/{id}/`).
+     * Folder delete in the Downloads screen calls this per episode, so
+     * deleting a whole series folder cleans up every episode's subtitles.
+     */
     fun remove(id: String) {
         synchronized(removedIds) { removedIds.add(id) }
         synchronized(metadata) {
             metadata.remove(id)
             saveMetadataLocked()
+        }
+        // Cancel an in-flight subtitle fetch, then delete the subtitle
+        // folder off the main thread. The fetch also re-checks
+        // metadata/removedIds before writing, so it cannot recreate the
+        // folder after this deletion if it was already past cancellation.
+        synchronized(subtitleJobs) { subtitleJobs.remove(id)?.cancel() }
+        subtitleScope.launch {
+            // Skip if the same id was already re-enqueued (metadata back,
+            // removed flag cleared): its fresh subtitle fetch owns the
+            // folder now and this stale deletion must not wipe it.
+            val reEnqueued = synchronized(metadata) { metadata.containsKey(id) } &&
+                synchronized(removedIds) { id !in removedIds }
+            if (!reEnqueued) DownloadSubtitles.deleteFor(appContext, id)
         }
         // If it is still queued for master preparation, drop it from the
         // queue; an already-active prepare is discarded on completion by

@@ -139,6 +139,17 @@ import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.clypzo.app.download.DownloadEngine
 import com.clypzo.app.download.DownloadRepository
+import com.clypzo.app.subtitle.AssDocument
+import com.clypzo.app.subtitle.AssParser
+import com.clypzo.app.subtitle.AssSubtitleOverlay
+import com.clypzo.app.subtitle.ExternalSubtitle
+import com.clypzo.app.subtitle.SubtitleManifest
+import java.io.File
+import java.security.MessageDigest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -336,6 +347,10 @@ private class PlaybackSession(
  * exit position explicitly; when they are not supplied, [PlayerHandoff]
  * carries the same information between DetailScreen and here.
  *
+ * External ASS subtitles (manifest lookup by clean [subtitleTitle] +
+ * [season]/[episode]/[isMovie], or saved files for [downloadId]) are the
+ * primary CC source; embedded stream text tracks remain secondary.
+ *
  * When [downloadId] is non-null the stream is read through a
  * [CacheDataSource] over the download engine's shared cache, so a completed
  * download plays with no network. The exact URI that was downloaded (variant
@@ -355,6 +370,11 @@ fun PlayerScreen(
     nextEpisodeTitle: String? = null,
     onNextEpisode: (() -> Unit)? = null,
     onExitPosition: ((positionMs: Long, wasPlaying: Boolean) -> Unit)? = null,
+    /** Clean content title for subtitle lookup; defaults to [title] minus SxxExx. */
+    subtitleTitle: String? = null,
+    season: Int? = null,
+    episode: Int? = null,
+    isMovie: Boolean = false,
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
@@ -378,13 +398,23 @@ fun PlayerScreen(
     val resolvedStartPlaying =
         if (startPositionMs > 0L || handoff == null) startPlaying else handoff.wasPlaying
 
+    // Subtitle identity: explicit params win, then the inline handoff, then
+    // an SxxExx suffix parsed off the display title (Downloads legacy path).
+    val subtitleBaseTitle = subtitleTitle?.takeIf { it.isNotBlank() }
+        ?: stripEpisodeSuffix(title)
+    val parsedEpisode = remember(title) { parseEpisodeSuffix(title) }
+    val resolvedSeason = season ?: handoff?.season ?: parsedEpisode?.first
+    val resolvedEpisode = episode ?: handoff?.number ?: parsedEpisode?.second
+    val resolvedIsMovie = isMovie ||
+        (resolvedSeason == null && resolvedEpisode == null && episodes.isEmpty())
+
     val session = remember(m3u8Url, downloadId) {
         PlaybackSession(
             contentKey = handoff?.contentKey,
             title = title,
             url = m3u8Url,
-            season = handoff?.season,
-            number = handoff?.number,
+            season = resolvedSeason,
+            number = resolvedEpisode,
         )
     }
     var exitRecorded by remember(m3u8Url, downloadId) { mutableStateOf(false) }
@@ -414,12 +444,10 @@ fun PlayerScreen(
     // Persisted user choice: subtitles stay off across sessions only when the
     // user explicitly picked Off; otherwise a track is force-enabled below.
     var subtitlesOffPref by remember {
-        mutableStateOf(prefs.getBoolean(PREF_SUBTITLES_OFF, false))
+        mutableStateOf(readSubtitlesOffPref(prefs))
     }
     var subtitleLanguage by remember {
-        mutableStateOf(
-            prefs.getString(PREF_SUBTITLE_LANGUAGE, null)?.let { normalizedLanguage(it) }
-        )
+        mutableStateOf(readSubtitleLanguagePref(prefs))
     }
     var resizeMode by remember {
         mutableStateOf(
@@ -450,8 +478,18 @@ fun PlayerScreen(
 
     var currentTitle by remember(m3u8Url, downloadId) { mutableStateOf(title) }
     var currentEpisodeKey by remember(m3u8Url, downloadId) {
-        mutableStateOf<Pair<Int?, Int?>>(handoff?.season to handoff?.number)
+        mutableStateOf<Pair<Int?, Int?>>(resolvedSeason to resolvedEpisode)
     }
+    // External ASS subtitles; re-looks-up when Next Episode changes the key.
+    val externalSubtitles = rememberExternalSubtitles(
+        context = context,
+        prefs = prefs,
+        title = subtitleBaseTitle,
+        isMovie = resolvedIsMovie,
+        season = currentEpisodeKey.first,
+        episode = currentEpisodeKey.second,
+        downloadId = downloadId,
+    )
     var isPlaying by remember(m3u8Url, downloadId) {
         mutableStateOf(resolvedStartPlaying)
     }
@@ -644,10 +682,10 @@ fun PlayerScreen(
             C.TRACK_TYPE_TEXT -> {
                 subtitlesOffPref = false
                 subtitleLanguage = normalizedLanguage(option.format.language)
-                prefs.edit()
-                    .putBoolean(PREF_SUBTITLES_OFF, false)
-                    .putString(PREF_SUBTITLE_LANGUAGE, subtitleLanguage)
-                    .apply()
+                externalSubtitles.selectedLang = null
+                externalSubtitles.document = null
+                externalSubtitles.off = false
+                writeSubtitlePrefs(prefs, off = false, language = subtitleLanguage)
             }
         }
         tracksVersion++
@@ -669,7 +707,7 @@ fun PlayerScreen(
     fun applySubtitlesOff() {
         applySubtitlesOffTrack(player)
         subtitlesOffPref = true
-        prefs.edit().putBoolean(PREF_SUBTITLES_OFF, true).apply()
+        markExternalSubtitlesOff(prefs, externalSubtitles)
         tracksVersion++
         settingsTab = null
         pokeControls()
@@ -870,7 +908,8 @@ fun PlayerScreen(
                 tracksVersion++
                 applyPendingQuality()
                 lastSubtitleForceKey = ensureSubtitleTrackSelected(
-                    player, subtitlesOffPref, subtitleLanguage, lastSubtitleForceKey,
+                    player, subtitlesOffPref || externalSubtitles.selectedLang != null,
+                    subtitleLanguage, lastSubtitleForceKey,
                 )
             }
 
@@ -986,12 +1025,13 @@ fun PlayerScreen(
                 playbackState = player.playbackState
                 isPlaying = player.isPlaying
                 lastSubtitleForceKey = ensureSubtitleTrackSelected(
-                    player, subtitlesOffPref, subtitleLanguage, lastSubtitleForceKey,
+                    player, subtitlesOffPref || externalSubtitles.selectedLang != null,
+                    subtitleLanguage, lastSubtitleForceKey,
                 )
             } catch (_: Exception) {
                 break
             }
-            delay(200L)
+            delay(150L)
         }
     }
 
@@ -1042,10 +1082,12 @@ fun PlayerScreen(
     // lifted above the bottom bar while controls are visible.
     LaunchedEffect(
         playerView, subtitleSize, subtitleColor, subtitleBackground, controlsVisible,
+        externalSubtitles.document,
     ) {
         applySubtitleStyle(
             playerView, subtitleSize, subtitleColor, subtitleBackground,
             liftAboveControls = controlsVisible,
+            externalActive = externalSubtitles.document != null,
         )
     }
 
@@ -1078,7 +1120,9 @@ fun PlayerScreen(
     }
     val qualityChip = qualityChipLabel(selectedVideo)
     val audioChip = audioChipLabel(selectedAudio)
-    val subtitleChip = subtitleChipLabel(subtitlesOffPref, selectedText)
+    val subtitleChip = externalSubtitleChipLabel(
+        externalSubtitles, subtitlesOffPref, selectedText,
+    )
 
     val displayPositionMs = scrubPositionMs ?: positionMs
     val seekFraction = if (durationMs != C.TIME_UNSET && durationMs > 0) {
@@ -1117,7 +1161,12 @@ fun PlayerScreen(
                             useController = false
                             keepScreenOn = true
                             this.resizeMode = resizeMode.playerViewResizeMode()
-                            subtitleView?.visibility = View.VISIBLE
+                            subtitleView?.visibility =
+                                if (externalSubtitles.document != null) {
+                                    View.GONE
+                                } else {
+                                    View.VISIBLE
+                                }
                             layoutParams = FrameLayout.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1128,7 +1177,12 @@ fun PlayerScreen(
                     update = { view ->
                         view.player = player
                         view.resizeMode = resizeMode.playerViewResizeMode()
-                        view.subtitleView?.visibility = View.VISIBLE
+                        view.subtitleView?.visibility =
+                            if (externalSubtitles.document != null) {
+                                View.GONE
+                            } else {
+                                View.VISIBLE
+                            }
                         playerView = view
                     },
                     onRelease = { view -> view.player = null },
@@ -1136,6 +1190,15 @@ fun PlayerScreen(
                 )
             }
         }
+
+        // External ASS subtitle overlay, synced to the polled position.
+        ExternalSubtitleLayer(
+            controller = externalSubtitles,
+            positionMs = scrubPositionMs ?: positionMs,
+            size = subtitleSize,
+            color = subtitleColor,
+            background = subtitleBackground,
+        )
 
         // Gesture layer: tap / double-tap skip / hold 2x / edge swipes.
         // Sits under the controls, so buttons and the seek bar win touches;
@@ -1814,6 +1877,19 @@ fun PlayerScreen(
                 hasVideoOverride = hasOverride(player, C.TRACK_TYPE_VIDEO),
                 hasAudioOverride = hasOverride(player, C.TRACK_TYPE_AUDIO),
                 subtitlesOff = subtitlesOffPref,
+                externalSubtitles = externalSubtitles.options,
+                externalSelectedLang = externalSubtitles.selectedLang,
+                externalLoading = externalSubtitles.loading,
+                onExternalSubtitle = { option ->
+                    selectExternalSubtitle(prefs, externalSubtitles, option)
+                    subtitlesOffPref = false
+                    subtitleLanguage = subtitleLangCode(option.lang) ?: option.lang
+                    // ASS overlay is primary: silence embedded text tracks.
+                    applySubtitlesOffTrack(player)
+                    tracksVersion++
+                    settingsTab = null
+                    pokeControls()
+                },
                 speed = speed,
                 subtitleSize = subtitleSize,
                 subtitleColor = subtitleColor,
@@ -1906,6 +1982,12 @@ fun InlineWatchPlayer(
     player: ExoPlayer,
     onFullscreen: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Clean content title for subtitle manifest lookup. */
+    subtitleTitle: String? = null,
+    season: Int? = null,
+    episode: Int? = null,
+    isMovie: Boolean = false,
+    downloadId: String? = null,
 ) {
     val context = LocalContext.current
     val prefs = remember(context) { playerPrefs(context) }
@@ -1950,13 +2032,23 @@ fun InlineWatchPlayer(
         )
     }
     var subtitlesOffPref by remember(player) {
-        mutableStateOf(prefs.getBoolean(PREF_SUBTITLES_OFF, false))
+        mutableStateOf(readSubtitlesOffPref(prefs))
     }
     var subtitleLanguage by remember(player) {
-        mutableStateOf(
-            prefs.getString(PREF_SUBTITLE_LANGUAGE, null)?.let { normalizedLanguage(it) }
-        )
+        mutableStateOf(readSubtitleLanguagePref(prefs))
     }
+
+    // External ASS subtitles for the current title/episode (manifest
+    // primary, embedded stream text tracks secondary).
+    val externalSubtitles = rememberExternalSubtitles(
+        context = context,
+        prefs = prefs,
+        title = subtitleTitle?.takeIf { it.isNotBlank() }.orEmpty(),
+        isMovie = isMovie,
+        season = season,
+        episode = episode,
+        downloadId = downloadId,
+    )
 
     fun pokeControls() {
         controlsVisible = true
@@ -1972,10 +2064,10 @@ fun InlineWatchPlayer(
             C.TRACK_TYPE_TEXT -> {
                 subtitlesOffPref = false
                 subtitleLanguage = normalizedLanguage(option.format.language)
-                prefs.edit()
-                    .putBoolean(PREF_SUBTITLES_OFF, false)
-                    .putString(PREF_SUBTITLE_LANGUAGE, subtitleLanguage)
-                    .apply()
+                externalSubtitles.selectedLang = null
+                externalSubtitles.document = null
+                externalSubtitles.off = false
+                writeSubtitlePrefs(prefs, off = false, language = subtitleLanguage)
             }
             else -> Unit
         }
@@ -2005,7 +2097,8 @@ fun InlineWatchPlayer(
             override fun onTracksChanged(tracks: Tracks) {
                 tracksVersion++
                 lastSubtitleForceKey = ensureSubtitleTrackSelected(
-                    player, subtitlesOffPref, subtitleLanguage, lastSubtitleForceKey,
+                    player, subtitlesOffPref || externalSubtitles.selectedLang != null,
+                    subtitleLanguage, lastSubtitleForceKey,
                 )
             }
 
@@ -2055,12 +2148,13 @@ fun InlineWatchPlayer(
                 playbackState = player.playbackState
                 isPlaying = player.isPlaying
                 lastSubtitleForceKey = ensureSubtitleTrackSelected(
-                    player, subtitlesOffPref, subtitleLanguage, lastSubtitleForceKey,
+                    player, subtitlesOffPref || externalSubtitles.selectedLang != null,
+                    subtitleLanguage, lastSubtitleForceKey,
                 )
             } catch (_: Exception) {
                 break
             }
-            delay(250L)
+            delay(150L)
         }
     }
 
@@ -2073,10 +2167,12 @@ fun InlineWatchPlayer(
 
     LaunchedEffect(
         playerView, subtitleSize, subtitleColor, subtitleBackground, controlsVisible,
+        externalSubtitles.document,
     ) {
         applySubtitleStyle(
             playerView, subtitleSize, subtitleColor, subtitleBackground,
             liftAboveControls = controlsVisible,
+            externalActive = externalSubtitles.document != null,
         )
     }
 
@@ -2115,7 +2211,12 @@ fun InlineWatchPlayer(
                     useController = false
                     keepScreenOn = true
                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    subtitleView?.visibility = View.VISIBLE
+                    subtitleView?.visibility =
+                        if (externalSubtitles.document != null) {
+                            View.GONE
+                        } else {
+                            View.VISIBLE
+                        }
                     layoutParams = FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -2126,11 +2227,25 @@ fun InlineWatchPlayer(
             update = { view ->
                 view.player = player
                 view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                view.subtitleView?.visibility = View.VISIBLE
+                view.subtitleView?.visibility =
+                    if (externalSubtitles.document != null) {
+                        View.GONE
+                    } else {
+                        View.VISIBLE
+                    }
                 playerView = view
             },
             onRelease = { view -> view.player = null },
             modifier = Modifier.fillMaxSize(),
+        )
+
+        // External ASS subtitle overlay, synced to the polled position.
+        ExternalSubtitleLayer(
+            controller = externalSubtitles,
+            positionMs = scrubPositionMs ?: positionMs,
+            size = subtitleSize,
+            color = subtitleColor,
+            background = subtitleBackground,
         )
 
         // Tap toggles controls; double-tap sides skip, center play/pause.
@@ -2321,7 +2436,9 @@ fun InlineWatchPlayer(
                             },
                         )
                         ValueChip(
-                            label = subtitleChipLabel(subtitlesOffPref, selectedText),
+                            label = externalSubtitleChipLabel(
+                                externalSubtitles, subtitlesOffPref, selectedText,
+                            ),
                             icon = {
                                 Icon(
                                     Icons.Filled.ClosedCaption,
@@ -2423,6 +2540,19 @@ fun InlineWatchPlayer(
                 hasVideoOverride = hasOverride(player, C.TRACK_TYPE_VIDEO),
                 hasAudioOverride = hasOverride(player, C.TRACK_TYPE_AUDIO),
                 subtitlesOff = subtitlesOffPref,
+                externalSubtitles = externalSubtitles.options,
+                externalSelectedLang = externalSubtitles.selectedLang,
+                externalLoading = externalSubtitles.loading,
+                onExternalSubtitle = { option ->
+                    selectExternalSubtitle(prefs, externalSubtitles, option)
+                    subtitlesOffPref = false
+                    subtitleLanguage = subtitleLangCode(option.lang) ?: option.lang
+                    // ASS overlay is primary: silence embedded text tracks.
+                    applySubtitlesOffTrack(player)
+                    tracksVersion++
+                    settingsTab = null
+                    pokeControls()
+                },
                 speed = speed,
                 subtitleSize = subtitleSize,
                 subtitleColor = subtitleColor,
@@ -2438,7 +2568,7 @@ fun InlineWatchPlayer(
                 onSubtitlesOff = {
                     applySubtitlesOffTrack(player)
                     subtitlesOffPref = true
-                    prefs.edit().putBoolean(PREF_SUBTITLES_OFF, true).apply()
+                    markExternalSubtitlesOff(prefs, externalSubtitles)
                     tracksVersion++
                     settingsTab = null
                     pokeControls()
@@ -2537,6 +2667,10 @@ private fun PlayerSettingsSheet(
     hasVideoOverride: Boolean,
     hasAudioOverride: Boolean,
     subtitlesOff: Boolean,
+    externalSubtitles: List<ExternalSubtitle> = emptyList(),
+    externalSelectedLang: String? = null,
+    externalLoading: Boolean = false,
+    onExternalSubtitle: (ExternalSubtitle) -> Unit = {},
     speed: Float,
     subtitleSize: SubtitleSize,
     subtitleColor: SubtitleColor,
@@ -2662,8 +2796,14 @@ private fun PlayerSettingsSheet(
                         val options = trackOptions.filter {
                             it.type == C.TRACK_TYPE_TEXT
                         }
-                        if (options.isEmpty()) {
-                            MenuEmptyText("No subtitle tracks in this video.")
+                        if (externalSubtitles.isEmpty() && options.isEmpty()) {
+                            MenuEmptyText(
+                                if (externalLoading) {
+                                    "Loading subtitles…"
+                                } else {
+                                    "No subtitles"
+                                }
+                            )
                         } else {
                             MenuRow(
                                 label = "Off",
@@ -2671,11 +2811,23 @@ private fun PlayerSettingsSheet(
                                 selected = subtitlesOff,
                                 onClick = onSubtitlesOff,
                             )
+                            // Manifest / saved ASS subtitles first (primary).
+                            externalSubtitles.forEach { option ->
+                                MenuRow(
+                                    label = subtitleLangDisplayName(option.lang),
+                                    sublabel = subtitleLangAbbrev(option.lang),
+                                    selected = !subtitlesOff &&
+                                        option.lang == externalSelectedLang,
+                                    onClick = { onExternalSubtitle(option) },
+                                )
+                            }
+                            // Embedded stream text tracks stay secondary.
                             options.forEach { option ->
                                 MenuRow(
                                     label = trackLabel(option),
                                     sublabel = trackSublabel(option),
-                                    selected = option.selected && !subtitlesOff,
+                                    selected = option.selected && !subtitlesOff &&
+                                        externalSelectedLang == null,
                                     onClick = { onTrack(option) },
                                 )
                             }
@@ -2855,6 +3007,299 @@ private fun MenuEmptyText(text: String) {
         modifier = Modifier.padding(horizontal = 10.dp, vertical = 14.dp),
     )
 }
+
+// ---- external ASS subtitles (manifest / downloaded files) ----
+
+/**
+ * State for external ASS subtitles, shared by the inline and fullscreen
+ * players. [options] come from the subtitle manifest (or, for downloads,
+ * saved .ass files); [document] is the parsed selection rendered by
+ * [AssSubtitleOverlay]. Off and the chosen language persist in prefs
+ * (subtitle_off / subtitle_lang, mirrored to the legacy subtitles_off /
+ * subtitle_language keys the embedded-track logic already used).
+ */
+private class ExternalSubtitleController(initialOff: Boolean) {
+    var options by mutableStateOf<List<ExternalSubtitle>>(emptyList())
+    var loading by mutableStateOf(false)
+    var selectedLang by mutableStateOf<String?>(null)
+    var document by mutableStateOf<AssDocument?>(null)
+    var off by mutableStateOf(initialOff)
+}
+
+private fun readSubtitlesOffPref(prefs: SharedPreferences): Boolean =
+    prefs.getBoolean(PREF_SUBTITLE_OFF, prefs.getBoolean(PREF_SUBTITLES_OFF, false))
+
+private fun readSubtitleLanguagePref(prefs: SharedPreferences): String? =
+    (prefs.getString(PREF_SUBTITLE_LANGUAGE, null)
+        ?: prefs.getString(PREF_SUBTITLE_LANG, null))
+        ?.let { subtitleLangCode(it) ?: normalizedLanguage(it) }
+
+private fun writeSubtitlePrefs(
+    prefs: SharedPreferences,
+    off: Boolean,
+    language: String?,
+) {
+    prefs.edit()
+        .putBoolean(PREF_SUBTITLE_OFF, off)
+        .putBoolean(PREF_SUBTITLES_OFF, off)
+        .putString(PREF_SUBTITLE_LANG, language)
+        .putString(PREF_SUBTITLE_LANGUAGE, language)
+        .apply()
+}
+
+private fun selectExternalSubtitle(
+    prefs: SharedPreferences,
+    controller: ExternalSubtitleController,
+    option: ExternalSubtitle,
+) {
+    controller.off = false
+    controller.selectedLang = option.lang
+    writeSubtitlePrefs(
+        prefs, off = false,
+        language = subtitleLangCode(option.lang) ?: option.lang,
+    )
+}
+
+private fun markExternalSubtitlesOff(
+    prefs: SharedPreferences,
+    controller: ExternalSubtitleController,
+) {
+    controller.off = true
+    controller.selectedLang = null
+    controller.document = null
+    writeSubtitlePrefs(prefs, off = true, language = readSubtitleLanguagePref(prefs))
+}
+
+/**
+ * Looks up external subtitles for [title]/[season]/[episode] and keeps the
+ * parsed document for the selected language in sync. For [downloadId],
+ * saved files under filesDir/subtitles/{downloadId}/ (language = filename
+ * without extension) are listed first and the manifest is only a fallback.
+ * Unless Off was persisted, a language is auto-selected: saved preference,
+ * then Bangla, then English, then the first option.
+ */
+@Composable
+private fun rememberExternalSubtitles(
+    context: Context,
+    prefs: SharedPreferences,
+    title: String,
+    isMovie: Boolean,
+    season: Int?,
+    episode: Int?,
+    downloadId: String?,
+): ExternalSubtitleController {
+    val controller = remember {
+        ExternalSubtitleController(initialOff = readSubtitlesOffPref(prefs))
+    }
+
+    LaunchedEffect(title, isMovie, season, episode, downloadId) {
+        // Never show the previous episode's subtitles on the new one.
+        controller.document = null
+        controller.selectedLang = null
+        controller.loading = true
+        val offline = if (downloadId != null) {
+            withContext(Dispatchers.IO) { offlineSubtitles(context, downloadId) }
+        } else {
+            emptyList()
+        }
+        val found = when {
+            offline.isNotEmpty() -> offline
+            title.isBlank() -> emptyList()
+            // A series episode must be known before the manifest can match.
+            !isMovie && episode == null -> emptyList()
+            else -> runCatching {
+                withContext(Dispatchers.IO) {
+                    SubtitleManifest.lookup(title, isMovie, season ?: 1, episode ?: 1)
+                }
+            }.getOrDefault(emptyList())
+        }
+        controller.options = found
+        controller.loading = false
+        controller.selectedLang = if (controller.off || found.isEmpty()) {
+            null
+        } else {
+            val preferred = readSubtitleLanguagePref(prefs)
+            (found.firstOrNull { subtitleLangCode(it.lang) == preferred }
+                ?: found.firstOrNull { subtitleLangCode(it.lang) == "bn" }
+                ?: found.firstOrNull { subtitleLangCode(it.lang) == "en" }
+                ?: found.first()).lang
+        }
+    }
+
+    // Fetch + parse the selected .ass (cached on disk for online files).
+    LaunchedEffect(
+        title, isMovie, season, episode, downloadId,
+        controller.selectedLang, controller.options,
+    ) {
+        val option = controller.options.firstOrNull {
+            it.lang == controller.selectedLang
+        }
+        if (option == null) {
+            controller.document = null
+            return@LaunchedEffect
+        }
+        val parsed = runCatching {
+            val text = withContext(Dispatchers.IO) {
+                loadAssText(context, option.url)
+            }
+            withContext(Dispatchers.Default) { AssParser.parse(text) }
+        }.getOrNull()
+        if (controller.selectedLang == option.lang) {
+            controller.document = parsed
+            if (parsed == null) {
+                // Fetch/parse failed: fall back to embedded tracks.
+                controller.selectedLang = null
+            }
+        }
+    }
+
+    return controller
+}
+
+/** Saved subtitles for a download: filesDir/subtitles/{downloadId}/*.ass. */
+private fun offlineSubtitles(
+    context: Context,
+    downloadId: String,
+): List<ExternalSubtitle> {
+    val dir = File(File(context.filesDir, "subtitles"), downloadId)
+    val files = dir.listFiles { file ->
+        file.isFile && file.extension.equals("ass", ignoreCase = true)
+    } ?: return emptyList()
+    return files
+        .sortedBy { it.nameWithoutExtension.lowercase(Locale.US) }
+        .map { ExternalSubtitle(it.nameWithoutExtension, it.absolutePath) }
+}
+
+private val subtitleHttpClient: OkHttpClient = OkHttpClient.Builder()
+    .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+    .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+    .build()
+
+/**
+ * Reads .ass text from a local path / file:// URL, or downloads it over
+ * HTTP with a disk cache (filesDir/subtitle_cache) so replays and the
+ * inline <-> fullscreen switch do not refetch.
+ */
+private fun loadAssText(context: Context, url: String): String {
+    if (!url.startsWith("http://", ignoreCase = true) &&
+        !url.startsWith("https://", ignoreCase = true)
+    ) {
+        return File(url.removePrefix("file://")).readText()
+    }
+    val digest = MessageDigest.getInstance("SHA-256")
+        .digest(url.toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
+    val cacheFile = File(
+        File(context.filesDir, "subtitle_cache").apply { mkdirs() },
+        "$digest.ass",
+    )
+    if (cacheFile.isFile && cacheFile.length() > 0L) {
+        return cacheFile.readText()
+    }
+    val request = Request.Builder().url(url).build()
+    val text = subtitleHttpClient.newCall(request).execute().use { response ->
+        if (!response.isSuccessful) {
+            error("Subtitle download failed: HTTP ${response.code}")
+        }
+        response.body?.string() ?: error("Empty subtitle response")
+    }
+    runCatching { cacheFile.writeText(text) }
+    return text
+}
+
+/** Renders the selected ASS document over the video, if any. */
+@Composable
+private fun ExternalSubtitleLayer(
+    controller: ExternalSubtitleController,
+    positionMs: Long,
+    size: SubtitleSize,
+    color: SubtitleColor,
+    background: SubtitleBackground,
+) {
+    val document = controller.document ?: return
+    if (controller.off) return
+    AssSubtitleOverlay(
+        document = document,
+        positionMs = positionMs,
+        sizeMultiplier = size.fraction / SubtitleSize.MEDIUM.fraction,
+        colorOverride = Color(color.argb),
+        backgroundEnabled = background != SubtitleBackground.NONE,
+        modifier = Modifier.fillMaxSize(),
+    )
+}
+
+private fun externalSubtitleChipLabel(
+    controller: ExternalSubtitleController,
+    subtitlesOff: Boolean,
+    selectedText: Format?,
+): String = when {
+    subtitlesOff || controller.off -> "CC Off"
+    controller.selectedLang != null ->
+        "CC " + subtitleLangAbbrev(controller.selectedLang!!)
+    else -> subtitleChipLabel(subtitlesOff = false, selected = selectedText)
+}
+
+/** "English"/"eng"/"en" -> "en"; null when the language is unrecognized. */
+private fun subtitleLangCode(lang: String?): String? {
+    val cleaned = lang?.trim()?.lowercase(Locale.US) ?: return null
+    if (cleaned.isEmpty()) return null
+    return when (cleaned) {
+        "english" -> "en"
+        "bangla", "bengali" -> "bn"
+        "hindi" -> "hi"
+        "urdu" -> "ur"
+        "arabic" -> "ar"
+        "tamil" -> "ta"
+        "telugu" -> "te"
+        "malayalam" -> "ml"
+        "kannada" -> "kn"
+        "marathi" -> "mr"
+        "spanish" -> "es"
+        "french" -> "fr"
+        "german" -> "de"
+        "japanese" -> "ja"
+        "korean" -> "ko"
+        "chinese" -> "zh"
+        "indonesian" -> "id"
+        "malay" -> "ms"
+        "thai" -> "th"
+        "vietnamese" -> "vi"
+        "portuguese" -> "pt"
+        "russian" -> "ru"
+        // Codes only ("en", "eng", "bn-BD"); unknown words are not codes.
+        else -> if (cleaned.length <= 3 || '-' in cleaned || '_' in cleaned) {
+            normalizedLanguage(cleaned)
+        } else {
+            null
+        }
+    }
+}
+
+/** "en" -> "EN", "Bangla" -> "BN", unknown -> first two letters uppercased. */
+private fun subtitleLangAbbrev(lang: String): String =
+    subtitleLangCode(lang)?.uppercase(Locale.US)
+        ?: lang.trim().take(2).uppercase(Locale.US)
+
+/** "en" -> "English"; a full name passes through capitalized. */
+private fun subtitleLangDisplayName(lang: String): String {
+    val code = subtitleLangCode(lang)
+    if (code != null) {
+        languageName(code)?.let { return it }
+    }
+    return lang.trim().replaceFirstChar { it.titlecase(Locale.ENGLISH) }
+}
+
+private val EPISODE_SUFFIX_REGEX = Regex("""\s+S(\d{1,2})\s+E(\d{1,3})\s*$""")
+
+private fun stripEpisodeSuffix(title: String): String =
+    title.replace(EPISODE_SUFFIX_REGEX, "").trim()
+
+private fun parseEpisodeSuffix(title: String): Pair<Int, Int>? =
+    EPISODE_SUFFIX_REGEX.find(title)?.let { match ->
+        val season = match.groupValues[1].toIntOrNull() ?: return null
+        val episode = match.groupValues[2].toIntOrNull() ?: return null
+        season to episode
+    }
 
 // ---- player construction ----
 
@@ -3134,10 +3579,12 @@ private fun applySubtitleStyle(
     color: SubtitleColor,
     background: SubtitleBackground,
     liftAboveControls: Boolean,
+    externalActive: Boolean = false,
 ) {
     val subtitleView = playerView?.subtitleView ?: return
     try {
-        subtitleView.visibility = View.VISIBLE
+        // The ASS overlay replaces the native view while it is active.
+        subtitleView.visibility = if (externalActive) View.GONE else View.VISIBLE
         subtitleView.setApplyEmbeddedStyles(false)
         subtitleView.setApplyEmbeddedFontSizes(false)
         val (backgroundColor, edgeType, edgeColor) = when (background) {
@@ -3277,7 +3724,7 @@ private fun trackLabel(option: TrackOption): String {
         else ->
             format.label?.takeIf { it.isNotBlank() }
                 ?: languageName(format.language)
-                ?: "Subtitle ${option.indexInGroup + 1}"
+                ?: "Embedded subtitle"
     }
 }
 
@@ -3379,6 +3826,8 @@ private fun languageCode(code: String?): String? =
 
 private val SPEED_OPTIONS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
 private const val PREF_SUBTITLES_OFF = "subtitles_off"
+private const val PREF_SUBTITLE_OFF = "subtitle_off"
+private const val PREF_SUBTITLE_LANG = "subtitle_lang"
 private const val PREF_SUBTITLE_LANGUAGE = "subtitle_language"
 private const val PREF_AUDIO_LANGUAGE = "audio_language"
 private const val DOUBLE_TAP_WINDOW_MS = 320L
