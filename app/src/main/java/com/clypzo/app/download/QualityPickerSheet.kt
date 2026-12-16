@@ -17,7 +17,9 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -438,8 +440,15 @@ fun DownloadSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                // Bounded height so the episode list (weight below) shrinks
+                // on small screens and the footer Download button always
+                // stays fully visible above the navigation bar.
+                .then(
+                    if (isMovie) Modifier else Modifier.fillMaxHeight(0.94f)
+                )
+                .navigationBarsPadding()
                 .padding(horizontal = if (isTv) 48.dp else 20.dp)
-                .padding(bottom = 24.dp),
+                .padding(bottom = 20.dp),
         ) {
             // ---- Header: poster + title (+ season dropdown) ----
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -831,7 +840,9 @@ fun DownloadSheet(
                 }
                 HorizontalDivider()
                 LazyColumn(
-                    Modifier.heightIn(max = if (isTv) 360.dp else 280.dp)
+                    Modifier
+                        .weight(1f, fill = false)
+                        .heightIn(max = if (isTv) 360.dp else 280.dp)
                 ) {
                     items(templates, key = { it.episodeKey() }) { template ->
                         val entry = entryFor(template)
