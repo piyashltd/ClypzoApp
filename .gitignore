@@ -1,0 +1,47 @@
+# Clypzo Android — .gitignore
+# Works whether this file sits at the repo root or inside android/.
+
+# --- Gradle / build output ---
+.gradle/
+build/
+**/build/
+out/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# --- Android Studio / IDE ---
+.idea/
+*.iml
+.project
+.classpath
+.settings/
+.vscode/
+.DS_Store
+
+# --- Local machine config (contains your local SDK path) ---
+local.properties
+
+# --- Built packages (APKs come from GitHub Actions artifacts) ---
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# --- Signing secrets: NEVER commit these ---
+# The release keystore and its passwords belong in GitHub Secrets only.
+# Never commit them, and never share them in chat.
+*.jks
+*.keystore
+key.properties
+keystore.properties
+signing.properties
+
+# --- Environment / secrets ---
+.env
+.env.*
+!.env.example
+
+# --- Logs / misc ---
+*.log
+hs_err_pid*

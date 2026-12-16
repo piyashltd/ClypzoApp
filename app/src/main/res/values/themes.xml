@@ -1,0 +1,8 @@
+<resources>
+    <!-- Compose draws everything; this only styles the window behind it. -->
+    <style name="Theme.Clypzo" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0B0814</item>
+        <item name="android:statusBarColor">#0B0814</item>
+        <item name="android:navigationBarColor">#0B0814</item>
+    </style>
+</resources>

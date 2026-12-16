@@ -1,0 +1,152 @@
+package com.clypzo.app.data
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+
+/**
+ * Guest (no-auth) client for the existing Clypzo API.
+ * Base + shapes mirror the web frontend (`frontend/src/config/api.js`,
+ * `backend/routes/publicRoutes.js`):
+ *  - GET /api/v1/contents?type=&page=&limit=&q=      -> { success, data[], pagination }
+ *  - GET /api/v1/contents/:type/:slugOrToken        -> { success, data, related[] }
+ *  - GET /api/v1/search/suggest?q=&limit=           -> { success, data[], didYouMean }
+ *  - GET /api/v1/search/trending?limit=             -> { success, popular[], recent[] }
+ */
+object ApiClient {
+
+    const val BASE_URL = "https://api-backend1.up.railway.app"
+
+    private val http: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .build()
+
+    suspend fun contents(
+        type: String? = null,
+        page: Int = 1,
+        limit: Int = 24,
+        query: String? = null,
+    ): List<ContentSummary> {
+        val params = mutableListOf("page=$page", "limit=$limit")
+        if (!type.isNullOrBlank()) params += "type=${enc(type)}"
+        if (!query.isNullOrBlank()) params += "q=${enc(query)}"
+        val json = getJson("/api/v1/contents?${params.joinToString("&")}")
+        return json.optJSONArray("data").toSummaries()
+    }
+
+    suspend fun trending(limit: Int = 12): Pair<List<ContentSummary>, List<ContentSummary>> {
+        val json = getJson("/api/v1/search/trending?limit=$limit")
+        return json.optJSONArray("popular").toSummaries() to
+            json.optJSONArray("recent").toSummaries()
+    }
+
+    suspend fun suggest(query: String, limit: Int = 12): List<ContentSummary> {
+        if (query.isBlank()) return emptyList()
+        val json = getJson("/api/v1/search/suggest?q=${enc(query)}&limit=$limit")
+        return json.optJSONArray("data").toSummaries()
+    }
+
+    suspend fun detail(type: String, id: String): ContentDetail {
+        val json = getJson("/api/v1/contents/${enc(type)}/${enc(id)}")
+        val data = json.optJSONObject("data")
+            ?: throw IOException(json.optString("message", "Title not found"))
+        return parseDetail(data, json.optJSONArray("related").toSummaries())
+    }
+
+    // ---- parsing helpers (org.json, tolerant of missing fields) ----
+
+    private fun enc(value: String): String =
+        URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
+    private suspend fun getJson(path: String): JSONObject = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url(BASE_URL + path)
+            .header("Accept", "application/json")
+            .header("User-Agent", "ClypzoAndroid/1.0")
+            .build()
+        http.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            val json = runCatching { JSONObject(body) }.getOrNull()
+            if (!response.isSuccessful || json == null || !json.optBoolean("success", false)) {
+                throw IOException(
+                    json?.optString("message")?.takeIf { it.isNotBlank() }
+                        ?: "Request failed (${response.code})"
+                )
+            }
+            json
+        }
+    }
+
+    private fun JSONArray?.toSummaries(): List<ContentSummary> {
+        if (this == null) return emptyList()
+        return (0 until length()).mapNotNull { i -> optJSONObject(i)?.let(::parseSummary) }
+            .filter { it.title.isNotBlank() && it.id.isNotBlank() }
+    }
+
+    private fun JSONObject.stringList(key: String): List<String> {
+        val arr = optJSONArray(key) ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            arr.optString(i).takeIf { it.isNotBlank() && it != "null" }
+        }
+    }
+
+    private fun JSONObject.str(key: String): String =
+        optString(key).takeIf { it != "null" }.orEmpty()
+
+    private fun parseSummary(obj: JSONObject): ContentSummary = ContentSummary(
+        title = obj.str("title"),
+        slug = obj.str("slug").takeIf { it.isNotBlank() },
+        token = obj.str("token").takeIf { it.isNotBlank() },
+        type = obj.str("type").ifBlank { "movies" },
+        poster = obj.str("poster"),
+        backdrop = obj.str("backdrop").ifBlank { obj.stringList("screenshots").firstOrNull().orEmpty() },
+        rating = obj.optDouble("rating", 0.0),
+        quality = obj.str("quality"),
+        releaseDate = obj.str("release_date"),
+        genres = obj.stringList("genres"),
+        status = obj.str("status"),
+        languages = obj.stringList("languages"),
+    )
+
+    private fun parseDetail(obj: JSONObject, related: List<ContentSummary>): ContentDetail {
+        val episodesArr = obj.optJSONArray("episodes")
+        val episodes = if (episodesArr == null) emptyList() else
+            (0 until episodesArr.length()).mapNotNull { i ->
+                val ep = episodesArr.optJSONObject(i) ?: return@mapNotNull null
+                Episode(
+                    season = ep.optInt("season", 1).coerceAtLeast(1),
+                    number = ep.optInt("episode_number", 0),
+                    title = ep.str("title"),
+                    duration = ep.str("duration"),
+                    m3u8Url = ep.str("m3u8_url"),
+                    isNew = ep.optBoolean("is_new", false),
+                )
+            }.filter { it.number > 0 }
+        val castArr = obj.optJSONArray("cast")
+        val cast = if (castArr == null) emptyList() else
+            (0 until castArr.length()).mapNotNull { i ->
+                val member = castArr.optJSONObject(i) ?: return@mapNotNull null
+                CastMember(member.str("name"), member.str("character"), member.str("avatar"))
+                    .takeIf { it.name.isNotBlank() }
+            }
+        return ContentDetail(
+            summary = parseSummary(obj),
+            storyline = obj.str("storyline").ifBlank { obj.str("overview") }
+                .ifBlank { obj.str("description") },
+            country = obj.str("country"),
+            subtitles = obj.stringList("subtitles"),
+            screenshots = obj.stringList("screenshots"),
+            cast = cast,
+            movieM3u8Url = obj.str("movie_m3u8_url"),
+            episodes = episodes,
+            related = related,
+        )
+    }
+}
