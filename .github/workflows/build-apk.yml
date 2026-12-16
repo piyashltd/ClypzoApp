@@ -6,7 +6,6 @@
 #       .github/workflows/build-apk.yml
 #   with the Android project living in the repo-root `android/` folder.
 #   That is why the trigger paths and the artifact path below are prefixed
-#   with `android/`, and the Gradle step uses `working-directory: android`.
 #
 # No wrapper jar is committed, so Gradle is installed by
 # gradle/actions/setup-gradle (pinned to 8.9) instead of ./gradlew.
@@ -20,7 +19,7 @@ name: Build Clypzo APK
 "on":
   push:
     paths:
-      - "android/**"
+      - "**"
       - ".github/workflows/build-apk.yml"
   workflow_dispatch:
 
@@ -43,11 +42,10 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17 (Temurin)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
-          cache: gradle
 
       # No gradle-wrapper.jar is committed, so install Gradle directly.
       - name: Set up Gradle 8.9
@@ -56,13 +54,12 @@ jobs:
           gradle-version: "8.9"
 
       - name: Build debug APK
-        working-directory: android
         run: gradle assembleDebug --stacktrace
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: clypzo-debug-apk
-          path: android/app/build/outputs/apk/debug/*.apk
+          path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 30
