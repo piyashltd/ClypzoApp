@@ -1076,7 +1076,7 @@ fun PlayerScreen(
                                     downChange = candidate
                                 }
                             }
-                            val down = downChange
+                            val down = downChange ?: continue
                             val pointerId = down.id
                             val startX = down.position.x
                             val startY = down.position.y
