@@ -404,6 +404,11 @@ private fun DetailContent(
     val isTv = LocalIsTv.current
     val item = detail.summary
     val episodes = detail.episodesOf(season)
+    // Screenshots shown in reverse order (last first) in both the row and
+    // the fullscreen viewer, so indexes/counter match the reversed order.
+    val screenshotsReversed = remember(detail.screenshots) {
+        detail.screenshots.asReversed()
+    }
     var screenshotIndex by remember(item.id) { mutableStateOf<Int?>(null) }
     var seasonMenuOpen by remember { mutableStateOf(false) }
     var visibleEpisodes by remember(item.id) { mutableIntStateOf(20) }
@@ -1494,7 +1499,7 @@ private fun DetailContent(
                             if (isTv) 14.dp else 10.dp,
                         ),
                     ) {
-                        items(detail.screenshots.size) { index ->
+                        items(screenshotsReversed.size) { index ->
                             Box(
                                 Modifier
                                     .width(if (isTv) 360.dp else 220.dp)
@@ -1514,7 +1519,7 @@ private fun DetailContent(
                             ) {
                                 ShimmerBox(shimmerBrush, Modifier.fillMaxSize())
                                 AsyncImage(
-                                    model = posterUrl(detail.screenshots[index], "w500"),
+                                    model = posterUrl(screenshotsReversed[index], "w500"),
                                     contentDescription = "Screenshot ${index + 1}",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize(),
@@ -1543,7 +1548,7 @@ private fun DetailContent(
 
     screenshotIndex?.let { start ->
         ScreenshotViewer(
-            screenshots = detail.screenshots,
+            screenshots = screenshotsReversed,
             startIndex = start,
             onDismiss = {
                 screenshotIndex = null
