@@ -78,6 +78,9 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import android.app.ActivityManager
+import android.content.Context
+import android.os.Build
 import coil.Coil
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -626,6 +629,15 @@ private fun typeLabel(type: String): String = when (type) {
  * focus survives auto-advance; it takes initial focus on Home
  * ([requestInitialFocus]).
  */
+
+/** Android 7 / low-RAM devices (many old TVs): preload fewer, smaller
+ *  hero backdrops so first paint does not compete with image decoding. */
+private fun isLowEndDevice(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true
+    val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+    return am?.isLowRamDevice == true
+}
+
 @Composable
 fun HeroSlider(
     items: List<ContentSummary>,
@@ -662,12 +674,14 @@ fun HeroSlider(
 
     // Preload every hero backdrop so crossfades never flash a blank box.
     val context = LocalContext.current
+    val lowEnd = remember(context) { isLowEndDevice(context) }
     LaunchedEffect(items) {
         val loader = Coil.imageLoader(context)
-        items.forEach { item ->
+        // Low-end: only the first two slides; the rest load on demand.
+        (if (lowEnd) items.take(2) else items).forEach { item ->
             loader.enqueue(
                 ImageRequest.Builder(context)
-                    .data(posterUrl(item.backdrop.ifBlank { item.poster }, "w780"))
+                    .data(posterUrl(item.backdrop.ifBlank { item.poster }, if (lowEnd) "w500" else "w780"))
                     .build()
             )
         }
@@ -726,7 +740,7 @@ fun HeroSlider(
                 modifier = Modifier.fillMaxSize(),
             ) { item ->
                 AsyncImage(
-                    model = posterUrl(item.backdrop.ifBlank { item.poster }, "w780"),
+                    model = posterUrl(item.backdrop.ifBlank { item.poster }, if (lowEnd) "w500" else "w780"),
                     contentDescription = item.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -977,8 +991,10 @@ private fun TvHeroSlider(
     }
 
     // Warm the cache for every backdrop (and poster fallback) up front.
+    // Low-end/Android 7 TVs: first two only — the advance logic already
+    // loads the next backdrop on demand before switching.
     LaunchedEffect(heroKey) {
-        items.forEach { item ->
+        (if (isLowEndDevice(context)) items.take(2) else items).forEach { item ->
             imageLoader.enqueue(
                 ImageRequest.Builder(context)
                     .data(posterUrl(item.backdrop.ifBlank { item.poster }, "w780"))
