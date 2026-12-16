@@ -9,6 +9,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadManager
 import androidx.media3.exoplayer.offline.DownloadRequest
+import androidx.media3.exoplayer.offline.Requirements
 import androidx.media3.exoplayer.offline.DownloadService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -71,9 +72,51 @@ class DownloadRepository private constructor(context: Context) {
         ) = refresh()
     }
 
+    /** Persisted "Wi-Fi only" preference, enforced via Media3 [Requirements]. */
+    var wifiOnly: Boolean = prefs.getBoolean(KEY_WIFI_ONLY, false)
+        private set
+
     init {
         manager.addListener(listener)
+        applyRequirements()
         refresh()
+    }
+
+    /**
+     * Set + persist Wi-Fi-only. When on, downloads only run on an unmetered
+     * network (Wi-Fi); Media3 pauses them on mobile data and resumes when an
+     * unmetered network returns. Applies to the whole queue, not per item.
+     */
+    fun setWifiOnly(enabled: Boolean) {
+        wifiOnly = enabled
+        prefs.edit().putBoolean(KEY_WIFI_ONLY, enabled).apply()
+        applyRequirements()
+        try {
+            manager.resumeDownloads()
+        } catch (ignored: Exception) {
+        }
+        refresh()
+    }
+
+    private fun applyRequirements() {
+        val requirements = Requirements(
+            if (wifiOnly) Requirements.NETWORK_UNMETERED else Requirements.NETWORK
+        )
+        try {
+            manager.requirements = requirements
+        } catch (ignored: Exception) {
+        }
+        try {
+            DownloadService.sendSetRequirements(
+                appContext,
+                ClypzoDownloadService::class.java,
+                requirements,
+                /* foreground = */ false,
+            )
+        } catch (ignored: Exception) {
+            // Service not running yet; manager.requirements above still applies
+            // and is picked up when the service starts.
+        }
     }
 
     /** Enqueue one movie/episode. Re-enqueueing a completed item is a no-op. */
@@ -303,6 +346,8 @@ class DownloadRepository private constructor(context: Context) {
                     } else {
                         null
                     },
+                    episodeTitle = obj.optString("episodeTitle"),
+                    duration = obj.optString("duration"),
                 )
             }
         } catch (e: Exception) {
@@ -327,6 +372,8 @@ class DownloadRepository private constructor(context: Context) {
                 obj.put("m3u8Url", request.m3u8Url)
                 obj.put("qualityLabel", request.qualityLabel)
                 if (request.variantUrl != null) obj.put("variantUrl", request.variantUrl)
+                if (request.episodeTitle.isNotBlank()) obj.put("episodeTitle", request.episodeTitle)
+                if (request.duration.isNotBlank()) obj.put("duration", request.duration)
                 root.put(id, obj)
             }
             prefs.edit().putString(KEY_METADATA, root.toString()).apply()
@@ -337,6 +384,7 @@ class DownloadRepository private constructor(context: Context) {
     companion object {
         private const val PREFS_NAME = "clypzo_downloads"
         private const val KEY_METADATA = "metadata_json"
+        private const val KEY_WIFI_ONLY = "wifi_only"
 
         /** Any non-zero stop reason pauses; 1 = paused by the user. */
         private const val STOP_REASON_USER_PAUSED = 1

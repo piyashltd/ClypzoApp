@@ -39,4 +39,8 @@ data class DownloadRequestData(
     val m3u8Url: String,
     val qualityLabel: String,
     val variantUrl: String?,
+    /** Episode title for the download sheet row ("" for movies/unknown). */
+    val episodeTitle: String = "",
+    /** Human duration from the API, e.g. "1h 5m" ("" when unknown). */
+    val duration: String = "",
 )

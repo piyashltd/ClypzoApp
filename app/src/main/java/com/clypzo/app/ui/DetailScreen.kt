@@ -51,6 +51,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -109,8 +110,10 @@ data class PlayRequest(
 )
 
 private data class PendingDownload(
-    val templates: List<DownloadRequestData>,
+    val templatesBySeason: Map<Int, List<DownloadRequestData>>,
+    val initialSeason: Int,
     val isMovie: Boolean,
+    val poster: String,
 )
 
 @Composable
@@ -119,6 +122,7 @@ fun DetailScreen(
     onBack: () -> Unit,
     onPlay: (PlayRequest) -> Unit,
     onItem: (ContentSummary) -> Unit,
+    onOpenDownloads: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -168,9 +172,14 @@ fun DetailScreen(
                 onBack = onBack,
                 onPlay = onPlay,
                 onItem = onItem,
-                onDownloadSheet = { templates, isMovie ->
+                onDownloadSheet = { templatesBySeason, initialSeason, isMovie ->
                     requestNotifications()
-                    pending = PendingDownload(templates, isMovie)
+                    pending = PendingDownload(
+                        templatesBySeason = templatesBySeason,
+                        initialSeason = initialSeason,
+                        isMovie = isMovie,
+                        poster = detail?.summary?.poster ?: summary.poster,
+                    )
                 },
             )
         }
@@ -180,25 +189,26 @@ fun DetailScreen(
     pending?.let { current ->
         DownloadSheet(
             title = detail?.summary?.title ?: summary.title,
-            templates = current.templates,
+            poster = current.poster,
+            templatesBySeason = current.templatesBySeason,
+            initialSeason = current.initialSeason,
             isMovie = current.isMovie,
             onDismiss = { pending = null },
-            onDownload = { qualityLabel, probeVariantUrl, selected ->
+            onDownload = { qualityLabel, probeVariantUrl, probeUrl, selected, wifiOnly ->
                 pending = null
                 val repository = DownloadRepository.get(context)
+                repository.setWifiOnly(wifiOnly)
                 scope.launch {
                     if (selected.size > 1) {
                         snackbar.showSnackbar("Preparing download…")
                     }
-                    // Probe variant belongs to first template only; resolve
-                    // the same quality for every selected episode.
+                    // Probe variant belongs to the probed episode only; resolve
+                    // the same quality for every other selected episode.
                     val resolved = withContext(Dispatchers.IO) {
                         selected.map { template ->
                             template.copy(
                                 qualityLabel = qualityLabel,
-                                variantUrl = if (template.m3u8Url ==
-                                    current.templates.firstOrNull()?.m3u8Url
-                                ) {
+                                variantUrl = if (template.m3u8Url == probeUrl) {
                                     probeVariantUrl
                                 } else {
                                     resolveVariant(template.m3u8Url, qualityLabel)
@@ -207,19 +217,22 @@ fun DetailScreen(
                         }
                     }
                     repository.enqueueSeason(resolved)
-                    snackbar.showSnackbar(
-                        if (resolved.size == 1) {
-                            "Download started"
-                        } else {
-                            "Download started (${resolved.size} episodes)"
-                        }
+                    val result = snackbar.showSnackbar(
+                        message = when {
+                            current.isMovie -> "Downloading movie"
+                            resolved.size == 1 -> "Downloading 1 episode"
+                            else -> "Downloading ${resolved.size} episodes"
+                        },
+                        actionLabel = "View",
                     )
+                    if (result == SnackbarResult.ActionPerformed) {
+                        onOpenDownloads()
+                    }
                 }
             },
         )
     }
 }
-
 @Composable
 private fun DetailContent(
     detail: ContentDetail,
@@ -228,7 +241,7 @@ private fun DetailContent(
     onBack: () -> Unit,
     onPlay: (PlayRequest) -> Unit,
     onItem: (ContentSummary) -> Unit,
-    onDownloadSheet: (List<DownloadRequestData>, Boolean) -> Unit,
+    onDownloadSheet: (Map<Int, List<DownloadRequestData>>, Int, Boolean) -> Unit,
 ) {
     val item = detail.summary
     val episodes = detail.episodesOf(season)
@@ -296,6 +309,8 @@ private fun DetailContent(
         m3u8Url = episode?.m3u8Url ?: detail.movieM3u8Url,
         qualityLabel = "",
         variantUrl = null,
+        episodeTitle = episode?.title ?: "",
+        duration = episode?.duration ?: "",
     )
 
     fun playEpisode(episode: Episode) {
@@ -544,7 +559,7 @@ private fun DetailContent(
                     if (detail.isMovie) {
                         FilledTonalIconButton(
                             onClick = {
-                                onDownloadSheet(listOf(template(null)), true)
+                                onDownloadSheet(mapOf(0 to listOf(template(null))), 0, true)
                             },
                             enabled = detail.movieM3u8Url.isNotBlank(),
                             modifier = Modifier.size(48.dp),
@@ -641,8 +656,12 @@ private fun DetailContent(
                         FilledTonalIconButton(
                             onClick = {
                                 onDownloadSheet(
-                                    episodes.filter { it.m3u8Url.isNotBlank() }
-                                        .map { template(it) },
+                                    detail.seasons.associateWith { s ->
+                                        detail.episodesOf(s)
+                                            .filter { it.m3u8Url.isNotBlank() }
+                                            .map { template(it) }
+                                    }.filterValues { it.isNotEmpty() },
+                                    season,
                                     false,
                                 )
                             },

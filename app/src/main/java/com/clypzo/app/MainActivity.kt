@@ -165,6 +165,11 @@ private fun ClypzoApp() {
                             onBack = { detail = null },
                             onPlay = { play = it },
                             onItem = { detail = it },
+                            onOpenDownloads = {
+                                detail = null
+                                searching = false
+                                tab = Tab.DOWNLOADS
+                            },
                         )
                         searching -> SearchScreen(onItem = { detail = it })
                         tab == Tab.HOME -> HomeScreen(onItem = { detail = it })
