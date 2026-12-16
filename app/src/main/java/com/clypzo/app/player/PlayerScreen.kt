@@ -430,8 +430,8 @@ fun PlayerScreen(
     val trackSelector = remember {
         DefaultTrackSelector(context).apply {
             // Without this, DefaultTrackSelector often selects NO text track
-            // (no preferred language + selectTextByDefault=false), which is
-            // why subtitles never showed. Prefer saved/Bangla/English, allow
+            // (no preferred language), which is why subtitles never showed.
+            // Prefer saved/Bangla/English, allow
             // undetermined-language tracks, and honor a persisted Off.
             setParameters(buildUponParameters().configureClypzoTrackSelection(prefs))
         }
@@ -2957,12 +2957,14 @@ private fun preferredTextLanguages(savedLanguage: String?): Array<String> =
  * players (online and downloaded playback alike).
  *
  * This is the core subtitle fix: a bare [DefaultTrackSelector] has no
- * preferred text language and `selectTextByDefault=false`, so for HLS
- * subtitle renditions that are not marked DEFAULT it selects no text track
- * at all and nothing renders. Here text is enabled (unless the user
- * persisted Off), any text track may be selected by default, undetermined
- * languages are allowed, and saved/Bangla/English are preferred by language
- * and, when no language was saved, by rendition label too.
+ * preferred text language, so for HLS subtitle renditions that are not
+ * marked DEFAULT it selects no text track at all and nothing renders.
+ * Here text is enabled (unless the user persisted Off), undetermined
+ * languages are allowed, and saved/Bangla/English are preferred by
+ * language. (Media3 1.4.1 has no `setSelectTextByDefault` /
+ * `setPreferredTextLabels`; label-based Bangla/English ranking happens in
+ * [ensureSubtitleTrackSelected], which force-selects a track if the
+ * selector still picks none.)
  */
 private fun <T : TrackSelectionParameters.Builder> T.configureClypzoTrackSelection(
     prefs: SharedPreferences,
@@ -2971,14 +2973,8 @@ private fun <T : TrackSelectionParameters.Builder> T.configureClypzoTrackSelecti
     val savedTextLanguage = prefs.getString(PREF_SUBTITLE_LANGUAGE, null)
         ?.let { normalizedLanguage(it) }
     setTrackTypeDisabled(C.TRACK_TYPE_TEXT, subtitlesOff)
-    setSelectTextByDefault(!subtitlesOff)
     setSelectUndeterminedTextLanguage(true)
     setPreferredTextLanguages(*preferredTextLanguages(savedTextLanguage))
-    if (savedTextLanguage == null) {
-        setPreferredTextLabels("Bangla", "Bengali", "English")
-    } else {
-        setPreferredTextLabels()
-    }
     prefs.getString(PREF_AUDIO_LANGUAGE, null)
         ?.let { normalizedLanguage(it) }
         ?.let { setPreferredAudioLanguage(it) }
@@ -3004,12 +3000,10 @@ private fun selectTrack(player: ExoPlayer, option: TrackOption) {
                     builder.setPreferredAudioLanguage(it)
                 }
             C.TRACK_TYPE_TEXT -> {
-                builder.setSelectTextByDefault(true)
                 builder.setSelectUndeterminedTextLanguage(true)
                 builder.setPreferredTextLanguages(
                     *preferredTextLanguages(normalizedLanguage(option.format.language))
                 )
-                builder.setPreferredTextLabels()
             }
         }
         player.setTrackSelectionParameters(builder.build())
@@ -3027,10 +3021,8 @@ private fun applyAutoTrack(player: ExoPlayer, type: Int) {
         when (type) {
             C.TRACK_TYPE_VIDEO -> builder.clearVideoSizeConstraints()
             C.TRACK_TYPE_AUDIO -> builder.setPreferredAudioLanguage(null)
-            C.TRACK_TYPE_TEXT -> {
-                builder.setSelectTextByDefault(true)
+            C.TRACK_TYPE_TEXT ->
                 builder.setSelectUndeterminedTextLanguage(true)
-            }
         }
         player.setTrackSelectionParameters(builder.build())
     } catch (_: Exception) {
@@ -3043,7 +3035,6 @@ private fun applySubtitlesOffTrack(player: ExoPlayer) {
         val builder = player.trackSelectionParameters.buildUpon()
         builder.clearOverridesOfType(C.TRACK_TYPE_TEXT)
         builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-        builder.setSelectTextByDefault(false)
         player.setTrackSelectionParameters(builder.build())
     } catch (_: Exception) {
     }
@@ -3101,7 +3092,6 @@ private fun ensureSubtitleTrackSelected(
             ) {
                 val builder = player.trackSelectionParameters.buildUpon()
                 builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                builder.setSelectTextByDefault(true)
                 player.setTrackSelectionParameters(builder.build())
             }
             return null
