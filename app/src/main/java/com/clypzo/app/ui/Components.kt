@@ -39,6 +39,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -46,6 +47,7 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -54,11 +56,14 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -67,14 +72,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import coil.Coil
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.request.SuccessResult
 import com.clypzo.app.data.ContentSummary
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** TMDB posters can be requested smaller; other URLs pass through unchanged. */
 fun posterUrl(url: String, size: String = "w342"): String {
@@ -90,12 +100,20 @@ fun posterUrl(url: String, size: String = "w342"): String {
  * Reusable shimmer placeholder: a tonal box with a highlight band sweeping
  * across it. Size/shape come from [modifier]/[shape], so it can stand in for
  * a poster, a hero backdrop, or a text line.
+ *
+ * On TV the colours are theme-aware and dark-first: in the dark theme the
+ * base is a deep teal-tinted surface tone (not the mid-grey surfaceVariant,
+ * which flashed light against the near-black background) and the sweeping
+ * band is only slightly lighter, so loading never looks like a light flash
+ * on a big screen. In the light theme the tones stay soft and close to the
+ * background. Phone colours are unchanged.
  */
 @Composable
 fun ShimmerBox(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(12.dp),
 ) {
+    val isTv = LocalIsTv.current
     val transition = rememberInfiniteTransition(label = "shimmer")
     val progress by transition.animateFloat(
         initialValue = 0f,
@@ -107,40 +125,69 @@ fun ShimmerBox(
         label = "shimmerProgress",
     )
     var size by remember { mutableStateOf(IntSize.Zero) }
-    val base = MaterialTheme.colorScheme.surfaceVariant
-    val highlight = MaterialTheme.colorScheme.surfaceContainerHighest
+    val scheme = MaterialTheme.colorScheme
+    val darkTheme = scheme.background.luminance() < 0.5f
+    val base: Color
+    val highlight: Color
+    if (isTv && darkTheme) {
+        // Deep grey-teal base, restrained teal-tinted sweep.
+        base = lerp(scheme.surfaceContainer, scheme.primary, 0.05f)
+        highlight = lerp(scheme.surfaceContainerHighest, scheme.primary, 0.12f)
+    } else if (isTv) {
+        base = lerp(scheme.surfaceContainerHigh, scheme.primary, 0.04f)
+        highlight = lerp(scheme.surfaceContainerLow, scheme.primary, 0.03f)
+    } else {
+        base = scheme.surfaceVariant
+        highlight = scheme.surfaceContainerHighest
+    }
     val width = size.width.toFloat().coerceAtLeast(1f)
     val startX = -width + progress * 2f * width
+    val brush = if (isTv) {
+        // Narrow highlight band: most of the box stays at the dark base
+        // tone instead of half the box lighting up as the band passes.
+        Brush.linearGradient(
+            colorStops = arrayOf(
+                0f to base,
+                0.42f to base,
+                0.5f to highlight,
+                0.58f to base,
+                1f to base,
+            ),
+            start = Offset(startX, 0f),
+            end = Offset(startX + width, width * 0.35f),
+        )
+    } else {
+        Brush.linearGradient(
+            colors = listOf(base, highlight, base),
+            start = Offset(startX, 0f),
+            end = Offset(startX + width, width * 0.35f),
+        )
+    }
     Box(
         modifier = modifier
             .clip(shape)
             .onSizeChanged { size = it }
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(base, highlight, base),
-                    start = Offset(startX, 0f),
-                    end = Offset(startX + width, width * 0.35f),
-                )
-            ),
+            .background(brush),
     )
 }
 
 /** Poster-shaped skeleton: 2:3 artwork plus title/meta lines. */
 @Composable
 fun PosterSkeleton(modifier: Modifier = Modifier) {
+    val isTv = LocalIsTv.current
     Column(modifier = modifier) {
         ShimmerBox(
             Modifier.fillMaxWidth().aspectRatio(2f / 3f),
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(if (isTv) 14.dp else 12.dp),
         )
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(if (isTv) 8.dp else 6.dp))
         ShimmerBox(
-            Modifier.fillMaxWidth(0.85f).height(14.dp),
+            Modifier.fillMaxWidth(0.85f).height(if (isTv) 16.dp else 14.dp),
             shape = RoundedCornerShape(6.dp),
         )
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(if (isTv) 6.dp else 4.dp))
         ShimmerBox(
-            Modifier.fillMaxWidth(0.55f).height(12.dp),
+            Modifier.fillMaxWidth(0.55f).height(if (isTv) 14.dp else 12.dp),
             shape = RoundedCornerShape(6.dp),
         )
     }
@@ -152,24 +199,27 @@ private fun RowSkeleton(titleWidth: Dp) {
     Column {
         ShimmerBox(
             Modifier
-                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .padding(
+                    horizontal = if (isTv) 24.dp else 16.dp,
+                    vertical = if (isTv) 12.dp else 8.dp,
+                )
                 .width(titleWidth)
-                .height(20.dp),
+                .height(if (isTv) 24.dp else 20.dp),
             shape = RoundedCornerShape(6.dp),
         )
         LazyRow(
             contentPadding = PaddingValues(
-                horizontal = 16.dp,
-                vertical = if (isTv) 8.dp else 0.dp,
+                horizontal = if (isTv) 24.dp else 16.dp,
+                vertical = if (isTv) 14.dp else 0.dp,
             ),
-            horizontalArrangement = Arrangement.spacedBy(if (isTv) 16.dp else 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (isTv) 20.dp else 12.dp),
             userScrollEnabled = false,
         ) {
             items(4) {
-                PosterSkeleton(Modifier.width(if (isTv) 148.dp else 118.dp))
+                PosterSkeleton(Modifier.width(if (isTv) 160.dp else 118.dp))
             }
         }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(if (isTv) 20.dp else 16.dp))
     }
 }
 
@@ -179,18 +229,20 @@ fun HomeLoadingSkeleton() {
     val isTv = LocalIsTv.current
     LazyColumn(Modifier.fillMaxSize(), userScrollEnabled = false) {
         item {
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(if (isTv) 20.dp else 12.dp))
             ShimmerBox(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
+                    .padding(horizontal = if (isTv) 24.dp else 16.dp)
                     .aspectRatio(if (isTv) 21f / 9f else 16f / 9f),
                 shape = RoundedCornerShape(20.dp),
             )
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(if (isTv) 16.dp else 14.dp))
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = if (isTv) 24.dp else 16.dp),
             ) {
                 // Centered dot placeholders matching the hero indicator.
                 Spacer(Modifier.weight(1f))
@@ -199,7 +251,7 @@ fun HomeLoadingSkeleton() {
                 }
                 Spacer(Modifier.weight(1f))
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(if (isTv) 20.dp else 16.dp))
         }
         item { RowSkeleton(140.dp) }
         item { RowSkeleton(160.dp) }
@@ -212,10 +264,14 @@ fun HomeLoadingSkeleton() {
 fun GridLoadingSkeleton() {
     val isTv = LocalIsTv.current
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = if (isTv) 132.dp else 110.dp),
-        contentPadding = PaddingValues(16.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        columns = GridCells.Adaptive(minSize = if (isTv) 152.dp else 110.dp),
+        contentPadding = if (isTv) {
+            PaddingValues(horizontal = 24.dp, vertical = 16.dp)
+        } else {
+            PaddingValues(16.dp)
+        },
+        horizontalArrangement = Arrangement.spacedBy(if (isTv) 20.dp else 12.dp),
+        verticalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 16.dp),
         userScrollEnabled = false,
         modifier = Modifier.fillMaxSize(),
     ) {
@@ -230,11 +286,13 @@ fun GridLoadingSkeleton() {
 @Composable
 fun LoadingState() {
     val isTv = LocalIsTv.current
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
+    Column(
+        Modifier.fillMaxSize().padding(if (isTv) 24.dp else 16.dp)
+    ) {
         Row {
             ShimmerBox(
-                Modifier.width(if (isTv) 140.dp else 120.dp).aspectRatio(2f / 3f),
-                shape = RoundedCornerShape(12.dp),
+                Modifier.width(if (isTv) 160.dp else 120.dp).aspectRatio(2f / 3f),
+                shape = RoundedCornerShape(if (isTv) 14.dp else 12.dp),
             )
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) {
@@ -276,27 +334,67 @@ fun LoadingState() {
 // Cards & rows
 // ---------------------------------------------------------------------------
 
+/**
+ * Poster card. On TV it is the single D-pad focus target for the title
+ * (YouTube-style): the artwork gets the white+teal border, the whole card
+ * scales up above its neighbours, the title/rating grow and brighten, and
+ * gaining focus scrolls the card fully into view (row auto-scroll on
+ * ◀▶, page scroll on ▲▼). [requestTvInitialFocus] is for the first poster
+ * of a catalog grid; [onTvFocusChanged] lets the caller stop requesting
+ * once focus has landed. [tvFocusTopInset] is the extra space above the
+ * card (row title) to reveal together with it. Phone rendering and touch
+ * behaviour are unchanged.
+ */
 @Composable
 fun PosterCard(
     item: ContentSummary,
     modifier: Modifier = Modifier,
+    requestTvInitialFocus: Boolean = false,
+    onTvFocusChanged: ((Boolean) -> Unit)? = null,
+    tvFocusTopInset: Dp = 0.dp,
     onClick: () -> Unit,
 ) {
     val isTv = LocalIsTv.current
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
+    var tvFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.96f else 1f,
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = 400f),
+        targetValue = when {
+            pressed -> 0.96f
+            tvFocused -> 1.07f
+            else -> 1f
+        },
+        animationSpec = if (isTv) {
+            spring(dampingRatio = 0.8f, stiffness = 450f)
+        } else {
+            spring(dampingRatio = 0.6f, stiffness = 400f)
+        },
         label = "posterPressScale",
     )
     Column(
         modifier = modifier
+            .then(
+                if (isTv) Modifier.zIndex(if (tvFocused) 1f else 0f)
+                else Modifier
+            )
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
+                if (isTv) {
+                    shadowElevation = if (tvFocused) 16f else 0f
+                    shape = RoundedCornerShape(14.dp)
+                    clip = false
+                }
             }
-            .tvFocusRing(cornerRadius = 12.dp, focusedScale = 1.06f)
+            .tvBringIntoViewOnFocus(topInset = tvFocusTopInset)
+            .onFocusChanged { state ->
+                val nowFocused = isTv && (state.isFocused || state.hasFocus)
+                if (nowFocused != tvFocused) {
+                    tvFocused = nowFocused
+                    onTvFocusChanged?.invoke(nowFocused)
+                }
+            }
+            .tvInitialFocus(enabled = requestTvInitialFocus)
             .clickable(
                 interactionSource = interactionSource,
                 indication = ripple(),
@@ -307,8 +405,19 @@ fun PosterCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
-                .clip(RoundedCornerShape(12.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
+                .clip(RoundedCornerShape(if (isTv) 14.dp else 12.dp))
+                .background(
+                    // Dark tonal placeholder on TV: no light-grey flash
+                    // behind a poster that is still loading.
+                    if (isTv) MaterialTheme.colorScheme.surfaceContainer
+                    else MaterialTheme.colorScheme.surfaceVariant
+                )
+                .tvFocusBorder(
+                    focused = tvFocused,
+                    cornerRadius = 14.dp,
+                    ringWidth = 3.dp,
+                    emphasized = true,
+                ),
         ) {
             AsyncImage(
                 model = posterUrl(item.poster),
@@ -331,15 +440,23 @@ fun PosterCard(
                 )
             }
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(if (isTv) 8.dp else 6.dp))
         Text(
             text = item.title,
             style = if (isTv) {
-                MaterialTheme.typography.bodyLarge
+                // Fixed line height so the row does not jump when the
+                // focused title grows.
+                MaterialTheme.typography.bodyLarge.copy(
+                    fontSize = if (tvFocused) 19.sp else 17.sp,
+                    lineHeight = 24.sp,
+                )
             } else {
                 MaterialTheme.typography.bodyMedium
             },
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = if (tvFocused) FontWeight.ExtraBold
+            else FontWeight.SemiBold,
+            color = if (tvFocused) MaterialTheme.colorScheme.primary
+            else MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -349,17 +466,32 @@ fun PosterCard(
                     AppIcons.Star,
                     contentDescription = null,
                     tint = Color(0xFFFFC107),
-                    modifier = Modifier.size(14.dp),
+                    modifier = Modifier.size(
+                        when {
+                            tvFocused -> 18.dp
+                            isTv -> 16.dp
+                            else -> 14.dp
+                        }
+                    ),
                 )
-                Spacer(Modifier.width(2.dp))
+                Spacer(Modifier.width(if (isTv) 3.dp else 2.dp))
                 Text(
                     String.format(Locale.US, "%.1f", item.rating),
                     style = if (isTv) {
-                        MaterialTheme.typography.bodyMedium
+                        MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = if (tvFocused) 16.sp else 14.sp,
+                            lineHeight = 20.sp,
+                        )
                     } else {
                         MaterialTheme.typography.bodySmall
                     },
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = if (tvFocused) FontWeight.Bold
+                    else FontWeight.Normal,
+                    color = if (tvFocused) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                 )
                 Spacer(Modifier.width(6.dp))
             }
@@ -367,11 +499,20 @@ fun PosterCard(
                 listOf(item.year, item.quality).filter { it.isNotBlank() }
                     .joinToString(" · "),
                 style = if (isTv) {
-                    MaterialTheme.typography.bodyMedium
+                    MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = if (tvFocused) 16.sp else 14.sp,
+                        lineHeight = 20.sp,
+                    )
                 } else {
                     MaterialTheme.typography.bodySmall
                 },
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = if (tvFocused) FontWeight.SemiBold
+                else FontWeight.Normal,
+                color = if (tvFocused) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -391,30 +532,41 @@ fun ContentRow(
         Text(
             title,
             style = if (isTv) {
-                MaterialTheme.typography.titleLarge
+                MaterialTheme.typography.headlineSmall
             } else {
                 MaterialTheme.typography.titleMedium
             },
             fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            modifier = Modifier.padding(
+                horizontal = if (isTv) 24.dp else 16.dp,
+                vertical = if (isTv) 6.dp else 8.dp,
+            ),
         )
         LazyRow(
-            // Vertical padding on TV so the focused card's ring/scale is
-            // not clipped by the row bounds.
+            // TV: focusRestorer remembers this row's last focused poster,
+            // so ▲▼ between rows returns to the same column instead of
+            // resetting to the first poster or losing focus. Vertical
+            // padding keeps the focused card's border/scale unclipped.
+            modifier = Modifier.tvFocusRestorer(),
             contentPadding = PaddingValues(
-                horizontal = 16.dp,
-                vertical = if (isTv) 10.dp else 0.dp,
+                horizontal = if (isTv) 24.dp else 16.dp,
+                vertical = if (isTv) 14.dp else 0.dp,
             ),
-            horizontalArrangement = Arrangement.spacedBy(if (isTv) 16.dp else 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(
+                if (isTv) 20.dp else 12.dp
+            ),
         ) {
             items(items, key = { it.type + "/" + it.id }) { item ->
                 PosterCard(
-                    item,
-                    Modifier.width(if (isTv) 148.dp else 118.dp),
+                    item = item,
+                    modifier = Modifier.width(if (isTv) 160.dp else 118.dp),
+                    // Reveal the row title together with the card when
+                    // focus scrolls it into view from another row.
+                    tvFocusTopInset = if (isTv) 52.dp else 0.dp,
                 ) { onItem(item) }
             }
         }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(if (isTv) 20.dp else 16.dp))
     }
 }
 
@@ -433,21 +585,41 @@ private fun typeLabel(type: String): String = when (type) {
 }
 
 /**
- * Auto-sliding hero for the latest titles. Swipeable [HorizontalPager] over a
- * [Crossfade] backdrop (slow Ken-Burns zoom while a slide is up), advancing
- * every 4s and looping seamlessly via a virtual page count. The active dot
- * stretches into a progress bar that fills over the same 4s; tapping a dot
- * jumps to that slide. The timer restarts whenever a swipe settles, and an
- * in-progress drag is never interrupted.
+ * Auto-sliding hero for the latest titles, advancing every 4s. The active
+ * dot stretches into a progress bar that fills over the same 4s.
+ *
+ * Phone: swipeable [HorizontalPager] over a [Crossfade] backdrop (slow
+ * Ken-Burns zoom while a slide is up), looping seamlessly via a virtual
+ * page count; tapping a dot jumps to that slide, the timer restarts
+ * whenever a swipe settles, and an in-progress drag is never interrupted.
+ *
+ * TV: [TvHeroSlider] — no pager. Backdrop, gradient, chip, title and meta
+ * crossfade together as one slide, and the next slide is only shown once
+ * its backdrop has actually loaded, so the picture can never belong to a
+ * different title than the text (the old pager moved the title to the next
+ * page while the backdrop still showed the settled page). The Watch button
+ * is a single persistent focus target outside the crossfade, so D-pad
+ * focus survives auto-advance; it takes initial focus on Home
+ * ([requestInitialFocus]).
  */
 @Composable
 fun HeroSlider(
     items: List<ContentSummary>,
     onItem: (ContentSummary) -> Unit,
     modifier: Modifier = Modifier,
+    requestInitialFocus: Boolean = true,
 ) {
     if (items.isEmpty()) return
     val isTv = LocalIsTv.current
+    if (isTv) {
+        TvHeroSlider(
+            items = items,
+            onItem = onItem,
+            modifier = modifier,
+            requestInitialFocus = requestInitialFocus,
+        )
+        return
+    }
     val scope = rememberCoroutineScope()
     // Start deep into a virtual range so swiping/auto-advance loop forever
     // in both directions without a visible rewind from last back to first.
@@ -714,6 +886,331 @@ private fun HeroSlide(item: ContentSummary, onClick: () -> Unit) {
     }
 }
 
+/**
+ * TV hero: one slide at a time, crossfaded as a whole.
+ *
+ * The displayed slide only changes after the next backdrop has finished
+ * loading (Coil execute, not just enqueue), and backdrop + gradient + chip
+ * + title + meta live inside the same [Crossfade], so picture and text
+ * always belong to the same title — no Bagheera picture under a Tantara
+ * title while a pager settles. If a backdrop keeps failing, the slide
+ * still advances after a few retries (dark placeholder, correct title)
+ * instead of sticking forever.
+ *
+ * Focus: the Watch button is the hero's only D-pad target. It sits outside
+ * the crossfade, so auto-advance never destroys the focused element, and
+ * the backdrop area itself is skipped by focus traversal. Focused, the
+ * button turns white with the white+teal ring and scales up.
+ */
+@Composable
+private fun TvHeroSlider(
+    items: List<ContentSummary>,
+    onItem: (ContentSummary) -> Unit,
+    modifier: Modifier = Modifier,
+    requestInitialFocus: Boolean = true,
+) {
+    // Stable identity for the slide set: callers rebuild the list (and the
+    // items) on recomposition, so state is keyed by type/id, not identity.
+    val heroKey = remember(items) {
+        items.joinToString("|") { it.type + "/" + it.id }
+    }
+    var displayedIndex by remember(heroKey) { mutableIntStateOf(0) }
+    val displayedItem = items[displayedIndex.coerceIn(0, items.lastIndex)]
+    val context = LocalContext.current
+    val imageLoader = remember(context) { Coil.imageLoader(context) }
+    val progress = remember(heroKey) { Animatable(0f) }
+    var watchFocused by remember(heroKey) { mutableStateOf(false) }
+
+    // Warm the cache for every backdrop up front.
+    LaunchedEffect(heroKey) {
+        items.forEach { item ->
+            imageLoader.enqueue(
+                ImageRequest.Builder(context)
+                    .data(posterUrl(item.backdrop.ifBlank { item.poster }, "w780"))
+                    .build()
+            )
+        }
+    }
+
+    // 4s per slide, then advance only once the next backdrop is loaded;
+    // until then the current slide stays up whole (picture + title).
+    LaunchedEffect(displayedIndex, heroKey) {
+        progress.snapTo(0f)
+        if (items.size <= 1) return@LaunchedEffect
+        launch {
+            progress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = HERO_AUTO_SLIDE_MS.toInt(),
+                    easing = LinearEasing,
+                ),
+            )
+        }
+        delay(HERO_AUTO_SLIDE_MS)
+        val nextIndex = (displayedIndex + 1) % items.size
+        val nextItem = items[nextIndex]
+        val nextUrl = posterUrl(
+            nextItem.backdrop.ifBlank { nextItem.poster }, "w780"
+        )
+        var attempts = 0
+        while (true) {
+            attempts++
+            val loaded = withTimeoutOrNull(2500L) {
+                try {
+                    imageLoader.execute(
+                        ImageRequest.Builder(context)
+                            .data(nextUrl)
+                            .crossfade(false)
+                            .build()
+                    ) is SuccessResult
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    false
+                }
+            } ?: false
+            if (loaded || attempts >= 3) {
+                displayedIndex = nextIndex
+                break
+            }
+            delay(900L)
+        }
+    }
+
+    Column(modifier = modifier) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                // Inside MainActivity's 48dp overscan inset: 24dp more
+                // keeps the hero aligned with the rows below.
+                .padding(horizontal = 24.dp)
+                .aspectRatio(21f / 9f)
+                .clip(RoundedCornerShape(20.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainer)
+                // Backdrop taps still open the title, but the area itself
+                // is not a D-pad stop — only the Watch button is.
+                .tvSkipFocus()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { onItem(displayedItem) },
+        ) {
+            Crossfade(
+                targetState = displayedItem,
+                animationSpec = tween(durationMillis = 650),
+                label = "tvHeroSlide",
+                modifier = Modifier.fillMaxSize(),
+            ) { item ->
+                TvHeroSlide(item) { progress.value }
+            }
+            Button(
+                onClick = { onItem(displayedItem) },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (watchFocused) Color.White
+                    else MaterialTheme.colorScheme.primary,
+                    contentColor = if (watchFocused) Color.Black
+                    else MaterialTheme.colorScheme.onPrimary,
+                ),
+                contentPadding = PaddingValues(horizontal = 24.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 32.dp, bottom = 28.dp)
+                    .height(56.dp)
+                    .tvFocusRing(
+                        cornerRadius = 28.dp,
+                        focusedScale = 1.08f,
+                        emphasized = true,
+                        onFocusedChange = { watchFocused = it },
+                    )
+                    .tvInitialFocus(enabled = requestInitialFocus),
+            ) {
+                Icon(
+                    AppIcons.PlayArrow,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "Watch Now",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+
+        if (items.size > 1) {
+            Spacer(Modifier.height(16.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            ) {
+                items.forEachIndexed { index, _ ->
+                    val active = index == displayedIndex
+                    val dotWidth by animateDpAsState(
+                        targetValue = if (active) 28.dp else 8.dp,
+                        animationSpec = tween(durationMillis = 300),
+                        label = "tvHeroDotWidth",
+                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .height(24.dp)
+                            // Touch/mouse only; not a D-pad stop.
+                            .tvSkipFocus()
+                            .clickable { displayedIndex = index },
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(dotWidth)
+                                .height(8.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    MaterialTheme.colorScheme.onSurface
+                                        .copy(alpha = 0.25f)
+                                ),
+                        ) {
+                            if (active) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .fillMaxWidth(
+                                            progress.value.coerceIn(0f, 1f)
+                                        )
+                                        .clip(CircleShape)
+                                        .background(
+                                            MaterialTheme.colorScheme.primary
+                                        ),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * One TV hero slide as a single crossfade unit: backdrop (slow Ken-Burns
+ * zoom), readability gradients, type chip, title and meta. The Watch
+ * button is deliberately not here — it persists across slides.
+ */
+@Composable
+private fun TvHeroSlide(item: ContentSummary, progress: () -> Float) {
+    val context = LocalContext.current
+    val backdropUrl = posterUrl(item.backdrop.ifBlank { item.poster }, "w780")
+    val request = remember(item.type, item.id, backdropUrl) {
+        ImageRequest.Builder(context)
+            .data(backdropUrl)
+            .crossfade(false)
+            .build()
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surfaceContainer),
+    ) {
+        AsyncImage(
+            model = request,
+            contentDescription = item.title,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val zoom = 1.06f - 0.06f * progress()
+                    scaleX = zoom
+                    scaleY = zoom
+                },
+        )
+        // Left gradient keeps the title readable over bright artwork;
+        // bottom gradient grounds the meta line and Watch button.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.horizontalGradient(
+                        0f to Color.Black.copy(alpha = 0.72f),
+                        0.55f to Color.Black.copy(alpha = 0.28f),
+                        1f to Color.Transparent,
+                    )
+                ),
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color.Black.copy(alpha = 0.30f),
+                        0.35f to Color.Transparent,
+                        0.62f to Color.Black.copy(alpha = 0.35f),
+                        1f to Color.Black.copy(alpha = 0.92f),
+                    )
+                ),
+        )
+        Text(
+            text = listOf(typeLabel(item.type), item.quality)
+                .filter { it.isNotBlank() }.joinToString(" · "),
+            style = MaterialTheme.typography.labelLarge,
+            color = Color.White,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(24.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color.Black.copy(alpha = 0.5f))
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+        )
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                // Bottom space reserved for the persistent Watch button
+                // (28dp margin + 56dp height + gap).
+                .padding(start = 32.dp, end = 32.dp, bottom = 104.dp),
+        ) {
+            Text(
+                item.title,
+                style = MaterialTheme.typography.headlineLarge,
+                fontWeight = FontWeight.ExtraBold,
+                color = Color.White,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (item.rating > 0) {
+                    Icon(
+                        AppIcons.Star,
+                        contentDescription = null,
+                        tint = Color(0xFFFFC107),
+                        modifier = Modifier.size(19.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        String.format(Locale.US, "%.1f", item.rating),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.width(10.dp))
+                }
+                Text(
+                    listOf(
+                        item.year,
+                        item.genres.take(2).joinToString(", "),
+                        item.status,
+                    ).filter { it.isNotBlank() }.joinToString(" · "),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = Color.White.copy(alpha = 0.88f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
 /** Single-title hero (kept for existing callers; renders via [HeroSlider]). */
 @Composable
 fun HeroBanner(item: ContentSummary, onClick: () -> Unit) {
@@ -727,28 +1224,53 @@ fun HeroBanner(item: ContentSummary, onClick: () -> Unit) {
 @Composable
 fun ErrorState(message: String, onRetry: () -> Unit) {
     val isTv = LocalIsTv.current
-    Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+    Box(
+        Modifier.fillMaxSize().padding(if (isTv) 32.dp else 24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
                 message,
                 style = if (isTv) {
-                    MaterialTheme.typography.titleMedium
+                    MaterialTheme.typography.titleLarge
                 } else {
                     MaterialTheme.typography.bodyLarge
                 },
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(if (isTv) 20.dp else 12.dp))
             Button(
                 onClick = onRetry,
-                modifier = Modifier.tvFocusRing(
-                    cornerRadius = 28.dp,
-                    focusedScale = 1.06f,
-                ),
+                modifier = Modifier
+                    .then(
+                        if (isTv) Modifier.height(56.dp) else Modifier
+                    )
+                    .tvFocusRing(
+                        cornerRadius = 28.dp,
+                        focusedScale = 1.08f,
+                        emphasized = true,
+                    )
+                    // On TV the retry button is the only action here;
+                    // focus it so OK works without hunting.
+                    .tvInitialFocus(),
+                contentPadding = if (isTv) {
+                    PaddingValues(horizontal = 24.dp)
+                } else {
+                    ButtonDefaults.ContentPadding
+                },
             ) {
                 Icon(AppIcons.Refresh, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text("Retry")
+                Text(
+                    "Retry",
+                    style = if (isTv) {
+                        MaterialTheme.typography.titleMedium
+                    } else {
+                        MaterialTheme.typography.labelLarge
+                    },
+                    fontWeight = if (isTv) FontWeight.Bold
+                    else FontWeight.Medium,
+                )
             }
         }
     }
@@ -757,11 +1279,14 @@ fun ErrorState(message: String, onRetry: () -> Unit) {
 @Composable
 fun EmptyState(message: String) {
     val isTv = LocalIsTv.current
-    Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+    Box(
+        Modifier.fillMaxSize().padding(if (isTv) 32.dp else 24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
         Text(
             message,
             style = if (isTv) {
-                MaterialTheme.typography.titleMedium
+                MaterialTheme.typography.titleLarge
             } else {
                 MaterialTheme.typography.bodyLarge
             },

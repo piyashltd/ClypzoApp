@@ -8,6 +8,8 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -68,13 +70,27 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -98,6 +114,7 @@ import com.clypzo.app.player.createInlineWatchPlayer
 import com.clypzo.app.player.PlayerEpisodeRef
 import com.clypzo.app.player.PlayerHandoff
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -153,6 +170,72 @@ private object DetailCache {
     fun saveScroll(type: String, id: String, index: Int, offset: Int) {
         scrollPositions[key(type, id)] = index to offset
     }
+}
+
+/**
+ * Last focused detail control per title (TV only), process-wide so it
+ * survives the screen being disposed while the fullscreen player is open.
+ * Values are action keys: "watch", "play", "back", "season", "download",
+ * "episode:<season>:<number>", "screenshot:<index>". On entry the detail
+ * page requests focus for the remembered control again (falling back to
+ * Watch), so Back from fullscreen lands where the user left off instead
+ * of at the top of the page.
+ */
+private object DetailFocusMemory {
+    private val lastAction = HashMap<String, String>()
+
+    fun get(contentId: String): String? = lastAction[contentId]
+
+    fun put(contentId: String, action: String) {
+        lastAction[contentId] = action
+    }
+}
+
+/**
+ * TV focus indication for detail controls: white border + scale. The
+ * shared teal ring (tvFocusRing) is invisible on teal surfaces such as
+ * the Watch button and the selected episode cell, so detail controls use
+ * white, matching the side rail. No-op on phones.
+ */
+@Composable
+private fun Modifier.tvWhiteFocusBorder(
+    cornerRadius: Dp = 12.dp,
+    focusedScale: Float = 1.05f,
+): Modifier {
+    val isTv = LocalIsTv.current
+    var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (focused) focusedScale else 1f,
+        animationSpec = spring(dampingRatio = 0.75f, stiffness = 500f),
+        label = "detailTvFocusScale",
+    )
+    if (!isTv) return this
+    return this
+        .onFocusChanged { state -> focused = state.isFocused || state.hasFocus }
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .drawWithContent {
+            drawContent()
+            if (focused) {
+                val strokePx = 3.dp.toPx()
+                val inset = strokePx / 2f
+                drawRoundRect(
+                    color = Color.White,
+                    topLeft = Offset(inset, inset),
+                    size = Size(
+                        width = (size.width - strokePx).coerceAtLeast(0f),
+                        height = (size.height - strokePx).coerceAtLeast(0f),
+                    ),
+                    cornerRadius = CornerRadius(
+                        cornerRadius.toPx(),
+                        cornerRadius.toPx(),
+                    ),
+                    style = Stroke(width = strokePx),
+                )
+            }
+        }
 }
 
 private data class PendingDownload(
@@ -352,6 +435,88 @@ private fun DetailContent(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
+    // TV focus memory: requesters for this page's own controls, so entry
+    // (fresh, or Back from fullscreen) can restore the exact control that
+    // was focused last instead of always starting at the top.
+    val hPad = if (isTv) 32.dp else 16.dp
+    val watchFocus = remember(item.id) { FocusRequester() }
+    val backdropPlayFocus = remember(item.id) { FocusRequester() }
+    val backFocus = remember(item.id) { FocusRequester() }
+    val seasonFocus = remember(item.id) { FocusRequester() }
+    val downloadFocus = remember(item.id) { FocusRequester() }
+    val episodeFocus = remember(item.id) { mutableMapOf<String, FocusRequester>() }
+    val seasonItemFocus = remember(item.id) { mutableMapOf<Int, FocusRequester>() }
+    val screenshotFocus = remember(item.id) { mutableMapOf<Int, FocusRequester>() }
+
+    fun trackFocus(action: String): Modifier =
+        Modifier.onFocusChanged { state ->
+            if (isTv && state.isFocused) DetailFocusMemory.put(item.id, action)
+        }
+
+    // Initial TV focus: when returning from fullscreen, the remembered
+    // control for this title (e.g. the episode that was playing);
+    // otherwise the Watch button, so a fresh visit starts at the top
+    // instead of jumping down to a previously focused episode. Retried a
+    // few times because the target may only be composed/laid out after
+    // the season tab or episode grid expands.
+    LaunchedEffect(item.id) {
+        if (!isTv) return@LaunchedEffect
+        val stored = if (restore != null) DetailFocusMemory.get(item.id) else null
+        if (stored != null && stored.startsWith("episode:")) {
+            val parts = stored.split(":")
+            val storedSeason = parts.getOrNull(1)?.toIntOrNull()
+            val storedNumber = parts.getOrNull(2)?.toIntOrNull()
+            if (storedSeason != null && storedNumber != null) {
+                if (season != storedSeason) onSeason(storedSeason)
+                val index = detail.episodesOf(storedSeason)
+                    .indexOfFirst { it.number == storedNumber }
+                if (index >= visibleEpisodes) {
+                    visibleEpisodes = ((index / 20) + 1) * 20
+                }
+            }
+        }
+        delay(90)
+        repeat(3) {
+            val target = when {
+                stored == "back" -> backFocus
+                stored == "season" && detail.seasons.size > 1 -> seasonFocus
+                stored == "download" -> downloadFocus
+                stored == "play" && inlineUrl == null -> backdropPlayFocus
+                stored != null && stored.startsWith("episode:") -> {
+                    val parts = stored.split(":")
+                    episodeFocus["${parts.getOrNull(1)}-${parts.getOrNull(2)}"]
+                }
+                stored != null && stored.startsWith("screenshot:") ->
+                    screenshotFocus[stored.removePrefix("screenshot:").toIntOrNull()]
+                else -> watchFocus
+            }
+            val focused = target != null && runCatching {
+                target.requestFocus()
+                true
+            }.getOrDefault(false)
+            if (focused) return@LaunchedEffect
+            delay(90)
+        }
+        runCatching { watchFocus.requestFocus() }
+    }
+
+    // Season dropdown on TV: focus the current season when the menu opens
+    // (so ▲▼ + OK works immediately), and return focus to the season
+    // button when it closes instead of dropping focus entirely.
+    var seasonMenuWasOpen by remember(item.id) { mutableStateOf(false) }
+    LaunchedEffect(seasonMenuOpen) {
+        if (!isTv) return@LaunchedEffect
+        if (seasonMenuOpen) {
+            seasonMenuWasOpen = true
+            delay(80)
+            runCatching { seasonItemFocus[season]?.requestFocus() }
+        } else if (seasonMenuWasOpen) {
+            seasonMenuWasOpen = false
+            delay(60)
+            runCatching { seasonFocus.requestFocus() }
+        }
+    }
+
     // Embedded player, created once per title; released when leaving page.
     val inlinePlayer = remember(item.id) { createInlineWatchPlayer(context) }
     DisposableEffect(inlinePlayer) {
@@ -433,26 +598,20 @@ private fun DetailContent(
         duration = episode?.duration ?: "",
     )
 
-    fun playEpisode(episode: Episode) {
-        selectedEpisode = episode
-        inlineTitle = "${item.title} S%02d E%02d".format(
-            Locale.US, episode.season, episode.number
-        )
-        if (inlineUrl == episode.m3u8Url) {
-            inlinePlayer.play()
-        } else {
-            inlineUrl = episode.m3u8Url
-        }
-        scope.launch { listState.animateScrollToItem(0) }
-    }
-
-    fun openFullscreen() {
-        val url = inlineUrl ?: return
-        val positionMs = inlinePlayer.currentPosition.coerceAtLeast(0L)
-        val wasPlaying = inlinePlayer.isPlaying ||
-            (inlinePlayer.playWhenReady &&
-                inlinePlayer.playbackState !=
-                Player.STATE_ENDED)
+    /**
+     * Opens the fullscreen player for [url], handing the episode playlist
+     * and resume position over through PlayerHandoff so Back returns to
+     * this detail page (scroll/focus restored, no shimmer — see
+     * DetailCache). Used by the inline player's fullscreen button on
+     * phone, and directly by Watch/episode taps on TV.
+     */
+    fun launchFullscreen(
+        url: String,
+        title: String,
+        episode: Episode?,
+        positionMs: Long,
+        wasPlaying: Boolean,
+    ) {
         inlinePlayer.pause()
         val playlist = if (detail.isMovie) {
             emptyList()
@@ -473,17 +632,17 @@ private fun DetailContent(
         }
         PlayerHandoff.prepareFromInline(
             contentKey = item.id,
-            title = inlineTitle,
+            title = title,
             url = url,
             positionMs = positionMs,
             wasPlaying = wasPlaying,
-            season = selectedEpisode?.season,
-            number = selectedEpisode?.number,
+            season = episode?.season,
+            number = episode?.number,
             episodes = playlist,
         )
         val currentIndex = playlist.indexOfFirst {
-            it.season == selectedEpisode?.season &&
-                it.number == selectedEpisode?.number
+            it.season == episode?.season &&
+                it.number == episode?.number
         }
         val nextEpisode = if (currentIndex >= 0) {
             playlist.getOrNull(currentIndex + 1)
@@ -492,21 +651,80 @@ private fun DetailContent(
         }
         onPlay(
             PlayRequest(
-                title = inlineTitle,
+                title = title,
                 m3u8Url = url,
                 startPositionMs = positionMs,
                 startPlaying = wasPlaying,
                 nextEpisodeTitle = nextEpisode?.title,
                 contentTitle = item.title,
-                season = selectedEpisode?.season,
-                episode = selectedEpisode?.number,
+                season = episode?.season,
+                episode = episode?.number,
                 isMovie = detail.isMovie,
             )
         )
     }
 
+    fun openFullscreen() {
+        val url = inlineUrl ?: return
+        val positionMs = inlinePlayer.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = inlinePlayer.isPlaying ||
+            (inlinePlayer.playWhenReady &&
+                inlinePlayer.playbackState !=
+                Player.STATE_ENDED)
+        launchFullscreen(url, inlineTitle, selectedEpisode, positionMs, wasPlaying)
+    }
+
+    fun playEpisode(episode: Episode) {
+        selectedEpisode = episode
+        inlineTitle = "${item.title} S%02d E%02d".format(
+            Locale.US, episode.season, episode.number
+        )
+        if (isTv) {
+            // TV: no inline stage — Watch/episode opens the fullscreen
+            // player directly (whole screen, no side rail). Resumes the
+            // inline position only when re-entering the same episode
+            // after returning from fullscreen.
+            val resumeMs = if (inlineUrl == episode.m3u8Url) {
+                inlinePlayer.currentPosition.coerceAtLeast(0L)
+            } else {
+                0L
+            }
+            launchFullscreen(
+                url = episode.m3u8Url,
+                title = inlineTitle,
+                episode = episode,
+                positionMs = resumeMs,
+                wasPlaying = true,
+            )
+            return
+        }
+        if (inlineUrl == episode.m3u8Url) {
+            inlinePlayer.play()
+        } else {
+            inlineUrl = episode.m3u8Url
+        }
+        scope.launch { listState.animateScrollToItem(0) }
+    }
+
     fun playMovie() {
         inlineTitle = item.title
+        if (isTv) {
+            // TV: straight to fullscreen, like playEpisode.
+            if (detail.movieM3u8Url.isBlank()) return
+            val resumeMs = if (inlineUrl == detail.movieM3u8Url) {
+                inlinePlayer.currentPosition.coerceAtLeast(0L)
+            } else {
+                0L
+            }
+            launchFullscreen(
+                url = detail.movieM3u8Url,
+                title = item.title,
+                episode = null,
+                positionMs = resumeMs,
+                wasPlaying = true,
+            )
+            return
+        }
         if (inlineUrl == detail.movieM3u8Url) {
             inlinePlayer.play()
         } else {
@@ -565,8 +783,10 @@ private fun DetailContent(
                             },
                             modifier = Modifier
                                 .align(Alignment.Center)
-                                .size(if (isTv) 80.dp else 64.dp)
-                                .tvFocusRing(
+                                .size(if (isTv) 88.dp else 64.dp)
+                                .focusRequester(backdropPlayFocus)
+                                .then(trackFocus("play"))
+                                .tvWhiteFocusBorder(
                                     cornerRadius = 48.dp,
                                     focusedScale = 1.1f,
                                 )
@@ -577,7 +797,7 @@ private fun DetailContent(
                                 AppIcons.PlayArrow,
                                 contentDescription = "Play",
                                 tint = Color.White,
-                                modifier = Modifier.size(36.dp),
+                                modifier = Modifier.size(if (isTv) 44.dp else 36.dp),
                             )
                         }
                     }
@@ -598,7 +818,9 @@ private fun DetailContent(
                         .align(Alignment.TopStart)
                         .statusBarsPadding()
                         .padding(8.dp)
-                        .tvFocusRing(cornerRadius = 28.dp, focusedScale = 1.1f)
+                        .focusRequester(backFocus)
+                        .then(trackFocus("back"))
+                        .tvWhiteFocusBorder(cornerRadius = 28.dp, focusedScale = 1.1f)
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.45f)),
                 ) {
@@ -612,14 +834,14 @@ private fun DetailContent(
         }
         // ---- Poster + title + meta ----
         item {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Column(Modifier.padding(horizontal = hPad, vertical = 12.dp)) {
                 Row {
                     AsyncImage(
                         model = posterUrl(item.poster),
                         contentDescription = item.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .width(if (isTv) 140.dp else 96.dp)
+                            .width(if (isTv) 150.dp else 96.dp)
                             .aspectRatio(2f / 3f)
                             .clip(RoundedCornerShape(12.dp))
                             .background(MaterialTheme.colorScheme.surfaceVariant),
@@ -629,7 +851,7 @@ private fun DetailContent(
                         Text(
                             item.title,
                             style = if (isTv) {
-                                MaterialTheme.typography.headlineMedium
+                                MaterialTheme.typography.headlineLarge
                             } else {
                                 MaterialTheme.typography.headlineSmall
                             },
@@ -648,6 +870,11 @@ private fun DetailContent(
                                 Text(
                                     String.format(Locale.US, "%.1f", item.rating),
                                     fontWeight = FontWeight.SemiBold,
+                                    style = if (isTv) {
+                                        MaterialTheme.typography.bodyLarge
+                                    } else {
+                                        MaterialTheme.typography.bodyMedium
+                                    },
                                 )
                                 Spacer(Modifier.width(10.dp))
                             }
@@ -655,7 +882,11 @@ private fun DetailContent(
                                 listOf(item.year, item.quality, detail.country)
                                     .filter { it.isNotBlank() }.joinToString(" · "),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = if (isTv) {
+                                    MaterialTheme.typography.bodyLarge
+                                } else {
+                                    MaterialTheme.typography.bodyMedium
+                                },
                             )
                         }
                         // No status ("Completed"/"Ongoing") in the meta
@@ -673,7 +904,11 @@ private fun DetailContent(
                             Text(
                                 line,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodySmall,
+                                style = if (isTv) {
+                                    MaterialTheme.typography.bodyMedium
+                                } else {
+                                    MaterialTheme.typography.bodySmall
+                                },
                             )
                         }
                     }
@@ -684,7 +919,16 @@ private fun DetailContent(
                         items(item.genres) { genre ->
                             AssistChip(
                                 onClick = {},
-                                label = { Text(genre) },
+                                label = {
+                                    Text(
+                                        genre,
+                                        style = if (isTv) {
+                                            MaterialTheme.typography.titleSmall
+                                        } else {
+                                            MaterialTheme.typography.labelLarge
+                                        },
+                                    )
+                                },
                                 modifier = Modifier.tvSkipFocus(),
                             )
                         }
@@ -712,9 +956,11 @@ private fun DetailContent(
                         modifier = Modifier
                             .weight(1f)
                             .then(
-                                if (isTv) Modifier.height(56.dp) else Modifier
+                                if (isTv) Modifier.height(60.dp) else Modifier
                             )
-                            .tvFocusRing(
+                            .focusRequester(watchFocus)
+                            .then(trackFocus("watch"))
+                            .tvWhiteFocusBorder(
                                 cornerRadius = 28.dp,
                                 focusedScale = 1.03f,
                             ),
@@ -728,7 +974,12 @@ private fun DetailContent(
                                 "Watch Now"
                             } else {
                                 "Watch S${watchTarget.season} E${watchTarget.number}"
-                            }
+                            },
+                            style = if (isTv) {
+                                MaterialTheme.typography.titleMedium
+                            } else {
+                                MaterialTheme.typography.labelLarge
+                            },
                         )
                     }
                     if (detail.isMovie) {
@@ -738,8 +989,10 @@ private fun DetailContent(
                             },
                             enabled = detail.movieM3u8Url.isNotBlank(),
                             modifier = Modifier
-                                .size(if (isTv) 56.dp else 48.dp)
-                                .tvFocusRing(
+                                .size(if (isTv) 60.dp else 48.dp)
+                                .focusRequester(downloadFocus)
+                                .then(trackFocus("download"))
+                                .tvWhiteFocusBorder(
                                     cornerRadius = 28.dp,
                                     focusedScale = 1.08f,
                                 ),
@@ -797,21 +1050,25 @@ private fun DetailContent(
                         items(detail.cast) { member ->
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.width(72.dp),
+                                modifier = Modifier.width(if (isTv) 92.dp else 72.dp),
                             ) {
                                 AsyncImage(
                                     model = posterUrl(member.avatar, "w185"),
                                     contentDescription = member.name,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
-                                        .size(56.dp)
+                                        .size(if (isTv) 72.dp else 56.dp)
                                         .clip(CircleShape)
                                         .background(MaterialTheme.colorScheme.surfaceVariant),
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Text(
                                     member.name,
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = if (isTv) {
+                                        MaterialTheme.typography.bodyMedium
+                                    } else {
+                                        MaterialTheme.typography.bodySmall
+                                    },
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -833,7 +1090,7 @@ private fun DetailContent(
         // ---- Episodes: grid only, no duplicate list ----
         if (!detail.isMovie) {
             item {
-                Column(Modifier.padding(horizontal = 16.dp)) {
+                Column(Modifier.padding(horizontal = hPad)) {
                     Spacer(Modifier.height(8.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -862,10 +1119,14 @@ private fun DetailContent(
                                 )
                             },
                             enabled = episodes.any { it.m3u8Url.isNotBlank() },
-                            modifier = Modifier.tvFocusRing(
-                                cornerRadius = 28.dp,
-                                focusedScale = 1.08f,
-                            ),
+                            modifier = Modifier
+                                .size(if (isTv) 56.dp else 40.dp)
+                                .focusRequester(downloadFocus)
+                                .then(trackFocus("download"))
+                                .tvWhiteFocusBorder(
+                                    cornerRadius = 28.dp,
+                                    focusedScale = 1.08f,
+                                ),
                         ) {
                             Icon(
                                 AppIcons.Download,
@@ -878,12 +1139,26 @@ private fun DetailContent(
                         Box {
                             OutlinedButton(
                                 onClick = { seasonMenuOpen = true },
-                                modifier = Modifier.tvFocusRing(
-                                    cornerRadius = 28.dp,
-                                    focusedScale = 1.05f,
-                                ),
+                                modifier = Modifier
+                                    .then(
+                                        if (isTv) Modifier.height(56.dp)
+                                        else Modifier
+                                    )
+                                    .focusRequester(seasonFocus)
+                                    .then(trackFocus("season"))
+                                    .tvWhiteFocusBorder(
+                                        cornerRadius = 28.dp,
+                                        focusedScale = 1.05f,
+                                    ),
                             ) {
-                                Text("Season $season")
+                                Text(
+                                    "Season $season",
+                                    style = if (isTv) {
+                                        MaterialTheme.typography.titleMedium
+                                    } else {
+                                        MaterialTheme.typography.labelLarge
+                                    },
+                                )
                                 Icon(
                                     AppIcons.ArrowDropDown,
                                     contentDescription = "Select season",
@@ -892,10 +1167,31 @@ private fun DetailContent(
                             DropdownMenu(
                                 expanded = seasonMenuOpen,
                                 onDismissRequest = { seasonMenuOpen = false },
+                                modifier = if (isTv) {
+                                    Modifier
+                                        .width(280.dp)
+                                        .background(Color(0xFF142326))
+                                } else {
+                                    Modifier
+                                },
                             ) {
                                 detail.seasons.forEach { s ->
                                     DropdownMenuItem(
-                                        text = { Text("Season $s") },
+                                        text = {
+                                            Text(
+                                                "Season $s",
+                                                style = if (isTv) {
+                                                    MaterialTheme.typography.titleMedium
+                                                } else {
+                                                    MaterialTheme.typography.bodyLarge
+                                                },
+                                                color = if (isTv) {
+                                                    Color.White
+                                                } else {
+                                                    Color.Unspecified
+                                                },
+                                            )
+                                        },
                                         leadingIcon = if (s == season) {
                                             {
                                                 Icon(
@@ -910,10 +1206,20 @@ private fun DetailContent(
                                             onSeason(s)
                                             seasonMenuOpen = false
                                         },
-                                        modifier = Modifier.tvFocusRing(
-                                            cornerRadius = 8.dp,
-                                            focusedScale = 1.02f,
-                                        ),
+                                        modifier = Modifier
+                                            .then(
+                                                if (isTv) Modifier.height(56.dp)
+                                                else Modifier
+                                            )
+                                            .focusRequester(
+                                                seasonItemFocus.getOrPut(s) {
+                                                    FocusRequester()
+                                                }
+                                            )
+                                            .tvWhiteFocusBorder(
+                                                cornerRadius = 8.dp,
+                                                focusedScale = 1.02f,
+                                            ),
                                     )
                                 }
                             }
@@ -927,21 +1233,21 @@ private fun DetailContent(
                     Text(
                         "No episodes yet.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        modifier = Modifier.padding(horizontal = hPad, vertical = 12.dp),
                     )
                 }
             } else {
                 item {
                     val episodeColumns = if (isTv) 8 else 5
-                    val episodeCellHeight = if (isTv) 60.dp else 52.dp
-                    val episodeSpacing = if (isTv) 10.dp else 8.dp
+                    val episodeCellHeight = if (isTv) 64.dp else 52.dp
+                    val episodeSpacing = if (isTv) 12.dp else 8.dp
                     val episodeRows = (minOf(visibleEpisodes, episodes.size) +
                         episodeColumns - 1) / episodeColumns
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(episodeColumns),
                         contentPadding = PaddingValues(
-                            horizontal = 16.dp,
-                            vertical = if (isTv) 6.dp else 0.dp,
+                            horizontal = hPad,
+                            vertical = if (isTv) 8.dp else 0.dp,
                         ),
                         horizontalArrangement = Arrangement.spacedBy(episodeSpacing),
                         verticalArrangement = Arrangement.spacedBy(episodeSpacing),
@@ -950,7 +1256,7 @@ private fun DetailContent(
                             .height(
                                 episodeCellHeight * episodeRows +
                                     episodeSpacing * (episodeRows - 1).coerceAtLeast(0) +
-                                    if (isTv) 12.dp else 0.dp
+                                    if (isTv) 16.dp else 0.dp
                             ),
                     ) {
                         items(
@@ -963,9 +1269,19 @@ private fun DetailContent(
                             Box(
                                 modifier = Modifier
                                     .height(episodeCellHeight)
-                                    .tvFocusRing(
+                                    .focusRequester(
+                                        episodeFocus.getOrPut(
+                                            "${episode.season}-${episode.number}"
+                                        ) { FocusRequester() }
+                                    )
+                                    .then(
+                                        trackFocus(
+                                            "episode:${episode.season}:${episode.number}"
+                                        )
+                                    )
+                                    .tvWhiteFocusBorder(
                                         cornerRadius = 10.dp,
-                                        focusedScale = 1.08f,
+                                        focusedScale = 1.12f,
                                     )
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(
@@ -984,7 +1300,7 @@ private fun DetailContent(
                                 Text(
                                     episode.number.toString(),
                                     style = if (isTv) {
-                                        MaterialTheme.typography.titleMedium
+                                        MaterialTheme.typography.titleLarge
                                     } else {
                                         MaterialTheme.typography.bodyLarge
                                     },
@@ -1011,7 +1327,7 @@ private fun DetailContent(
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = hPad, vertical = 4.dp),
                     ) {
                         Text(
                             if (isTv) {
@@ -1019,7 +1335,11 @@ private fun DetailContent(
                             } else {
                                 "Tap an episode to play"
                             },
-                            style = MaterialTheme.typography.bodySmall,
+                            style = if (isTv) {
+                                MaterialTheme.typography.bodyMedium
+                            } else {
+                                MaterialTheme.typography.bodySmall
+                            },
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f),
                         )
@@ -1035,23 +1355,37 @@ private fun DetailContent(
                         if (visibleEpisodes > lessTarget) {
                             TextButton(
                                 onClick = { visibleEpisodes = lessTarget },
-                                modifier = Modifier.tvFocusRing(
+                                modifier = Modifier.tvWhiteFocusBorder(
                                     cornerRadius = 28.dp,
                                     focusedScale = 1.06f,
                                 ),
                             ) {
-                                Text("Less")
+                                Text(
+                                    "Less",
+                                    style = if (isTv) {
+                                        MaterialTheme.typography.titleMedium
+                                    } else {
+                                        MaterialTheme.typography.labelLarge
+                                    },
+                                )
                             }
                         }
                         if (visibleEpisodes < episodes.size) {
                             TextButton(
                                 onClick = { visibleEpisodes += 20 },
-                                modifier = Modifier.tvFocusRing(
+                                modifier = Modifier.tvWhiteFocusBorder(
                                     cornerRadius = 28.dp,
                                     focusedScale = 1.06f,
                                 ),
                             ) {
-                                Text("More (${episodes.size - visibleEpisodes})")
+                                Text(
+                                    "More (${episodes.size - visibleEpisodes})",
+                                    style = if (isTv) {
+                                        MaterialTheme.typography.titleMedium
+                                    } else {
+                                        MaterialTheme.typography.labelLarge
+                                    },
+                                )
                             }
                         }
                     }
@@ -1061,7 +1395,7 @@ private fun DetailContent(
         // ---- Screenshots (below episodes) ----
         if (detail.screenshots.isNotEmpty()) {
             item {
-                Column(Modifier.padding(horizontal = 16.dp)) {
+                Column(Modifier.padding(horizontal = hPad)) {
                 if (detail.screenshots.isNotEmpty()) {
                     Spacer(Modifier.height(16.dp))
                     Text(
@@ -1088,9 +1422,15 @@ private fun DetailContent(
                                 contentDescription = "Screenshot ${index + 1}",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
-                                    .width(if (isTv) 320.dp else 220.dp)
+                                    .width(if (isTv) 360.dp else 220.dp)
                                     .aspectRatio(16f / 9f)
-                                    .tvFocusRing(
+                                    .focusRequester(
+                                        screenshotFocus.getOrPut(index) {
+                                            FocusRequester()
+                                        }
+                                    )
+                                    .then(trackFocus("screenshot:$index"))
+                                    .tvWhiteFocusBorder(
                                         cornerRadius = 12.dp,
                                         focusedScale = 1.04f,
                                     )
@@ -1107,7 +1447,13 @@ private fun DetailContent(
         if (detail.related.isNotEmpty()) {
             item {
                 Spacer(Modifier.height(12.dp))
-                ContentRow("More Like This", detail.related, onItem)
+                Box(
+                    Modifier.padding(
+                        start = if (isTv) hPad - 16.dp else 0.dp
+                    )
+                ) {
+                    ContentRow("More Like This", detail.related, onItem)
+                }
             }
         }
         item { Spacer(Modifier.height(32.dp)) }
@@ -1117,7 +1463,16 @@ private fun DetailContent(
         ScreenshotViewer(
             screenshots = detail.screenshots,
             startIndex = start,
-            onDismiss = { screenshotIndex = null },
+            onDismiss = {
+                screenshotIndex = null
+                if (isTv) {
+                    // Return focus to the screenshot that was opened.
+                    scope.launch {
+                        delay(60)
+                        runCatching { screenshotFocus[start]?.requestFocus() }
+                    }
+                }
+            },
         )
     }
 }
@@ -1128,6 +1483,8 @@ private fun ScreenshotViewer(
     startIndex: Int,
     onDismiss: () -> Unit,
 ) {
+    val isTv = LocalIsTv.current
+    val scope = rememberCoroutineScope()
     val pagerState = rememberPagerState(
         initialPage = startIndex.coerceIn(0, (screenshots.size - 1).coerceAtLeast(0)),
         pageCount = { screenshots.size },
@@ -1140,6 +1497,41 @@ private fun ScreenshotViewer(
             Modifier
                 .fillMaxSize()
                 .background(Color.Black)
+                .then(
+                    if (isTv) {
+                        Modifier.onPreviewKeyEvent { event ->
+                            if (event.type != KeyEventType.KeyDown) {
+                                false
+                            } else {
+                                when (event.key) {
+                                    Key.DirectionLeft -> {
+                                        scope.launch {
+                                            pagerState.animateScrollToPage(
+                                                (pagerState.currentPage - 1)
+                                                    .coerceAtLeast(0)
+                                            )
+                                        }
+                                        true
+                                    }
+                                    Key.DirectionRight -> {
+                                        scope.launch {
+                                            pagerState.animateScrollToPage(
+                                                (pagerState.currentPage + 1)
+                                                    .coerceAtMost(
+                                                        screenshots.size - 1
+                                                    )
+                                            )
+                                        }
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            }
+                        }
+                    } else {
+                        Modifier
+                    }
+                )
         ) {
             HorizontalPager(
                 state = pagerState,
@@ -1167,7 +1559,7 @@ private fun ScreenshotViewer(
                     .align(Alignment.TopEnd)
                     .statusBarsPadding()
                     .padding(8.dp)
-                    .tvFocusRing(cornerRadius = 28.dp, focusedScale = 1.1f)
+                    .tvWhiteFocusBorder(cornerRadius = 28.dp, focusedScale = 1.1f)
                     .tvInitialFocus()
                     .clip(CircleShape)
                     .background(Color.White.copy(alpha = 0.15f)),
@@ -1236,6 +1628,7 @@ private fun resolveVariant(masterUrl: String, qualityLabel: String): String? {
  */
 @Composable
 private fun DetailLoadingShimmer() {
+    val isTv = LocalIsTv.current
     val transition = rememberInfiniteTransition(label = "detailShimmer")
     val progress by transition.animateFloat(
         initialValue = 0f,
@@ -1246,7 +1639,11 @@ private fun DetailLoadingShimmer() {
         ),
         label = "detailShimmerProgress",
     )
-    val base = MaterialTheme.colorScheme.surfaceVariant
+    // On TV the shimmer is always dark (even in the Light theme) so
+    // opening a title never flashes a bright placeholder on the big
+    // screen; placeholders also match the TV detail sizes so the layout
+    // does not jump when content arrives. Phone keeps the theme colours.
+    val base = if (isTv) Color(0xFF22363B) else MaterialTheme.colorScheme.surfaceVariant
     val brush = Brush.linearGradient(
         colors = listOf(
             base.copy(alpha = 0.45f),
@@ -1256,7 +1653,14 @@ private fun DetailLoadingShimmer() {
         start = Offset(x = -600f + 1400f * progress, y = 0f),
         end = Offset(x = 0f + 1400f * progress, y = 0f),
     )
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(
+                if (isTv) Modifier.background(Color(0xFF0A1416))
+                else Modifier
+            )
+    ) {
         // 16:9 player area.
         Box(
             Modifier
@@ -1264,12 +1668,17 @@ private fun DetailLoadingShimmer() {
                 .aspectRatio(16f / 9f)
                 .background(brush)
         )
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Column(
+            Modifier.padding(
+                horizontal = if (isTv) 32.dp else 16.dp,
+                vertical = 12.dp,
+            )
+        ) {
             Row {
                 ShimmerBox(
                     brush,
                     Modifier
-                        .width(96.dp)
+                        .width(if (isTv) 150.dp else 96.dp)
                         .aspectRatio(2f / 3f),
                 )
                 Spacer(Modifier.width(14.dp))
@@ -1285,8 +1694,11 @@ private fun DetailLoadingShimmer() {
             }
             Spacer(Modifier.height(16.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                ShimmerBox(brush, Modifier.weight(1f).height(48.dp))
-                ShimmerBox(brush, Modifier.size(48.dp))
+                ShimmerBox(
+                    brush,
+                    Modifier.weight(1f).height(if (isTv) 60.dp else 48.dp),
+                )
+                ShimmerBox(brush, Modifier.size(if (isTv) 60.dp else 48.dp))
             }
             Spacer(Modifier.height(18.dp))
             ShimmerBox(brush, Modifier.width(110.dp).height(20.dp))
@@ -1300,12 +1712,20 @@ private fun DetailLoadingShimmer() {
             ShimmerBox(brush, Modifier.width(90.dp).height(20.dp))
             Spacer(Modifier.height(10.dp))
             repeat(2) { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    repeat(5) {
-                        ShimmerBox(brush, Modifier.weight(1f).height(52.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(
+                        if (isTv) 12.dp else 8.dp
+                    )
+                ) {
+                    repeat(if (isTv) 8 else 5) {
+                        ShimmerBox(
+                            brush,
+                            Modifier.weight(1f)
+                                .height(if (isTv) 64.dp else 52.dp),
+                        )
                     }
                 }
-                if (row == 0) Spacer(Modifier.height(8.dp))
+                if (row == 0) Spacer(Modifier.height(if (isTv) 12.dp else 8.dp))
             }
             Spacer(Modifier.height(20.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1313,7 +1733,7 @@ private fun DetailLoadingShimmer() {
                     ShimmerBox(
                         brush,
                         Modifier
-                            .width(220.dp)
+                            .width(if (isTv) 360.dp else 220.dp)
                             .aspectRatio(16f / 9f),
                     )
                 }

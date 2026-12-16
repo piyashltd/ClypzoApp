@@ -1,3 +1,8 @@
+@file:OptIn(
+    androidx.compose.foundation.ExperimentalFoundationApi::class,
+    androidx.compose.ui.ExperimentalComposeUiApi::class,
+)
+
 package com.clypzo.app
 
 import com.clypzo.app.ui.AppIcons
@@ -9,6 +14,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -16,8 +23,10 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -29,6 +38,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.onFocusedBoundsChanged
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -43,17 +53,39 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.clypzo.app.data.ContentSummary
@@ -70,10 +102,13 @@ import com.clypzo.app.ui.theme.ClypzoAccent
 import com.clypzo.app.ui.theme.ClypzoAccent2
 import com.clypzo.app.ui.theme.ClypzoTheme
 import com.clypzo.app.ui.theme.ThemeMode
-import com.clypzo.app.ui.tvFocusRing
 import com.clypzo.app.ui.tvInitialFocus
 import com.clypzo.app.update.AppPingEffect
 import com.clypzo.app.update.UpdateGate
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -102,6 +137,15 @@ private data class ScreenState(
     val detail: ContentSummary?,
 )
 
+/** Stable key for the page focus memory is stored under (TV only). */
+private fun pageKey(tab: Tab, searching: Boolean, detail: ContentSummary?): String =
+    when {
+        detail != null -> "detail:${detail.type}/${detail.id}"
+        searching -> "search"
+        else -> "tab:${tab.name}"
+    }
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ClypzoApp() {
     val context = LocalContext.current
@@ -130,19 +174,172 @@ private fun ClypzoApp() {
                 var detail by remember { mutableStateOf<ContentSummary?>(null) }
                 var play by remember { mutableStateOf<PlayRequest?>(null) }
 
-                BackHandler(enabled = play != null) { play = null }
-                BackHandler(enabled = play == null && detail != null) { detail = null }
+                // ---- TV focus memory -------------------------------------
+                // The content screens (Home/Catalog/Search/Downloads and
+                // the rows inside Detail) own their focusable items, so
+                // from here we cannot hold a FocusRequester for the exact
+                // poster that was focused. Instead we remember the window
+                // centre of the last focused content item per page (via
+                // onFocusedBoundsChanged on the content container) and,
+                // when focus re-enters the content (rail ▶, or Back from
+                // detail), steer D-pad focus step by step toward that
+                // centre. Within a page that lands back on the same item;
+                // after a page was disposed and recreated (Back from
+                // detail) it lands on the item nearest the remembered
+                // position, scrolling the list as it goes. The rail items
+                // are ours, so rail memory is exact (requesters below).
+                val focusManager = LocalFocusManager.current
+                val scope = rememberCoroutineScope()
+                val contentFocusMemory = remember { mutableMapOf<String, Offset>() }
+                var currentFocusCenter by remember { mutableStateOf<Offset?>(null) }
+                var lastFocusCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+                var steering by remember { mutableStateOf(false) }
+                var steerJob by remember { mutableStateOf<Job?>(null) }
+                // Page whose remembered focus should be restored once it is
+                // composed again (set when leaving detail with Back).
+                var pendingRestorePage by remember { mutableStateOf<String?>(null) }
+                val railRequesters = remember { mutableMapOf<String, FocusRequester>() }
+                var lastRailKey by remember { mutableStateOf(Tab.HOME.name) }
+
+                fun railRequester(key: String): FocusRequester =
+                    railRequesters.getOrPut(key) { FocusRequester() }
+
+                /**
+                 * Moves focus from the rail into the content and steers it
+                 * to the remembered item centre for [page]. Bounded and
+                 * loop-safe: stops on arrival, on a repeated position, on
+                 * a failed move, or after 24 steps; never steers back out
+                 * into the rail.
+                 */
+                fun steerIntoContent(page: String) {
+                    steerJob?.cancel()
+                    steerJob = scope.launch {
+                        steering = true
+                        try {
+                            if (!focusManager.moveFocus(FocusDirection.Right)) {
+                                return@launch
+                            }
+                            val target = contentFocusMemory[page]
+                                ?: return@launch
+                            val visited = mutableSetOf<Offset>()
+                            var steps = 0
+                            while (steps++ < 24) {
+                                val current = currentFocusCenter ?: break
+                                if (!visited.add(current)) break
+                                val dx = target.x - current.x
+                                val dy = target.y - current.y
+                                if (abs(dx) < 56f && abs(dy) < 56f) break
+                                val verticalFirst = abs(dy) >= abs(dx)
+                                val primary = when {
+                                    verticalFirst && abs(dy) >= 56f ->
+                                        if (dy > 0) FocusDirection.Down
+                                        else FocusDirection.Up
+                                    abs(dx) >= 56f ->
+                                        if (dx > 0) FocusDirection.Right
+                                        else FocusDirection.Left
+                                    abs(dy) >= 56f ->
+                                        if (dy > 0) FocusDirection.Down
+                                        else FocusDirection.Up
+                                    else -> break
+                                }
+                                val secondary = when {
+                                    primary == FocusDirection.Up ||
+                                        primary == FocusDirection.Down ->
+                                        if (abs(dx) >= 56f) {
+                                            if (dx > 0) FocusDirection.Right
+                                            else FocusDirection.Left
+                                        } else {
+                                            null
+                                        }
+                                    abs(dy) >= 56f ->
+                                        if (dy > 0) FocusDirection.Down
+                                        else FocusDirection.Up
+                                    else -> null
+                                }
+                                val before = currentFocusCenter
+                                var moved = focusManager.moveFocus(primary)
+                                if (!moved && secondary != null) {
+                                    moved = focusManager.moveFocus(secondary)
+                                }
+                                if (!moved) break
+                                if (currentFocusCenter == null) {
+                                    // Steered out of the content (into the
+                                    // rail); step back in and stop.
+                                    focusManager.moveFocus(FocusDirection.Right)
+                                    break
+                                }
+                                if (currentFocusCenter == before) {
+                                    // The newly focused item may not be
+                                    // laid out yet (lazy list boundary);
+                                    // give it one frame, then re-check.
+                                    withFrameNanos { }
+                                    if (currentFocusCenter == before ||
+                                        currentFocusCenter == null
+                                    ) {
+                                        break
+                                    }
+                                }
+                            }
+                        } finally {
+                            steering = false
+                        }
+                    }
+                }
+
+                fun leaveDetailToPreviousPage() {
+                    // Remember where focus should land on the page under
+                    // the detail (tab or search) before it recomposes.
+                    pendingRestorePage = pageKey(tab, searching, null)
+                    detail = null
+                }
+
+                // Back from detail: once the previous page is composed and
+                // the (short, TV) transition has settled, put focus back
+                // into the content at its remembered position. The delay
+                // also lets any initial-focus request inside the page
+                // (e.g. the search field) happen first, so steering wins.
+                val visiblePage = pageKey(tab, searching, detail)
+                LaunchedEffect(visiblePage, pendingRestorePage, tv) {
+                    val target = pendingRestorePage ?: return@LaunchedEffect
+                    if (!tv || play != null || target != visiblePage) {
+                        return@LaunchedEffect
+                    }
+                    delay(260)
+                    if (pendingRestorePage != target) return@LaunchedEffect
+                    pendingRestorePage = null
+                    // Start from the rail so entry into the content is a
+                    // normal ▶ move, then steer to the remembered item.
+                    runCatching { railRequester(lastRailKey).requestFocus() }
+                    steerIntoContent(target)
+                }
+
+                // Closing the player back to a tab page (Downloads) also
+                // restores that page's remembered focus; closing back to
+                // detail is handled by DetailScreen's own focus memory.
+                fun closePlayer() {
+                    play = null
+                    if (tv && detail == null) {
+                        pendingRestorePage = visiblePage
+                    }
+                }
+
+                BackHandler(enabled = play != null) { closePlayer() }
+                BackHandler(enabled = play == null && detail != null) {
+                    if (tv) leaveDetailToPreviousPage() else detail = null
+                }
                 BackHandler(enabled = play == null && detail == null && searching) {
                     searching = false
                 }
 
                 val currentPlay = play
                 if (currentPlay != null) {
+                    // Fullscreen player replaces the whole surface: no side
+                    // rail, no bottom bar, on phone and TV alike.
                     PlayerScreen(
                         title = currentPlay.title,
                         m3u8Url = currentPlay.m3u8Url,
                         downloadId = currentPlay.downloadId,
-                        onBack = { play = null },
+                        onBack = { closePlayer() },
                         subtitleTitle = currentPlay.contentTitle,
                         season = currentPlay.season,
                         episode = currentPlay.episode,
@@ -165,18 +362,29 @@ private fun ClypzoApp() {
                     // inset by the standard overscan margins (48dp
                     // horizontal / 27dp vertical) so nothing is clipped by
                     // the TV frame. The rail stays visible on detail/search
-                    // pages too, like the phone bottom bar does.
+                    // pages too, like the phone bottom bar does; only the
+                    // fullscreen player (returned above) hides it.
                     Row(Modifier.fillMaxSize()) {
                         TvSideRail(
                             tab = tab,
                             searching = searching,
                             themeMode = themeMode,
+                            lastRailKey = lastRailKey,
+                            requesterFor = { key -> railRequester(key) },
+                            onRailFocused = { key -> lastRailKey = key },
+                            onMoveRightToContent = {
+                                steerIntoContent(visiblePage)
+                            },
                             onSelectTab = { entry ->
+                                steerJob?.cancel()
+                                pendingRestorePage = null
                                 tab = entry
                                 searching = false
                                 detail = null
                             },
                             onSearch = {
+                                steerJob?.cancel()
+                                pendingRestorePage = null
                                 searching = true
                                 detail = null
                             },
@@ -187,16 +395,39 @@ private fun ClypzoApp() {
                                 .weight(1f)
                                 .fillMaxHeight()
                                 .padding(horizontal = 48.dp, vertical = 27.dp)
+                                .onFocusedBoundsChanged { coords ->
+                                    if (coords == null) {
+                                        currentFocusCenter = null
+                                    } else {
+                                        val center = coords.boundsInWindow().center
+                                        currentFocusCenter = center
+                                        // Record only when focus lands on a
+                                        // new item (new coordinates object),
+                                        // not when the same item is merely
+                                        // repositioned by scrolling or the
+                                        // page transition.
+                                        if (!steering && coords !== lastFocusCoords) {
+                                            contentFocusMemory[visiblePage] = center
+                                        }
+                                        lastFocusCoords = coords
+                                    }
+                                }
                         ) {
                             PageContent(
                                 screen = ScreenState(tab, searching, detail),
-                                onItem = { detail = it },
-                                onDetailBack = { detail = null },
+                                onItem = {
+                                    steerJob?.cancel()
+                                    pendingRestorePage = null
+                                    detail = it
+                                },
+                                onDetailBack = { leaveDetailToPreviousPage() },
                                 onPlay = { play = it },
                                 onOpenDownloads = {
                                     detail = null
                                     searching = false
                                     tab = Tab.DOWNLOADS
+                                    pendingRestorePage =
+                                        pageKey(Tab.DOWNLOADS, false, null)
                                 },
                             )
                         }
@@ -265,7 +496,9 @@ private fun ClypzoApp() {
 /**
  * The visible page (detail / search / tab) with the directional
  * fade/slide transition. Shared by the phone scaffold and the TV
- * side-rail layout so both navigate identically.
+ * side-rail layout so both navigate identically. On TV the transition is
+ * a short fade only: sliding would move the focused item's bounds while
+ * focus memory is being restored, and TV UIs favour minimal motion.
  */
 @Composable
 private fun PageContent(
@@ -275,24 +508,29 @@ private fun PageContent(
     onPlay: (PlayRequest) -> Unit,
     onOpenDownloads: () -> Unit,
 ) {
+    val tv = LocalIsTv.current
     // Detail and search slide in from the right, back slides left, tab
     // switches follow navigation order.
     AnimatedContent(
         targetState = screen,
         transitionSpec = {
-            val forward = when {
-                targetState.detail != null || targetState.searching -> true
-                initialState.detail != null || initialState.searching -> false
-                else -> targetState.tab.ordinal >= initialState.tab.ordinal
+            if (tv) {
+                fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+            } else {
+                val forward = when {
+                    targetState.detail != null || targetState.searching -> true
+                    initialState.detail != null || initialState.searching -> false
+                    else -> targetState.tab.ordinal >= initialState.tab.ordinal
+                }
+                val dir = if (forward) 1 else -1
+                (fadeIn(tween(280)) +
+                    slideInHorizontally(tween(320)) { width -> dir * width / 10 } +
+                    scaleIn(tween(320), initialScale = 0.985f)) togetherWith
+                    (fadeOut(tween(200)) +
+                        slideOutHorizontally(tween(320)) { width ->
+                            -dir * width / 10
+                        })
             }
-            val dir = if (forward) 1 else -1
-            (fadeIn(tween(280)) +
-                slideInHorizontally(tween(320)) { width -> dir * width / 10 } +
-                scaleIn(tween(320), initialScale = 0.985f)) togetherWith
-                (fadeOut(tween(200)) +
-                    slideOutHorizontally(tween(320)) { width ->
-                        -dir * width / 10
-                    })
         },
         label = "pageTransition",
     ) { current ->
@@ -333,83 +571,137 @@ private fun PageContent(
 
 /**
  * TV navigation: logo, the five tabs plus Search (the phone top-bar search
- * action), and the theme toggle pinned to the bottom. Every item is a
- * D-pad focus target with the teal focus ring; Home takes initial focus.
+ * action), and the theme toggle pinned to the bottom.
+ *
+ * Professional TV rail styling, independent of the app theme: a dark
+ * charcoal-teal background (never a bright teal slab), the selected page
+ * shown as a solid teal pill with white text, and D-pad focus shown with
+ * a white border plus a gentle scale-up. Focus memory is exact here: the
+ * rail is a focus group whose entry redirects to the last focused rail
+ * item, so ◀ from the content returns to the item you left, and ▶ is
+ * intercepted to re-enter the content at its remembered item (see
+ * ClypzoApp's steering).
  */
 @Composable
 private fun TvSideRail(
     tab: Tab,
     searching: Boolean,
     themeMode: ThemeMode,
+    lastRailKey: String,
+    requesterFor: (String) -> FocusRequester,
+    onRailFocused: (String) -> Unit,
+    onMoveRightToContent: () -> Unit,
     onSelectTab: (Tab) -> Unit,
     onSearch: () -> Unit,
     onToggleTheme: () -> Unit,
 ) {
-    Column(
-        modifier = Modifier
-            .width(216.dp)
-            .fillMaxHeight()
-            .background(MaterialTheme.colorScheme.surfaceContainer)
-            .padding(horizontal = 16.dp, vertical = 27.dp),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 8.dp),
+    Row(Modifier.fillMaxHeight()) {
+        Column(
+            modifier = Modifier
+                .width(232.dp)
+                .fillMaxHeight()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xFF0D1B1E), Color(0xFF081214))
+                    )
+                )
+                .focusGroup()
+                .focusProperties {
+                    // ◀ from the content (or any entry into the rail)
+                    // lands on the last focused rail item, not merely the
+                    // spatially nearest one.
+                    enter = { requesterFor(lastRailKey) }
+                }
+                .onPreviewKeyEvent { event ->
+                    if (event.type == KeyEventType.KeyDown &&
+                        event.key == Key.DirectionRight
+                    ) {
+                        onMoveRightToContent()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                .padding(horizontal = 18.dp, vertical = 27.dp),
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Brush.linearGradient(listOf(ClypzoAccent, ClypzoAccent2))),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 8.dp),
             ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            Brush.linearGradient(listOf(ClypzoAccent, ClypzoAccent2))
+                        ),
+                ) {
+                    Text(
+                        "C",
+                        color = Color.White,
+                        fontWeight = FontWeight.ExtraBold,
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
                 Text(
-                    "C",
+                    "Clypzo",
                     color = Color.White,
-                    fontWeight = FontWeight.ExtraBold,
-                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.headlineSmall,
                 )
             }
-            Spacer(Modifier.width(12.dp))
-            Text(
-                "Clypzo",
-                fontWeight = FontWeight.Bold,
-                style = MaterialTheme.typography.headlineSmall,
-            )
-        }
-        Spacer(Modifier.height(32.dp))
-        Tab.entries.forEach { entry ->
+            Spacer(Modifier.height(36.dp))
+            Tab.entries.forEach { entry ->
+                TvRailItem(
+                    label = entry.label,
+                    icon = entry.icon,
+                    selected = tab == entry && !searching,
+                    // Initial focus goes to the last used rail item (Home
+                    // on first launch; the same item again after returning
+                    // from the fullscreen player, which remounts the rail).
+                    initialFocus = entry.name == lastRailKey,
+                    requester = requesterFor(entry.name),
+                    onFocused = { onRailFocused(entry.name) },
+                    onClick = { onSelectTab(entry) },
+                )
+                Spacer(Modifier.height(6.dp))
+            }
             TvRailItem(
-                label = entry.label,
-                icon = entry.icon,
-                selected = tab == entry && !searching,
-                initialFocus = entry == Tab.HOME,
-                onClick = { onSelectTab(entry) },
+                label = "Search",
+                icon = AppIcons.Search,
+                selected = searching,
+                initialFocus = lastRailKey == "SEARCH",
+                requester = requesterFor("SEARCH"),
+                onFocused = { onRailFocused("SEARCH") },
+                onClick = onSearch,
             )
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.weight(1f))
+            TvRailItem(
+                label = "Theme: " + when (themeMode) {
+                    ThemeMode.DARK -> "Dark"
+                    ThemeMode.LIGHT -> "Light"
+                    ThemeMode.SYSTEM -> "System"
+                },
+                icon = when (themeMode) {
+                    ThemeMode.DARK -> AppIcons.DarkMode
+                    ThemeMode.LIGHT -> AppIcons.LightMode
+                    ThemeMode.SYSTEM -> AppIcons.SettingsBrightness
+                },
+                selected = false,
+                initialFocus = lastRailKey == "THEME",
+                requester = requesterFor("THEME"),
+                onFocused = { onRailFocused("THEME") },
+                onClick = onToggleTheme,
+            )
         }
-        TvRailItem(
-            label = "Search",
-            icon = AppIcons.Search,
-            selected = searching,
-            initialFocus = false,
-            onClick = onSearch,
-        )
-        Spacer(Modifier.weight(1f))
-        TvRailItem(
-            label = "Theme: " + when (themeMode) {
-                ThemeMode.DARK -> "Dark"
-                ThemeMode.LIGHT -> "Light"
-                ThemeMode.SYSTEM -> "System"
-            },
-            icon = when (themeMode) {
-                ThemeMode.DARK -> AppIcons.DarkMode
-                ThemeMode.LIGHT -> AppIcons.LightMode
-                ThemeMode.SYSTEM -> AppIcons.SettingsBrightness
-            },
-            selected = false,
-            initialFocus = false,
-            onClick = onToggleTheme,
+        // Hairline separating the rail from the content.
+        Box(
+            Modifier
+                .width(1.dp)
+                .fillMaxHeight()
+                .background(Color.White.copy(alpha = 0.08f))
         )
     }
 }
@@ -420,32 +712,71 @@ private fun TvRailItem(
     icon: ImageVector,
     selected: Boolean,
     initialFocus: Boolean,
+    requester: FocusRequester,
+    onFocused: () -> Unit,
     onClick: () -> Unit,
 ) {
-    val contentColor = if (selected) {
-        MaterialTheme.colorScheme.onPrimaryContainer
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
+    var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (focused) 1.04f else 1f,
+        animationSpec = spring(dampingRatio = 0.75f, stiffness = 500f),
+        label = "tvRailFocusScale",
+    )
+    val contentColor = when {
+        selected || focused -> Color.White
+        else -> Color(0xFFB9CBD0)
     }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .height(56.dp)
-            .tvFocusRing(cornerRadius = 14.dp, focusedScale = 1.03f)
-            .tvInitialFocus(enabled = initialFocus)
+            .height(58.dp)
+            .focusRequester(requester)
+            .onFocusChanged { state ->
+                focused = state.isFocused
+                if (state.isFocused) onFocused()
+            }
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .clip(RoundedCornerShape(14.dp))
             .background(
-                if (selected) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    Color.Transparent
+                when {
+                    // Selected page: solid teal pill.
+                    selected -> ClypzoAccent
+                    // Focused but not selected: soft white wash.
+                    focused -> Color.White.copy(alpha = 0.12f)
+                    else -> Color.Transparent
                 }
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp),
+            .drawWithContent {
+                drawContent()
+                if (focused) {
+                    val strokePx = 2.5.dp.toPx()
+                    val inset = strokePx / 2f
+                    drawRoundRect(
+                        color = Color.White,
+                        topLeft = Offset(inset, inset),
+                        size = Size(
+                            width = (size.width - strokePx).coerceAtLeast(0f),
+                            height = (size.height - strokePx).coerceAtLeast(0f),
+                        ),
+                        cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
+                        style = Stroke(width = strokePx),
+                    )
+                }
+            }
+            .tvInitialFocus(enabled = initialFocus)
+            .padding(horizontal = 16.dp),
     ) {
-        Icon(icon, contentDescription = label, tint = contentColor)
+        Icon(
+            icon,
+            contentDescription = label,
+            tint = contentColor,
+            modifier = Modifier.size(26.dp),
+        )
         Spacer(Modifier.width(14.dp))
         Text(
             label,

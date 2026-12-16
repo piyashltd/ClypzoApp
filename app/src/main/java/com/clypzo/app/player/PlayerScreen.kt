@@ -32,6 +32,8 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -58,6 +60,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -86,6 +91,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
@@ -527,11 +533,32 @@ fun PlayerScreen(
     val speedChipFocusRequester = remember { FocusRequester() }
     val resizeChipFocusRequester = remember { FocusRequester() }
     val settingsGearFocusRequester = remember { FocusRequester() }
+    // Bottom controls row (Prev | Play/Pause | Next | Quality | Audio | CC |
+    // Speed | Resize | Settings) and the seek bar get explicit requesters so
+    // DPAD traversal is a deterministic chain, not spatial search.
+    val prevEpisodeFocusRequester = remember { FocusRequester() }
+    val bottomPlayFocusRequester = remember { FocusRequester() }
+    val nextEpisodeFocusRequester = remember { FocusRequester() }
+    val seekbarFocusRequester = remember { FocusRequester() }
+    val episodeFocusRequesters = remember(episodes.size) {
+        List(episodes.size) { FocusRequester() }
+    }
+    val episodeListState = rememberLazyListState()
     val unlockFocusRequester = remember { FocusRequester() }
     val retryFocusRequester = remember { FocusRequester() }
     var settingsReturnFocus by remember { mutableStateOf<FocusRequester?>(null) }
     var sheetWasOpen by remember { mutableStateOf(false) }
-    var pendingControlsFocus by remember { mutableStateOf(false) }
+    // TV: fullscreen opens with focus on the row Play/Pause button.
+    var pendingControlsFocus by remember { mutableStateOf(isTv) }
+    var pendingSeekbarFocus by remember { mutableStateOf(false) }
+    var seekbarFocused by remember { mutableStateOf(false) }
+    var rowHasFocus by remember { mutableStateOf(false) }
+    var lastRowFocus by remember { mutableStateOf<FocusRequester?>(null) }
+    var episodeOverlayOpen by remember { mutableStateOf(false) }
+    var episodeOverlayFocused by remember { mutableStateOf(false) }
+    var remoteScrubActive by remember { mutableStateOf(false) }
+    var scrubOriginMs by remember { mutableLongStateOf(0L) }
+    var lastScrubAtMs by remember { mutableLongStateOf(0L) }
     var topControlsFocused by remember { mutableStateOf(false) }
     var centerControlsFocused by remember { mutableStateOf(false) }
     var bottomControlsFocused by remember { mutableStateOf(false) }
@@ -557,13 +584,30 @@ fun PlayerScreen(
 
     var playerView by remember { mutableStateOf<PlayerView?>(null) }
 
-    val nextHandoffEpisode = remember(episodes, currentEpisodeKey) {
-        val index = episodes.indexOfFirst {
+    val currentEpisodeIndex = remember(episodes, currentEpisodeKey) {
+        episodes.indexOfFirst {
             it.season == currentEpisodeKey.first && it.number == currentEpisodeKey.second
         }
-        if (index >= 0) episodes.getOrNull(index + 1) else null
+    }
+    val nextHandoffEpisode = remember(episodes, currentEpisodeIndex) {
+        if (currentEpisodeIndex >= 0) {
+            episodes.getOrNull(currentEpisodeIndex + 1)
+        } else {
+            null
+        }
+    }
+    val prevHandoffEpisode = remember(episodes, currentEpisodeIndex) {
+        if (currentEpisodeIndex > 0) {
+            episodes.getOrNull(currentEpisodeIndex - 1)
+        } else {
+            null
+        }
     }
     val hasNextEpisode = onNextEpisode != null || nextHandoffEpisode != null
+    // Episode overlay needs the handed-over playlist; a lone onNextEpisode
+    // callback, a movie, or an offline download has no list to show.
+    val hasEpisodeOverlay = isTv && downloadId == null && !resolvedIsMovie &&
+        episodes.size > 1
     val isBuffering = playbackState == Player.STATE_BUFFERING && errorMessage == null
     val isEnded = playbackState == Player.STATE_ENDED
 
@@ -581,6 +625,34 @@ fun PlayerScreen(
     fun resetHideTimer() {
         interactionTick++
     }
+
+    /**
+     * Modifier for one bottom-row control: remembers it as the last focused
+     * row control (Up from hidden / seek bar returns here), keeps the
+     * auto-hide timer fresh, and pins Left/Right to the row chain. Up/Down
+     * are intercepted in the key handler (seek bar / episode overlay), so
+     * spatial search must not also move focus to the center/top controls.
+     */
+    fun rowControlModifier(
+        requester: FocusRequester,
+        left: FocusRequester?,
+        right: FocusRequester?,
+    ): Modifier = Modifier
+        .onFocusChanged {
+            if (it.isFocused) {
+                rowHasFocus = true
+                lastRowFocus = requester
+                resetHideTimer()
+            } else if (lastRowFocus == requester) {
+                rowHasFocus = false
+            }
+        }
+        .focusProperties {
+            this.left = left ?: FocusRequester.Cancel
+            this.right = right ?: FocusRequester.Cancel
+            up = FocusRequester.Cancel
+            down = FocusRequester.Cancel
+        }
 
     fun seekBy(deltaMs: Long) {
         try {
@@ -612,115 +684,6 @@ fun PlayerScreen(
         } catch (_: Exception) {
         }
         pokeControls()
-    }
-
-    // ---- TV remote / keyboard ----
-
-    /** DPAD Left/Right (and media rewind/fast-forward): -/+10s with the
-     *  same accumulating skip indicator as double-tap. Held-key repeats are
-     *  throttled so a long press does not seek minutes. */
-    fun remoteSeek(side: Int, repeatCount: Int) {
-        val now = SystemClock.uptimeMillis()
-        if (repeatCount > 0 && now - lastRemoteSeekAtMs < 250L) return
-        lastRemoteSeekAtMs = now
-        if (pendingTapSide != null) {
-            pendingTapSide = null
-            pendingTapTick++
-        }
-        if (skipSequenceActive && side == skipSide) {
-            skipTotalSeconds += 10
-        } else {
-            skipSide = side
-            skipTotalSeconds = 10
-            skipSequenceActive = true
-        }
-        skipTick++
-        seekBy(side * 10_000L)
-        resetHideTimer()
-    }
-
-    /**
-     * Remote keys for the fullscreen player. While focus is inside the
-     * controls, DPAD moves focus and Center activates the focused control
-     * (chips, slider, buttons), so those keys are left to the focus system;
-     * media keys and Back are always handled here. While controls are
-     * hidden (focus on the container), Center toggles play/pause, Left/Right
-     * seek -/+10s and Up/Down shows the controls and focuses the play
-     * button. Back hides visible controls; with controls hidden it is left
-     * to [BackHandler], which exits. The settings sheet is a dialog in its
-     * own window, so its keys (including Back to dismiss) never reach here.
-     */
-    fun handleRemoteKey(event: KeyEvent): Boolean {
-        if (settingsTab != null || locked || errorMessage != null) return false
-        val key = event.key
-        val centerKey = key == Key.DirectionCenter || key == Key.Enter ||
-            key == Key.NumPadEnter || key == Key.Spacebar
-        val leftKey = key == Key.DirectionLeft || key == Key.MediaRewind
-        val rightKey = key == Key.DirectionRight || key == Key.MediaFastForward
-        val upKey = key == Key.DirectionUp
-        val downKey = key == Key.DirectionDown
-        val backKey = key == Key.Back
-        val playPauseKey = key == Key.MediaPlayPause
-        val playKey = key == Key.MediaPlay
-        val pauseKey = key == Key.MediaPause
-        if (!centerKey && !leftKey && !rightKey && !upKey && !downKey &&
-            !backKey && !playPauseKey && !playKey && !pauseKey
-        ) {
-            return false
-        }
-        val dpadOrCenter = centerKey || upKey || downKey ||
-            key == Key.DirectionLeft || key == Key.DirectionRight
-        if (controlsFocused() && controlsVisible && dpadOrCenter) return false
-        if (event.type == KeyEventType.KeyUp) {
-            // Consume the up matching a handled down. Back-up is left alone
-            // so the system back path is untouched when we did not hide.
-            return !backKey
-        }
-        if (event.type != KeyEventType.KeyDown) return false
-        val repeatCount = event.nativeKeyEvent.repeatCount
-        return when {
-            backKey -> if (controlsVisible) {
-                controlsVisible = false
-                runCatching { containerFocusRequester.requestFocus() }
-                true
-            } else {
-                false // BackHandler exits the player.
-            }
-            centerKey || playPauseKey -> {
-                if (repeatCount == 0) togglePlayPause()
-                true
-            }
-            playKey -> {
-                try {
-                    player.play()
-                } catch (_: Exception) {
-                }
-                pokeControls()
-                true
-            }
-            pauseKey -> {
-                try {
-                    player.pause()
-                } catch (_: Exception) {
-                }
-                pokeControls()
-                true
-            }
-            leftKey -> {
-                remoteSeek(-1, repeatCount)
-                true
-            }
-            rightKey -> {
-                remoteSeek(1, repeatCount)
-                true
-            }
-            upKey || downKey -> {
-                pokeControls()
-                pendingControlsFocus = true
-                true
-            }
-            else -> false
-        }
     }
 
     fun recordExitOnce() {
@@ -755,14 +718,29 @@ fun PlayerScreen(
         onBack()
     }
 
-    fun playNextEpisode() {
-        val next = nextHandoffEpisode
-        if (onNextEpisode != null) {
-            recordExitOnce()
-            onNextEpisode.invoke()
+    /**
+     * Switches playback to [next] from the handed-over playlist (Next/Prev
+     * Episode, media keys, episode overlay). Selecting the episode that is
+     * already playing restarts it instead of re-preparing the same source.
+     */
+    fun playEpisode(next: PlayerEpisodeRef) {
+        episodeOverlayOpen = false
+        remoteScrubActive = false
+        if (next.season == currentEpisodeKey.first &&
+            next.number == currentEpisodeKey.second
+        ) {
+            try {
+                player.seekTo(0L)
+                player.play()
+            } catch (_: Exception) {
+            }
+            pokeControls()
+            if (isTv) {
+                lastRowFocus = bottomPlayFocusRequester
+                pendingControlsFocus = true
+            }
             return
         }
-        if (next == null) return
         // Overrides reference the old episode's track groups. Clear them;
         // preferred audio/subtitle languages, the persisted subtitle Off
         // choice and the quality cap survive, the chosen quality height is
@@ -789,6 +767,362 @@ fun PlayerScreen(
             errorMessage = e.message ?: "Playback error"
         }
         pokeControls()
+        if (isTv) {
+            lastRowFocus = bottomPlayFocusRequester
+            pendingControlsFocus = true
+        }
+    }
+
+    fun playNextEpisode() {
+        if (onNextEpisode != null) {
+            recordExitOnce()
+            onNextEpisode.invoke()
+            return
+        }
+        val next = nextHandoffEpisode ?: return
+        playEpisode(next)
+    }
+
+    fun playPrevEpisode() {
+        val prev = prevHandoffEpisode
+        if (prev != null) {
+            playEpisode(prev)
+        } else {
+            // No previous episode: media Previous restarts this one.
+            try {
+                player.seekTo(0L)
+            } catch (_: Exception) {
+            }
+            pokeControls()
+        }
+    }
+
+    // ---- TV scrub / episode overlay helpers ----
+
+    /** Focus the last used bottom-row control, or Play/Pause first time. */
+    fun focusControlsRow() {
+        pokeControls()
+        pendingControlsFocus = true
+    }
+
+    fun focusSeekbar() {
+        pokeControls()
+        pendingSeekbarFocus = true
+    }
+
+    fun openEpisodeOverlay() {
+        if (!hasEpisodeOverlay) return
+        episodeOverlayFocused = false
+        episodeOverlayOpen = true
+        controlsVisible = false
+    }
+
+    fun closeEpisodeOverlay() {
+        episodeOverlayOpen = false
+        focusControlsRow()
+    }
+
+    /**
+     * Seek-bar scrub step (DPAD Left/Right or media rewind/fast-forward
+     * while the seek bar is focused): moves only the preview target, 10s a
+     * press, held-key repeats throttled. Playback itself does not move
+     * until OK commits ([commitScrub]); Back cancels ([cancelScrub]).
+     */
+    fun scrubStep(side: Int, repeatCount: Int) {
+        val now = SystemClock.uptimeMillis()
+        if (repeatCount > 0 && now - lastScrubAtMs < 150L) return
+        lastScrubAtMs = now
+        val base = scrubPositionMs ?: try {
+            player.currentPosition.coerceAtLeast(0L)
+        } catch (_: Exception) {
+            positionMs
+        }
+        if (!remoteScrubActive) {
+            scrubOriginMs = base
+            remoteScrubActive = true
+        }
+        var target = (base + side * 10_000L).coerceAtLeast(0L)
+        val duration = try {
+            player.duration
+        } catch (_: Exception) {
+            C.TIME_UNSET
+        }
+        if (duration != C.TIME_UNSET && duration > 0) {
+            target = target.coerceAtMost(duration)
+        }
+        scrubPositionMs = target
+        resetHideTimer()
+    }
+
+    /** OK on the seek bar: play from the preview target, focus the row. */
+    fun commitScrub() {
+        val target = scrubPositionMs
+        scrubPositionMs = null
+        remoteScrubActive = false
+        try {
+            if (target != null) {
+                player.seekTo(target)
+                positionMs = target
+            }
+            player.play()
+        } catch (_: Exception) {
+        }
+        focusControlsRow()
+    }
+
+    /** Back / Up / Down leaving the seek bar: drop the preview, keep playing. */
+    fun cancelScrub() {
+        scrubPositionMs = null
+        remoteScrubActive = false
+    }
+
+    // ---- TV remote / keyboard ----
+
+    /** DPAD Left/Right (and media rewind/fast-forward): -/+10s with the
+     *  same accumulating skip indicator as double-tap. Held-key repeats are
+     *  throttled so a long press does not seek minutes. */
+    fun remoteSeek(side: Int, repeatCount: Int) {
+        val now = SystemClock.uptimeMillis()
+        if (repeatCount > 0 && now - lastRemoteSeekAtMs < 250L) return
+        lastRemoteSeekAtMs = now
+        if (pendingTapSide != null) {
+            pendingTapSide = null
+            pendingTapTick++
+        }
+        if (skipSequenceActive && side == skipSide) {
+            skipTotalSeconds += 10
+        } else {
+            skipSide = side
+            skipTotalSeconds = 10
+            skipSequenceActive = true
+        }
+        skipTick++
+        seekBy(side * 10_000L)
+        resetHideTimer()
+    }
+
+    /** Media play/pause/next/previous; fast-forward/rewind are contextual. */
+    fun handleMediaTransport(key: Key, repeatCount: Int): Boolean = when (key) {
+        Key.MediaPlayPause -> {
+            if (repeatCount == 0) {
+                togglePlayPause()
+                if (!controlsFocused() && !seekbarFocused &&
+                    !episodeOverlayOpen
+                ) {
+                    pendingControlsFocus = true
+                }
+            }
+            true
+        }
+        Key.MediaPlay -> {
+            try {
+                player.play()
+            } catch (_: Exception) {
+            }
+            pokeControls()
+            true
+        }
+        Key.MediaPause -> {
+            try {
+                player.pause()
+            } catch (_: Exception) {
+            }
+            pokeControls()
+            true
+        }
+        Key.MediaNext -> {
+            if (repeatCount == 0 && hasNextEpisode) playNextEpisode()
+            true
+        }
+        Key.MediaPrevious -> {
+            if (repeatCount == 0) playPrevEpisode()
+            true
+        }
+        else -> false
+    }
+
+    /**
+     * Remote keys for the fullscreen player (YouTube TV style ladder):
+     *
+     * - Controls hidden: Left/Right seek -/+10s (accumulating indicator),
+     *   OK/Enter toggles play/pause, Up opens the controls on the last row
+     *   control (Play/Pause first), Down opens them on the seek bar.
+     * - Seek bar focused: Left/Right scrub the preview target, OK plays
+     *   from it, Back cancels the scrub back to the controls row, Up/Down
+     *   also return to the row (cancelling).
+     * - Controls row focused: Left/Right walk Prev | Play/Pause | Next |
+     *   Quality | Audio | CC | Speed | Resize | Settings (explicit focus
+     *   chain), OK activates, Up goes to the seek bar, Down opens the
+     *   episode overlay when a playlist exists.
+     * - Episode overlay: Left/Right walk episodes, OK plays the chosen
+     *   one, Up/Back close back to the controls.
+     * - Media keys always work: play/pause/play/pause toggle or set state,
+     *   next/previous switch episode, fast-forward/rewind seek (or scrub
+     *   while the seek bar is focused).
+     * - Back is stepwise: overlay -> controls; seek bar -> controls;
+     *   controls visible -> hidden; hidden -> left to [BackHandler] to
+     *   exit. The settings sheet is a dialog in its own window, so its
+     *   keys (including Back to dismiss) never reach here.
+     */
+    fun handleRemoteKey(event: KeyEvent): Boolean {
+        // Settings sheet is a dialog in its own window; never steal its keys.
+        if (settingsTab != null) return false
+        val key = event.key
+        val centerKey = key == Key.DirectionCenter || key == Key.Enter ||
+            key == Key.NumPadEnter || key == Key.Spacebar
+        val dpadLeft = key == Key.DirectionLeft
+        val dpadRight = key == Key.DirectionRight
+        val upKey = key == Key.DirectionUp
+        val downKey = key == Key.DirectionDown
+        val backKey = key == Key.Back
+        val playPauseKey = key == Key.MediaPlayPause
+        val playKey = key == Key.MediaPlay
+        val pauseKey = key == Key.MediaPause
+        val nextKey = key == Key.MediaNext
+        val previousKey = key == Key.MediaPrevious
+        val rewindKey = key == Key.MediaRewind
+        val fastForwardKey = key == Key.MediaFastForward
+        val mediaKey = playPauseKey || playKey || pauseKey || nextKey ||
+            previousKey || rewindKey || fastForwardKey
+        if (!centerKey && !dpadLeft && !dpadRight && !upKey && !downKey &&
+            !backKey && !mediaKey
+        ) {
+            return false
+        }
+        val dpadOrCenter = centerKey || dpadLeft || dpadRight || upKey || downKey
+        if (locked || errorMessage != null) {
+            if (!mediaKey) return false
+            if (event.type == KeyEventType.KeyUp) return true
+            if (event.type != KeyEventType.KeyDown) return false
+            val lockedRepeat = event.nativeKeyEvent.repeatCount
+            when {
+                rewindKey -> remoteSeek(-1, lockedRepeat)
+                fastForwardKey -> remoteSeek(1, lockedRepeat)
+                else -> handleMediaTransport(key, lockedRepeat)
+            }
+            return true
+        }
+        // Keys this handler intercepts (vs. leaving to the focus system):
+        // their KeyUp must be consumed too, or e.g. OK-up would click the
+        // Play/Pause button focus just moved to after a scrub commit.
+        val intercepted = when {
+            backKey && !controlsVisible && !episodeOverlayOpen -> false
+            mediaKey -> true
+            episodeOverlayOpen -> upKey || downKey || backKey
+            seekbarFocused && controlsVisible -> dpadOrCenter || backKey
+            rowHasFocus && controlsVisible -> upKey || downKey || backKey
+            controlsFocused() && controlsVisible -> backKey
+            else -> true
+        }
+        if (event.type == KeyEventType.KeyUp) return intercepted
+        if (event.type != KeyEventType.KeyDown) return false
+        if (!intercepted) {
+            // Row/overlay Left/Right and OK belong to the focused control;
+            // still keep the controls alive while navigating.
+            if (controlsVisible && dpadOrCenter) resetHideTimer()
+            return false
+        }
+        val repeatCount = event.nativeKeyEvent.repeatCount
+        return when {
+            // Media keys work in every state above.
+            playPauseKey || playKey || pauseKey || nextKey || previousKey ->
+                handleMediaTransport(key, repeatCount)
+            episodeOverlayOpen -> when {
+                backKey || upKey -> {
+                    if (repeatCount == 0) closeEpisodeOverlay()
+                    true
+                }
+                downKey -> true // Bottom of the ladder; stay in the overlay.
+                rewindKey -> {
+                    remoteSeek(-1, repeatCount)
+                    true
+                }
+                fastForwardKey -> {
+                    remoteSeek(1, repeatCount)
+                    true
+                }
+                else -> false
+            }
+            seekbarFocused && controlsVisible -> when {
+                dpadLeft || rewindKey -> {
+                    scrubStep(-1, repeatCount)
+                    true
+                }
+                dpadRight || fastForwardKey -> {
+                    scrubStep(1, repeatCount)
+                    true
+                }
+                centerKey -> {
+                    if (repeatCount == 0) commitScrub()
+                    true
+                }
+                backKey || upKey || downKey -> {
+                    if (repeatCount == 0) {
+                        cancelScrub()
+                        focusControlsRow()
+                    }
+                    true
+                }
+                else -> false
+            }
+            rowHasFocus && controlsVisible -> when {
+                upKey -> {
+                    if (repeatCount == 0) focusSeekbar()
+                    true
+                }
+                downKey -> {
+                    if (repeatCount == 0) openEpisodeOverlay()
+                    true
+                }
+                backKey -> {
+                    controlsVisible = false
+                    runCatching { containerFocusRequester.requestFocus() }
+                    true
+                }
+                rewindKey -> {
+                    remoteSeek(-1, repeatCount)
+                    true
+                }
+                fastForwardKey -> {
+                    remoteSeek(1, repeatCount)
+                    true
+                }
+                else -> false
+            }
+            // Controls hidden, or visible with focus on the container /
+            // center / top controls.
+            backKey -> if (controlsVisible) {
+                controlsVisible = false
+                runCatching { containerFocusRequester.requestFocus() }
+                true
+            } else {
+                false // BackHandler exits the player.
+            }
+            centerKey -> {
+                if (repeatCount == 0) {
+                    togglePlayPause()
+                    pendingControlsFocus = true
+                }
+                true
+            }
+            dpadLeft || rewindKey -> {
+                remoteSeek(-1, repeatCount)
+                true
+            }
+            dpadRight || fastForwardKey -> {
+                remoteSeek(1, repeatCount)
+                true
+            }
+            upKey -> {
+                if (repeatCount == 0) focusControlsRow()
+                true
+            }
+            downKey -> {
+                if (repeatCount == 0) focusSeekbar()
+                true
+            }
+            else -> false
+        }
     }
 
     fun applyPendingQuality() {
@@ -1167,15 +1501,16 @@ fun PlayerScreen(
         }
     }
 
-    // Auto-hide controls after 3s while playing with no menu open. On TV
-    // the controls stay up while remote focus is inside them; hiding them
-    // would drop focus mid-navigation.
+    // Auto-hide controls after 3s while playing with no menu open, on TV
+    // even while remote focus sits in the controls row (each DPAD move
+    // resets the timer via interactionTick). The seek bar (focused or
+    // scrubbing), the settings sheet, the lock, and pause keep them up.
     LaunchedEffect(
         controlsVisible, interactionTick, isPlaying, settingsTab, locked,
-        controlsFocused(),
+        seekbarFocused, episodeOverlayOpen,
     ) {
         if (controlsVisible && isPlaying && settingsTab == null && !locked &&
-            !(isTv && controlsFocused())
+            !(isTv && seekbarFocused) && !episodeOverlayOpen
         ) {
             delay(3_000L)
             controlsVisible = false
@@ -1195,39 +1530,85 @@ fun PlayerScreen(
                 if (isTv) {
                     delay(80L)
                     runCatching {
-                        (settingsReturnFocus ?: centerPlayFocusRequester)
-                            .requestFocus()
+                        (settingsReturnFocus ?: lastRowFocus
+                            ?: bottomPlayFocusRequester).requestFocus()
                     }
                 }
             }
         }
     }
 
-    // DPAD Up/Down asked for focus inside the controls: request it once the
-    // controls are composed (they may have just been shown).
+    // Focus was asked for inside the controls row (fullscreen entry, DPAD
+    // Up, scrub commit/cancel, overlay close, episode switch): request it
+    // once the controls are composed (they may have just been shown).
     LaunchedEffect(pendingControlsFocus, controlsVisible) {
         if (pendingControlsFocus && controlsVisible) {
             repeat(3) {
                 delay(80L)
-                val focused = runCatching {
-                    centerPlayFocusRequester.requestFocus()
-                    // requestFocus() returns Unit in Compose UI 1.7, so
-                    // success is observed via the focus flag instead.
-                    centerControlsFocused
-                }.getOrDefault(false)
+                runCatching {
+                    (lastRowFocus ?: bottomPlayFocusRequester).requestFocus()
+                }
+                if (!rowHasFocus) {
+                    runCatching { bottomPlayFocusRequester.requestFocus() }
+                }
+                // requestFocus() returns Unit in Compose UI 1.7, so
+                // success is observed via the focus flag instead.
+                val focused = rowHasFocus
                 if (focused) {
                     pendingControlsFocus = false
                     return@LaunchedEffect
                 }
             }
             pendingControlsFocus = false
+            if (!rowHasFocus && isTv) {
+                runCatching { containerFocusRequester.requestFocus() }
+            }
         }
     }
 
-    // On TV the container takes focus on entry so remote keys arrive here
-    // even before the controls are ever shown.
+    // DPAD Down from hidden asked for the seek bar.
+    LaunchedEffect(pendingSeekbarFocus, controlsVisible) {
+        if (pendingSeekbarFocus && controlsVisible) {
+            repeat(3) {
+                delay(80L)
+                val focused = runCatching {
+                    seekbarFocusRequester.requestFocus()
+                    seekbarFocused
+                }.getOrDefault(false)
+                if (focused) {
+                    pendingSeekbarFocus = false
+                    return@LaunchedEffect
+                }
+            }
+            pendingSeekbarFocus = false
+        }
+    }
+
+    // Episode overlay opened: scroll the current episode into view, then
+    // focus its card.
+    LaunchedEffect(episodeOverlayOpen) {
+        if (episodeOverlayOpen) {
+            val index = currentEpisodeIndex.coerceAtLeast(0)
+            repeat(3) {
+                runCatching { episodeListState.scrollToItem(index) }
+                delay(80L)
+                runCatching {
+                    episodeFocusRequesters.getOrNull(index)?.requestFocus()
+                }
+                if (episodeOverlayFocused) return@LaunchedEffect
+            }
+            if (!episodeOverlayFocused) {
+                // Keep keys arriving at the container (Up/Back still close).
+                runCatching { containerFocusRequester.requestFocus() }
+            }
+        }
+    }
+
+    // On TV the container takes focus whenever the controls are hidden so
+    // remote keys arrive here; on entry the controls are visible and focus
+    // goes to Play/Pause instead (pendingControlsFocus).
     LaunchedEffect(isTv) {
-        if (isTv) {
+        if (isTv && !controlsVisible && !episodeOverlayOpen) {
             delay(80L)
             runCatching { containerFocusRequester.requestFocus() }
         }
@@ -1238,10 +1619,15 @@ fun PlayerScreen(
     LaunchedEffect(controlsVisible) {
         if (!controlsVisible) {
             pendingControlsFocus = false
+            pendingSeekbarFocus = false
+            seekbarFocused = false
+            rowHasFocus = false
             topControlsFocused = false
             centerControlsFocused = false
             bottomControlsFocused = false
-            if (isTv && settingsTab == null && !locked && errorMessage == null) {
+            if (isTv && settingsTab == null && !locked && errorMessage == null &&
+                !episodeOverlayOpen
+            ) {
                 delay(60L)
                 runCatching { containerFocusRequester.requestFocus() }
             }
@@ -1307,6 +1693,11 @@ fun PlayerScreen(
             settingsTab != null -> {
                 settingsTab = null
                 pokeControls()
+            }
+            episodeOverlayOpen -> closeEpisodeOverlay()
+            isTv && seekbarFocused && controlsVisible -> {
+                cancelScrub()
+                focusControlsRow()
             }
             locked -> {
                 // Stay locked; the unlock button is already on screen.
@@ -1630,7 +2021,10 @@ fun PlayerScreen(
                     .padding(horizontal = 56.dp)
                     .clip(CircleShape)
                     .background(Color.Black.copy(alpha = 0.4f))
-                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                    .padding(
+                        horizontal = if (isTv) 30.dp else 18.dp,
+                        vertical = if (isTv) 22.dp else 14.dp,
+                    ),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Icon(
@@ -1638,13 +2032,13 @@ fun PlayerScreen(
                     else AppIcons.Forward10,
                     contentDescription = null,
                     tint = Color.White,
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(if (isTv) 56.dp else 36.dp),
                 )
                 Text(
                     text = (if (skipSide < 0) "-" else "+") + "${skipTotalSeconds}s",
                     color = Color.White,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
+                    fontSize = if (isTv) 28.sp else 16.sp,
                 )
             }
         }
@@ -1859,6 +2253,59 @@ fun PlayerScreen(
             )
         }
 
+        // Seek-bar scrub preview: target time and offset from where the
+        // scrub started; OK plays from there, Back cancels.
+        if (isTv && seekbarFocused && showControls) {
+            val scrubTarget = scrubPositionMs
+            val scrubDeltaMs = if (scrubTarget != null) {
+                scrubTarget - scrubOriginMs
+            } else {
+                0L
+            }
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 148.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .border(
+                        width = 1.dp,
+                        color = TvFocusRingColor.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(50),
+                    )
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = formatTime(scrubTarget ?: displayPositionMs),
+                    color = Color.White,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                )
+                if (scrubTarget != null && scrubDeltaMs != 0L) {
+                    Text(
+                        text = (if (scrubDeltaMs > 0) "+" else "-") +
+                            formatTime(kotlin.math.abs(scrubDeltaMs)),
+                        color = TvFocusRingColor,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+                Text(
+                    text = if (scrubTarget != null) {
+                        "OK to play \u00B7 Back to cancel"
+                    } else {
+                        "Left/Right to scrub"
+                    },
+                    color = Color.White.copy(alpha = 0.75f),
+                    fontSize = 13.sp,
+                )
+            }
+        }
+
         // Bottom gradient bar: seek + times, then value chips / Next Episode.
         AnimatedVisibility(
             visible = showControls,
@@ -1930,6 +2377,24 @@ fun PlayerScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .padding(horizontal = 10.dp)
+                                .focusRequester(seekbarFocusRequester)
+                                .onFocusChanged {
+                                    seekbarFocused = it.isFocused
+                                    if (it.isFocused) {
+                                        resetHideTimer()
+                                    } else if (isTv && remoteScrubActive) {
+                                        // Focus left without OK: drop preview.
+                                        cancelScrub()
+                                    }
+                                }
+                                .focusProperties {
+                                    // DPAD is intercepted in the key handler
+                                    // (scrub / back to row); no spatial moves.
+                                    left = FocusRequester.Cancel
+                                    right = FocusRequester.Cancel
+                                    up = FocusRequester.Cancel
+                                    down = FocusRequester.Cancel
+                                }
                                 .tvFocusRing(RoundedCornerShape(50)),
                         )
                         Text(
@@ -1944,9 +2409,49 @@ fun PlayerScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        if (isTv && prevHandoffEpisode != null) {
+                            ValueChip(
+                                label = "Prev Ep",
+                                focusRequester = prevEpisodeFocusRequester,
+                                modifier = rowControlModifier(
+                                    prevEpisodeFocusRequester,
+                                    left = null,
+                                    right = bottomPlayFocusRequester,
+                                ),
+                                icon = {
+                                    Icon(
+                                        AppIcons.SkipNext,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier
+                                            .size(17.dp)
+                                            .graphicsLayer(rotationZ = 180f),
+                                    )
+                                },
+                                onClick = { playPrevEpisode() },
+                            )
+                        }
                         IconButton(
                             onClick = { togglePlayPause() },
                             modifier = Modifier
+                                .focusRequester(bottomPlayFocusRequester)
+                                .then(
+                                    rowControlModifier(
+                                        bottomPlayFocusRequester,
+                                        left = if (isTv &&
+                                            prevHandoffEpisode != null
+                                        ) {
+                                            prevEpisodeFocusRequester
+                                        } else {
+                                            null
+                                        },
+                                        right = if (hasNextEpisode) {
+                                            nextEpisodeFocusRequester
+                                        } else {
+                                            qualityChipFocusRequester
+                                        },
+                                    )
+                                )
                                 .size(40.dp)
                                 .clip(CircleShape)
                                 .background(Color.Black.copy(alpha = 0.45f))
@@ -1975,6 +2480,12 @@ fun PlayerScreen(
                         if (hasNextEpisode) {
                             ValueChip(
                                 label = "Next Ep",
+                                focusRequester = nextEpisodeFocusRequester,
+                                modifier = rowControlModifier(
+                                    nextEpisodeFocusRequester,
+                                    left = bottomPlayFocusRequester,
+                                    right = qualityChipFocusRequester,
+                                ),
                                 icon = {
                                     Icon(
                                         AppIcons.SkipNext,
@@ -1990,6 +2501,15 @@ fun PlayerScreen(
                         ValueChip(
                             label = qualityChip,
                             focusRequester = qualityChipFocusRequester,
+                            modifier = rowControlModifier(
+                                qualityChipFocusRequester,
+                                left = if (hasNextEpisode) {
+                                    nextEpisodeFocusRequester
+                                } else {
+                                    bottomPlayFocusRequester
+                                },
+                                right = audioChipFocusRequester,
+                            ),
                             icon = {
                                 Icon(
                                     AppIcons.HighQuality,
@@ -2007,6 +2527,11 @@ fun PlayerScreen(
                         ValueChip(
                             label = audioChip,
                             focusRequester = audioChipFocusRequester,
+                            modifier = rowControlModifier(
+                                audioChipFocusRequester,
+                                left = qualityChipFocusRequester,
+                                right = subtitleChipFocusRequester,
+                            ),
                             icon = {
                                 Icon(
                                     AppIcons.Audiotrack,
@@ -2024,6 +2549,11 @@ fun PlayerScreen(
                         ValueChip(
                             label = subtitleChip,
                             focusRequester = subtitleChipFocusRequester,
+                            modifier = rowControlModifier(
+                                subtitleChipFocusRequester,
+                                left = audioChipFocusRequester,
+                                right = speedChipFocusRequester,
+                            ),
                             icon = {
                                 Icon(
                                     AppIcons.ClosedCaption,
@@ -2041,6 +2571,11 @@ fun PlayerScreen(
                         ValueChip(
                             label = formatSpeed(speed),
                             focusRequester = speedChipFocusRequester,
+                            modifier = rowControlModifier(
+                                speedChipFocusRequester,
+                                left = subtitleChipFocusRequester,
+                                right = resizeChipFocusRequester,
+                            ),
                             icon = {
                                 Icon(
                                     AppIcons.Speed,
@@ -2058,6 +2593,11 @@ fun PlayerScreen(
                         ValueChip(
                             label = resizeMode.label,
                             focusRequester = resizeChipFocusRequester,
+                            modifier = rowControlModifier(
+                                resizeChipFocusRequester,
+                                left = speedChipFocusRequester,
+                                right = settingsGearFocusRequester,
+                            ),
                             icon = {
                                 Icon(
                                     AppIcons.AspectRatio,
@@ -2080,6 +2620,13 @@ fun PlayerScreen(
                             },
                             modifier = Modifier
                                 .focusRequester(settingsGearFocusRequester)
+                                .then(
+                                    rowControlModifier(
+                                        settingsGearFocusRequester,
+                                        left = resizeChipFocusRequester,
+                                        right = null,
+                                    )
+                                )
                                 .size(40.dp)
                                 .clip(CircleShape)
                                 .background(Color.Black.copy(alpha = 0.45f))
@@ -2096,6 +2643,130 @@ fun PlayerScreen(
                                 tint = Color.White,
                                 modifier = Modifier.size(20.dp),
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Episode overlay (TV, Down from the controls row): episode cards
+        // along the bottom, current episode highlighted and focused first.
+        AnimatedVisibility(
+            visible = episodeOverlayOpen && hasEpisodeOverlay,
+            enter = fadeIn(tween(durationMillis = 200)) +
+                slideInVertically(tween(durationMillis = 250)) { it },
+            exit = fadeOut(tween(durationMillis = 200)) +
+                slideOutVertically(tween(durationMillis = 250)) { it },
+            modifier = Modifier.align(Alignment.BottomStart),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.92f),
+                            )
+                        )
+                    )
+                    .windowInsetsPadding(WindowInsets.displayCutout)
+                    .padding(horizontal = 28.dp, vertical = 18.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "Episodes",
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = "${episodes.size} episodes",
+                        color = Color.White.copy(alpha = 0.65f),
+                        fontSize = 14.sp,
+                    )
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+                LazyRow(
+                    state = episodeListState,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    itemsIndexed(episodes) { index, ep ->
+                        val isCurrent = index == currentEpisodeIndex
+                        Column(
+                            modifier = Modifier
+                                .width(176.dp)
+                                .height(104.dp)
+                                .focusRequester(
+                                    episodeFocusRequesters[index]
+                                )
+                                .onFocusChanged {
+                                    if (it.isFocused) {
+                                        episodeOverlayFocused = true
+                                    }
+                                }
+                                .focusProperties {
+                                    left = episodeFocusRequesters
+                                        .getOrNull(index - 1)
+                                        ?: FocusRequester.Cancel
+                                    right = episodeFocusRequesters
+                                        .getOrNull(index + 1)
+                                        ?: FocusRequester.Cancel
+                                    up = FocusRequester.Cancel
+                                    down = FocusRequester.Cancel
+                                }
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    if (isCurrent) {
+                                        TvFocusRingColor.copy(alpha = 0.22f)
+                                    } else {
+                                        Color.White.copy(alpha = 0.08f)
+                                    }
+                                )
+                                .border(
+                                    width = if (isCurrent) 2.dp else 1.dp,
+                                    color = if (isCurrent) {
+                                        TvFocusRingColor
+                                    } else {
+                                        Color.White.copy(alpha = 0.18f)
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                )
+                                .tvFocusRing(
+                                    RoundedCornerShape(14.dp), scale = 1.05f
+                                )
+                                .clickable { playEpisode(ep) }
+                                .padding(14.dp),
+                        ) {
+                            Text(
+                                text = "S${ep.season} E${ep.number}",
+                                color = if (isCurrent) {
+                                    TvFocusRingColor
+                                } else {
+                                    Color.White
+                                },
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = ep.title,
+                                color = Color.White.copy(alpha = 0.85f),
+                                fontSize = 13.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (isCurrent) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "Playing",
+                                    color = TvFocusRingColor,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
                         }
                     }
                 }
@@ -3457,7 +4128,9 @@ private fun Modifier.tvFocusRing(shape: Shape, scale: Float = 1f): Modifier {
         )
         .then(
             if (focused) {
-                Modifier.border(2.dp, TvFocusRingColor, shape)
+                Modifier
+                    .background(TvFocusRingColor.copy(alpha = 0.22f), shape)
+                    .border(2.dp, TvFocusRingColor, shape)
             } else {
                 Modifier
             }
@@ -3489,9 +4162,11 @@ private fun ValueChip(
     icon: @Composable () -> Unit,
     onClick: () -> Unit,
     focusRequester: FocusRequester? = null,
+    modifier: Modifier = Modifier,
 ) {
     Row(
         modifier = Modifier
+            .then(modifier)
             .then(
                 if (focusRequester != null) {
                     Modifier.focusRequester(focusRequester)

@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -59,6 +60,7 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun HomeScreen(onItem: (ContentSummary) -> Unit) {
+    val isTv = LocalIsTv.current
     var reloadKey by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -89,7 +91,14 @@ fun HomeScreen(onItem: (ContentSummary) -> Unit) {
     when {
         loading && popular.isEmpty() -> HomeLoadingSkeleton()
         error != null && popular.isEmpty() -> ErrorState(error!!) { reloadKey++ }
-        else -> LazyColumn(Modifier.fillMaxSize()) {
+        else -> LazyColumn(
+            // TV: remember/restore the focused row+poster when focus
+            // leaves and re-enters the page column.
+            modifier = Modifier.fillMaxSize().tvFocusRestorer(),
+            contentPadding = PaddingValues(
+                bottom = if (isTv) 32.dp else 0.dp
+            ),
+        ) {
             item {
                 // Hero slider: latest updated titles first (the trending
                 // endpoint's recently-added list), topped up from popular
@@ -101,11 +110,18 @@ fun HomeScreen(onItem: (ContentSummary) -> Unit) {
                     .distinctBy { it.type + "/" + it.id }
                     .take(10)
                     .map { it.copy(status = "") }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(if (isTv) 20.dp else 12.dp))
                 if (heroItems.isNotEmpty()) {
-                    HeroSlider(items = heroItems, onItem = onItem)
+                    // TV initial focus: the hero Watch button (requested
+                    // inside TvHeroSlider once content replaces the
+                    // skeleton, so it wins over the side rail's focus).
+                    HeroSlider(
+                        items = heroItems,
+                        onItem = onItem,
+                        requestInitialFocus = true,
+                    )
                 }
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(if (isTv) 20.dp else 16.dp))
             }
             item { ContentRow("Trending Now", popular, onItem) }
             item { ContentRow("Recently Added", recent, onItem) }
@@ -113,7 +129,7 @@ fun HomeScreen(onItem: (ContentSummary) -> Unit) {
             item { ContentRow("TV Series", series, onItem) }
             item { ContentRow("Anime", anime, onItem) }
             item { ContentRow("Drama", drama, onItem) }
-            item { Spacer(Modifier.height(24.dp)) }
+            item { Spacer(Modifier.height(if (isTv) 8.dp else 24.dp)) }
         }
     }
 }
@@ -172,6 +188,10 @@ fun CatalogScreen(type: String, onItem: (ContentSummary) -> Unit) {
     var sort by remember(type) { mutableStateOf(CatalogSort.LATEST) }
     var sheetOpen by remember(type) { mutableStateOf(false) }
     var autoPages by remember(type) { mutableIntStateOf(0) }
+    // TV: the first poster takes initial focus once, when the grid first
+    // appears; after that, filtering/searching must not steal focus back
+    // from the controls the user is operating.
+    var initialPosterFocusDone by remember(type) { mutableStateOf(false) }
 
     val activeCount = listOf(status, language, genre, year).count { it != null }
     val anyFilter = tag.isNotEmpty() || activeCount > 0 || debouncedQuery.isNotBlank()
@@ -259,7 +279,13 @@ fun CatalogScreen(type: String, onItem: (ContentSummary) -> Unit) {
     Column(Modifier.fillMaxSize()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    start = if (isTv) 24.dp else 16.dp,
+                    end = if (isTv) 16.dp else 8.dp,
+                    top = if (isTv) 16.dp else 12.dp,
+                ),
         ) {
             OutlinedTextField(
                 value = query,
@@ -294,8 +320,14 @@ fun CatalogScreen(type: String, onItem: (ContentSummary) -> Unit) {
         }
 
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.tvFocusRestorer(),
+            contentPadding = PaddingValues(
+                horizontal = if (isTv) 24.dp else 16.dp,
+                vertical = if (isTv) 12.dp else 10.dp,
+            ),
+            horizontalArrangement = Arrangement.spacedBy(
+                if (isTv) 10.dp else 8.dp
+            ),
         ) {
             items(catalogSections(type), key = { it.first.ifEmpty { "all" } }) { (id, label) ->
                 FilterChip(
@@ -311,7 +343,12 @@ fun CatalogScreen(type: String, onItem: (ContentSummary) -> Unit) {
         }
 
         SingleChoiceSegmentedButtonRow(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            // One D-pad group on TV: ◀▶ moves between sort options,
+            // ▲▼ exits to the chips/grid.
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = if (isTv) 24.dp else 16.dp)
+                .tvFocusGroup(),
         ) {
             CatalogSort.entries.forEachIndexed { index, entry ->
                 SegmentedButton(
@@ -328,7 +365,7 @@ fun CatalogScreen(type: String, onItem: (ContentSummary) -> Unit) {
                 )
             }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(if (isTv) 12.dp else 8.dp))
 
         when {
             loading && items.isEmpty() -> GridLoadingSkeleton()
@@ -358,20 +395,40 @@ fun CatalogScreen(type: String, onItem: (ContentSummary) -> Unit) {
             }
             else -> LazyVerticalGrid(
                 columns = GridCells.Adaptive(
-                    minSize = if (isTv) 132.dp else 110.dp,
+                    minSize = if (isTv) 152.dp else 110.dp,
                 ),
                 state = gridState,
-                contentPadding = PaddingValues(16.dp),
+                contentPadding = if (isTv) {
+                    PaddingValues(horizontal = 24.dp, vertical = 16.dp)
+                } else {
+                    PaddingValues(16.dp)
+                },
                 horizontalArrangement = Arrangement.spacedBy(
-                    if (isTv) 16.dp else 12.dp,
+                    if (isTv) 20.dp else 12.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(
-                    if (isTv) 20.dp else 16.dp,
+                    if (isTv) 24.dp else 16.dp,
                 ),
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().tvFocusRestorer(),
             ) {
-                items(filtered, key = { it.type + "/" + it.id }) { item ->
-                    PosterCard(item) { onItem(item) }
+                itemsIndexed(
+                    filtered,
+                    key = { _, item -> item.type + "/" + item.id },
+                ) { index, item ->
+                    PosterCard(
+                        item = item,
+                        // TV initial focus: first poster, once per
+                        // catalog entry (see initialPosterFocusDone).
+                        requestTvInitialFocus =
+                            index == 0 && !initialPosterFocusDone,
+                        onTvFocusChanged = if (index == 0) {
+                            { focused ->
+                                if (focused) initialPosterFocusDone = true
+                            }
+                        } else {
+                            null
+                        },
+                    ) { onItem(item) }
                 }
                 if (loadingMore) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
@@ -587,7 +644,10 @@ fun SearchScreen(onItem: (ContentSummary) -> Unit) {
             singleLine = true,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp)
+                .padding(
+                    horizontal = if (isTv) 24.dp else 16.dp,
+                    vertical = 16.dp,
+                )
                 .tvFocusRing(cornerRadius = 12.dp, focusedScale = 1.01f)
                 // On TV the field takes focus as soon as Search opens, so
                 // the on-screen keyboard is ready for the remote.
@@ -600,22 +660,28 @@ fun SearchScreen(onItem: (ContentSummary) -> Unit) {
                 EmptyState("No matching titles.")
             query.trim().length >= 2 -> LazyVerticalGrid(
                 columns = GridCells.Adaptive(
-                    minSize = if (isTv) 132.dp else 110.dp,
+                    minSize = if (isTv) 152.dp else 110.dp,
                 ),
-                contentPadding = PaddingValues(16.dp),
+                contentPadding = if (isTv) {
+                    PaddingValues(horizontal = 24.dp, vertical = 16.dp)
+                } else {
+                    PaddingValues(16.dp)
+                },
                 horizontalArrangement = Arrangement.spacedBy(
-                    if (isTv) 16.dp else 12.dp,
+                    if (isTv) 20.dp else 12.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(
-                    if (isTv) 20.dp else 16.dp,
+                    if (isTv) 24.dp else 16.dp,
                 ),
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().tvFocusRestorer(),
             ) {
                 items(results, key = { it.type + "/" + it.id }) { item ->
                     PosterCard(item) { onItem(item) }
                 }
             }
-            else -> LazyColumn(Modifier.fillMaxSize()) {
+            else -> LazyColumn(
+                Modifier.fillMaxSize().tvFocusRestorer()
+            ) {
                 item { ContentRow("Trending Now", trending, onItem) }
             }
         }
