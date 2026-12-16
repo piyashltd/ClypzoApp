@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -37,12 +38,14 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -50,7 +53,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -68,6 +73,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
@@ -78,7 +84,14 @@ import com.clypzo.app.data.ContentSummary
 import com.clypzo.app.data.Episode
 import com.clypzo.app.download.DownloadRepository
 import com.clypzo.app.download.DownloadRequestData
-import com.clypzo.app.download.QualityPickerSheet
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import com.clypzo.app.download.DownloadSheet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -95,15 +108,10 @@ data class PlayRequest(
     val downloadId: String? = null,
 )
 
-private sealed interface PendingDownload {
-    val probeUrl: String
-    data class Single(val template: DownloadRequestData) : PendingDownload {
-        override val probeUrl: String get() = template.m3u8Url
-    }
-    data class Season(val templates: List<DownloadRequestData>) : PendingDownload {
-        override val probeUrl: String get() = templates.first().m3u8Url
-    }
-}
+private data class PendingDownload(
+    val templates: List<DownloadRequestData>,
+    val isMovie: Boolean,
+)
 
 @Composable
 fun DetailScreen(
@@ -160,13 +168,9 @@ fun DetailScreen(
                 onBack = onBack,
                 onPlay = onPlay,
                 onItem = onItem,
-                onDownloadSingle = { template ->
+                onDownloadSheet = { templates, isMovie ->
                     requestNotifications()
-                    pending = PendingDownload.Single(template)
-                },
-                onDownloadSeason = { templates ->
-                    requestNotifications()
-                    pending = PendingDownload.Season(templates)
+                    pending = PendingDownload(templates, isMovie)
                 },
             )
         }
@@ -174,41 +178,42 @@ fun DetailScreen(
     }
 
     pending?.let { current ->
-        QualityPickerSheet(
-            m3u8Url = current.probeUrl,
+        DownloadSheet(
+            title = detail?.summary?.title ?: summary.title,
+            templates = current.templates,
+            isMovie = current.isMovie,
             onDismiss = { pending = null },
-            onPick = { qualityLabel, variantUrl ->
+            onDownload = { qualityLabel, probeVariantUrl, selected ->
                 pending = null
                 val repository = DownloadRepository.get(context)
-                when (current) {
-                    is PendingDownload.Single -> {
-                        repository.enqueue(
-                            current.template.copy(
-                                qualityLabel = qualityLabel,
-                                variantUrl = variantUrl,
-                            )
-                        )
-                        scope.launch { snackbar.showSnackbar("Download started") }
+                scope.launch {
+                    if (selected.size > 1) {
+                        snackbar.showSnackbar("Preparing download…")
                     }
-                    is PendingDownload.Season -> {
-                        // The picked variant URL belongs to the first episode
-                        // only; resolve the same quality per episode.
-                        scope.launch {
-                            snackbar.showSnackbar("Preparing season download…")
-                            val resolved = withContext(Dispatchers.IO) {
-                                current.templates.map { template ->
-                                    template.copy(
-                                        qualityLabel = qualityLabel,
-                                        variantUrl = resolveVariant(template.m3u8Url, qualityLabel),
-                                    )
-                                }
-                            }
-                            repository.enqueueSeason(resolved)
-                            snackbar.showSnackbar(
-                                "Season download started (${resolved.size} episodes)"
+                    // Probe variant belongs to first template only; resolve
+                    // the same quality for every selected episode.
+                    val resolved = withContext(Dispatchers.IO) {
+                        selected.map { template ->
+                            template.copy(
+                                qualityLabel = qualityLabel,
+                                variantUrl = if (template.m3u8Url ==
+                                    current.templates.firstOrNull()?.m3u8Url
+                                ) {
+                                    probeVariantUrl
+                                } else {
+                                    resolveVariant(template.m3u8Url, qualityLabel)
+                                },
                             )
                         }
                     }
+                    repository.enqueueSeason(resolved)
+                    snackbar.showSnackbar(
+                        if (resolved.size == 1) {
+                            "Download started"
+                        } else {
+                            "Download started (${resolved.size} episodes)"
+                        }
+                    )
                 }
             },
         )
@@ -223,13 +228,63 @@ private fun DetailContent(
     onBack: () -> Unit,
     onPlay: (PlayRequest) -> Unit,
     onItem: (ContentSummary) -> Unit,
-    onDownloadSingle: (DownloadRequestData) -> Unit,
-    onDownloadSeason: (List<DownloadRequestData>) -> Unit,
+    onDownloadSheet: (List<DownloadRequestData>, Boolean) -> Unit,
 ) {
     val item = detail.summary
     val episodes = detail.episodesOf(season)
     var screenshotIndex by remember(item.id) { mutableStateOf<Int?>(null) }
     var seasonMenuOpen by remember { mutableStateOf(false) }
+    var visibleEpisodes by remember(item.id) { mutableIntStateOf(20) }
+    var selectedEpisode by remember(item.id) { mutableStateOf<Episode?>(null) }
+    var inlineUrl by remember(item.id) { mutableStateOf<String?>(null) }
+    var inlineTitle by remember(item.id) { mutableStateOf(item.title) }
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+
+    // Embedded player, created once per title; released when leaving page.
+    val inlinePlayer = remember(item.id) { ExoPlayer.Builder(context).build() }
+    DisposableEffect(inlinePlayer) {
+        onDispose { inlinePlayer.release() }
+    }
+    // Pause when app goes to background; resume if it was playing.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, inlinePlayer) {
+        var wasPlaying = false
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    wasPlaying = inlinePlayer.isPlaying
+                    inlinePlayer.pause()
+                }
+                Lifecycle.Event.ON_RESUME -> if (wasPlaying) inlinePlayer.play()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(inlineUrl) {
+        val url = inlineUrl ?: return@LaunchedEffect
+        inlinePlayer.setMediaItem(
+            MediaItem.Builder()
+                .setUri(url)
+                .setMimeType(MimeTypes.APPLICATION_M3U8)
+                .build()
+        )
+        inlinePlayer.prepare()
+        inlinePlayer.playWhenReady = true
+    }
+    // Keep selected episode visible when season changes.
+    LaunchedEffect(season) {
+        val selected = selectedEpisode
+        visibleEpisodes = if (selected != null && selected.season == season) {
+            val index = episodes.indexOfFirst { it.number == selected.number }
+            if (index >= 20) ((index / 20) + 1) * 20 else 20
+        } else {
+            20
+        }
+    }
 
     fun template(episode: Episode?): DownloadRequestData = DownloadRequestData(
         contentSlug = item.id,
@@ -244,14 +299,26 @@ private fun DetailContent(
     )
 
     fun playEpisode(episode: Episode) {
-        onPlay(
-            PlayRequest(
-                title = "${item.title} S%02d E%02d".format(
-                    Locale.US, episode.season, episode.number
-                ),
-                m3u8Url = episode.m3u8Url,
-            )
+        selectedEpisode = episode
+        inlineTitle = "${item.title} S%02d E%02d".format(
+            Locale.US, episode.season, episode.number
         )
+        if (inlineUrl == episode.m3u8Url) {
+            inlinePlayer.play()
+        } else {
+            inlineUrl = episode.m3u8Url
+        }
+        scope.launch { listState.animateScrollToItem(0) }
+    }
+
+    fun playMovie() {
+        inlineTitle = item.title
+        if (inlineUrl == detail.movieM3u8Url) {
+            inlinePlayer.play()
+        } else {
+            inlineUrl = detail.movieM3u8Url
+        }
+        scope.launch { listState.animateScrollToItem(0) }
     }
 
     val firstPlayable = episodes.firstOrNull { it.m3u8Url.isNotBlank() }
@@ -259,34 +326,100 @@ private fun DetailContent(
         detail.screenshots.firstOrNull() ?: item.poster
     }
 
-    LazyColumn(Modifier.fillMaxSize()) {
-        // ---- 16:9 backdrop header ----
+    LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+        // ---- 16:9 embedded player (backdrop until play) ----
         item {
             Box(
                 Modifier
                     .fillMaxWidth()
                     .aspectRatio(16f / 9f)
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .background(Color.Black)
             ) {
-                AsyncImage(
-                    model = posterUrl(backdropUrl, "w780"),
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    Color.Black.copy(alpha = 0.35f),
-                                    Color.Transparent,
-                                    MaterialTheme.colorScheme.background.copy(alpha = 0.55f),
+                if (inlineUrl == null) {
+                    AsyncImage(
+                        model = posterUrl(backdropUrl, "w780"),
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        Color.Black.copy(alpha = 0.35f),
+                                        Color.Transparent,
+                                        MaterialTheme.colorScheme.background.copy(alpha = 0.55f),
+                                    )
                                 )
                             )
+                    )
+                    val canPlay = if (detail.isMovie) {
+                        detail.movieM3u8Url.isNotBlank()
+                    } else {
+                        firstPlayable != null
+                    }
+                    if (canPlay) {
+                        IconButton(
+                            onClick = {
+                                if (detail.isMovie) {
+                                    playMovie()
+                                } else if (firstPlayable != null) {
+                                    playEpisode(firstPlayable)
+                                }
+                            },
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .size(64.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.9f)),
+                        ) {
+                            Icon(
+                                Icons.Filled.PlayArrow,
+                                contentDescription = "Play",
+                                tint = Color.White,
+                                modifier = Modifier.size(36.dp),
+                            )
+                        }
+                    }
+                } else {
+                    AndroidView(
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                player = inlinePlayer
+                                useController = true
+                                controllerShowTimeoutMs = 3_000
+                                keepScreenOn = true
+                            }
+                        },
+                        update = { view -> view.player = inlinePlayer },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    IconButton(
+                        onClick = {
+                            inlinePlayer.pause()
+                            onPlay(
+                                PlayRequest(
+                                    title = inlineTitle,
+                                    m3u8Url = inlineUrl ?: "",
+                                )
+                            )
+                        },
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .statusBarsPadding()
+                            .padding(8.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.45f)),
+                    ) {
+                        Icon(
+                            Icons.Filled.Fullscreen,
+                            contentDescription = "Fullscreen",
+                            tint = Color.White,
                         )
-                )
+                    }
+                }
                 IconButton(
                     onClick = onBack,
                     modifier = Modifier
@@ -301,34 +434,6 @@ private fun DetailContent(
                         contentDescription = "Back",
                         tint = Color.White,
                     )
-                }
-                val canPlay = if (detail.isMovie) {
-                    detail.movieM3u8Url.isNotBlank()
-                } else {
-                    firstPlayable != null
-                }
-                if (canPlay) {
-                    IconButton(
-                        onClick = {
-                            if (detail.isMovie) {
-                                onPlay(PlayRequest(item.title, detail.movieM3u8Url))
-                            } else if (firstPlayable != null) {
-                                playEpisode(firstPlayable)
-                            }
-                        },
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .size(64.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.9f)),
-                    ) {
-                        Icon(
-                            Icons.Filled.PlayArrow,
-                            contentDescription = "Play",
-                            tint = Color.White,
-                            modifier = Modifier.size(36.dp),
-                        )
-                    }
                 }
             }
         }
@@ -409,9 +514,12 @@ private fun DetailContent(
                     Button(
                         onClick = {
                             if (detail.isMovie) {
-                                onPlay(PlayRequest(item.title, detail.movieM3u8Url))
-                            } else if (firstPlayable != null) {
-                                playEpisode(firstPlayable)
+                                playMovie()
+                            } else {
+                                val target = selectedEpisode?.takeIf {
+                                    it.season == season && it.m3u8Url.isNotBlank()
+                                } ?: firstPlayable
+                                if (target != null) playEpisode(target)
                             }
                         },
                         enabled = if (detail.isMovie) {
@@ -423,22 +531,28 @@ private fun DetailContent(
                     ) {
                         Icon(Icons.Filled.PlayArrow, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
+                        val watchTarget = selectedEpisode?.takeIf { it.season == season }
+                            ?: firstPlayable
                         Text(
-                            if (detail.isMovie || firstPlayable == null) {
+                            if (detail.isMovie || watchTarget == null) {
                                 "Watch Now"
                             } else {
-                                "Watch S${firstPlayable.season} E${firstPlayable.number}"
+                                "Watch S${watchTarget.season} E${watchTarget.number}"
                             }
                         )
                     }
                     if (detail.isMovie) {
-                        OutlinedButton(
-                            onClick = { onDownloadSingle(template(null)) },
+                        FilledTonalIconButton(
+                            onClick = {
+                                onDownloadSheet(listOf(template(null)), true)
+                            },
                             enabled = detail.movieM3u8Url.isNotBlank(),
+                            modifier = Modifier.size(48.dp),
                         ) {
-                            Icon(Icons.Filled.Download, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Download")
+                            Icon(
+                                Icons.Filled.Download,
+                                contentDescription = "Download",
+                            )
                         }
                     }
                 }
@@ -507,30 +621,6 @@ private fun DetailContent(
                         }
                     }
                 }
-                if (detail.screenshots.isNotEmpty()) {
-                    Spacer(Modifier.height(18.dp))
-                    Text(
-                        "Screenshots",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        items(detail.screenshots.size) { index ->
-                            AsyncImage(
-                                model = posterUrl(detail.screenshots[index], "w500"),
-                                contentDescription = "Screenshot ${index + 1}",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .width(220.dp)
-                                    .aspectRatio(16f / 9f)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                                    .clickable { screenshotIndex = index },
-                            )
-                        }
-                    }
-                }
             }
         }
         // ---- Episodes: grid only, no duplicate list ----
@@ -548,22 +638,20 @@ private fun DetailContent(
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.weight(1f),
                         )
-                        OutlinedButton(
+                        FilledTonalIconButton(
                             onClick = {
-                                onDownloadSeason(
+                                onDownloadSheet(
                                     episodes.filter { it.m3u8Url.isNotBlank() }
-                                        .map { template(it) }
+                                        .map { template(it) },
+                                    false,
                                 )
                             },
                             enabled = episodes.any { it.m3u8Url.isNotBlank() },
                         ) {
                             Icon(
                                 Icons.Filled.Download,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
+                                contentDescription = "Download episodes",
                             )
-                            Spacer(Modifier.width(6.dp))
-                            Text("Download Season")
                         }
                     }
                     if (detail.seasons.size > 1) {
@@ -622,19 +710,27 @@ private fun DetailContent(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height((((episodes.size + 4) / 5) * 60).dp),
+                            .height(
+                                ((((minOf(visibleEpisodes, episodes.size) + 4) / 5) * 60).dp)
+                            ),
                     ) {
-                        items(episodes, key = { "${it.season}-${it.number}" }) { episode ->
+                        items(
+                            episodes.take(visibleEpisodes),
+                            key = { "${it.season}-${it.number}" },
+                        ) { episode ->
                             val available = episode.m3u8Url.isNotBlank()
+                            val isSelected = selectedEpisode?.season == episode.season &&
+                                selectedEpisode?.number == episode.number
                             Box(
                                 modifier = Modifier
                                     .height(52.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(
-                                        if (available) {
-                                            MaterialTheme.colorScheme.surfaceVariant
-                                        } else {
-                                            MaterialTheme.colorScheme.surfaceVariant
+                                        when {
+                                            isSelected -> MaterialTheme.colorScheme.primary
+                                            available ->
+                                                MaterialTheme.colorScheme.surfaceVariant
+                                            else -> MaterialTheme.colorScheme.surfaceVariant
                                                 .copy(alpha = 0.45f)
                                         }
                                     )
@@ -645,10 +741,10 @@ private fun DetailContent(
                                 Text(
                                     episode.number.toString(),
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (available) {
-                                        MaterialTheme.colorScheme.onSurface
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = when {
+                                        isSelected -> MaterialTheme.colorScheme.onPrimary
+                                        available -> MaterialTheme.colorScheme.onSurface
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
                                     },
                                     modifier = Modifier.align(Alignment.Center),
                                 )
@@ -662,31 +758,70 @@ private fun DetailContent(
                                             .background(MaterialTheme.colorScheme.primary)
                                     )
                                 }
-                                if (available) {
-                                    IconButton(
-                                        onClick = { onDownloadSingle(template(episode)) },
-                                        modifier = Modifier
-                                            .align(Alignment.BottomEnd)
-                                            .size(24.dp),
-                                    ) {
-                                        Icon(
-                                            Icons.Filled.Download,
-                                            contentDescription =
-                                                "Download episode ${episode.number}",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                    }
-                                }
                             }
                         }
                     }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            "Tap an episode to play",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        val selectedIndex = episodes.indexOfFirst {
+                            selectedEpisode?.season == it.season &&
+                                selectedEpisode?.number == it.number
+                        }
+                        val lessTarget = if (selectedIndex >= 20) {
+                            ((selectedIndex / 20) + 1) * 20
+                        } else {
+                            20
+                        }
+                        if (visibleEpisodes > lessTarget) {
+                            TextButton(onClick = { visibleEpisodes = lessTarget }) {
+                                Text("Less")
+                            }
+                        }
+                        if (visibleEpisodes < episodes.size) {
+                            TextButton(onClick = { visibleEpisodes += 20 }) {
+                                Text("More (${episodes.size - visibleEpisodes})")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // ---- Screenshots (below episodes) ----
+        if (detail.screenshots.isNotEmpty()) {
+            item {
+                Column(Modifier.padding(horizontal = 16.dp)) {
+                if (detail.screenshots.isNotEmpty()) {
+                    Spacer(Modifier.height(16.dp))
                     Text(
-                        "Tap an episode to play · tap ⬇ on it to download",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        "Screenshots",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
                     )
+                    Spacer(Modifier.height(8.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(detail.screenshots.size) { index ->
+                            AsyncImage(
+                                model = posterUrl(detail.screenshots[index], "w500"),
+                                contentDescription = "Screenshot ${index + 1}",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .width(220.dp)
+                                    .aspectRatio(16f / 9f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .clickable { screenshotIndex = index },
+                            )
+                        }
+                    }
+                }
                 }
             }
         }
@@ -777,7 +912,8 @@ private val variantHttpClient: OkHttpClient = OkHttpClient.Builder()
  * which case the master playlist itself is downloaded.
  */
 private fun resolveVariant(masterUrl: String, qualityLabel: String): String? {
-    val wantedHeight = qualityLabel.removeSuffix("p").toIntOrNull() ?: return null
+    val wantedHeight = Regex("^(\\d+)p").find(qualityLabel)
+        ?.groupValues?.get(1)?.toIntOrNull() ?: return null
     return try {
         val request = Request.Builder().url(masterUrl).build()
         val body = variantHttpClient.newCall(request).execute().use { response ->

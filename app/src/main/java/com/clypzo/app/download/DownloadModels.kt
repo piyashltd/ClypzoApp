@@ -27,7 +27,7 @@ data class DownloadEntry(
  * Everything needed to enqueue one download.
  *
  * [variantUrl] is the single-quality variant playlist chosen in
- * [QualityPickerSheet]; when null the [m3u8Url] itself is downloaded.
+ * [DownloadSheet]; when null the [m3u8Url] itself is downloaded.
  */
 data class DownloadRequestData(
     val contentSlug: String,

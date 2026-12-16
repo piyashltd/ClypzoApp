@@ -1,16 +1,31 @@
 package com.clypzo.app.download
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -24,6 +39,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
@@ -39,6 +55,8 @@ private data class QualityOption(
     val label: String,
     val detail: String,
     val variantUrl: String?,
+    /** Estimated size for ONE episode/movie at this quality, if known. */
+    val estimatedBytes: Long?,
 )
 
 private val qualityHttpClient: OkHttpClient = OkHttpClient.Builder()
@@ -47,36 +65,51 @@ private val qualityHttpClient: OkHttpClient = OkHttpClient.Builder()
     .build()
 
 /**
- * Bottom sheet that probes an HLS master playlist and lets the user pick a
- * download quality. [onPick] receives a label like "720p" and the resolved
- * variant playlist URL (null for "Original" when the URL is not a master
- * playlist or has no variants).
- *
- * The caller owns visibility: hide the sheet inside [onPick] / [onDismiss].
+ * Download window: quality filter on top, episode checklist below
+ * (Select All or one by one), total estimated size, Download button.
+ * For a movie [templates] has one entry and no checklist is shown.
+ * Qualities are probed from the first template's master playlist;
+ * the caller resolves the same quality for every selected episode.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun QualityPickerSheet(
-    m3u8Url: String,
-    onPick: (qualityLabel: String, variantUrl: String?) -> Unit,
+fun DownloadSheet(
+    title: String,
+    templates: List<DownloadRequestData>,
+    isMovie: Boolean,
     onDismiss: () -> Unit,
+    onDownload: (
+        qualityLabel: String,
+        probeVariantUrl: String?,
+        selected: List<DownloadRequestData>,
+    ) -> Unit,
 ) {
-    var loading by remember(m3u8Url) { mutableStateOf(true) }
-    var error by remember(m3u8Url) { mutableStateOf<String?>(null) }
-    var options by remember(m3u8Url) { mutableStateOf<List<QualityOption>>(emptyList()) }
-    var reloadKey by remember(m3u8Url) { mutableStateOf(0) }
+    val probeUrl = templates.firstOrNull()?.m3u8Url.orEmpty()
+    var loading by remember(probeUrl) { mutableStateOf(true) }
+    var error by remember(probeUrl) { mutableStateOf<String?>(null) }
+    var options by remember(probeUrl) { mutableStateOf<List<QualityOption>>(emptyList()) }
+    var selectedQuality by remember(probeUrl) { mutableStateOf<QualityOption?>(null) }
+    var reloadKey by remember(probeUrl) { mutableStateOf(0) }
+    var selectedKeys by remember(templates) {
+        mutableStateOf(templates.map { it.episodeKey() }.toSet())
+    }
 
-    LaunchedEffect(m3u8Url, reloadKey) {
+    LaunchedEffect(probeUrl, reloadKey) {
         loading = true
         error = null
         try {
-            options = loadQualityOptions(m3u8Url)
+            options = loadQualityOptions(probeUrl)
+            if (selectedQuality == null) selectedQuality = options.firstOrNull()
         } catch (e: Exception) {
             error = e.message ?: "Could not load qualities"
             options = emptyList()
         }
         loading = false
     }
+
+    val selected = templates.filter { it.episodeKey() in selectedKeys }
+    val allSelected = templates.isNotEmpty() && selected.size == templates.size
+    val totalBytes = selectedQuality?.estimatedBytes?.let { it * selected.size }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -86,55 +119,178 @@ fun QualityPickerSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
+                .padding(bottom = 24.dp),
         ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                ) {
+                    Icon(
+                        Icons.Filled.Download,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Download",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+            }
+            Spacer(Modifier.height(18.dp))
             Text(
-                text = "Download quality",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
+                "Quality",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
             )
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
             when {
-                loading -> {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator()
-                        Spacer(modifier = Modifier.width(16.dp))
-                        Text("Loading qualities…")
-                    }
+                loading -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(22.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Text("Loading qualities…")
                 }
                 error != null -> {
                     Text(
-                        text = "Could not load qualities. $error",
+                        "Could not load qualities. $error",
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                        TextButton(onClick = { onPick("Original", null) }) {
-                            Text("Download original")
-                        }
+                        TextButton(onClick = {
+                            selectedQuality = QualityOption("Original", "", null, null)
+                            error = null
+                        }) { Text("Use original") }
                         TextButton(onClick = { reloadKey++ }) { Text("Retry") }
                     }
                 }
-                else -> {
-                    for (option in options) {
+                else -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    options.chunked(3).forEach { rowOptions ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            rowOptions.forEach { option ->
+                                FilterChip(
+                                    selected = selectedQuality?.label == option.label,
+                                    onClick = { selectedQuality = option },
+                                    label = { Text(option.label) },
+                                    leadingIcon = if (selectedQuality?.label == option.label) {
+                                        {
+                                            Icon(
+                                                Icons.Filled.Check,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    selectedQuality?.detail?.takeIf { it.isNotBlank() }?.let { detail ->
+                        Text(
+                            detail + if (!isMovie) " per episode" else "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            if (!isMovie && templates.isNotEmpty()) {
+                Spacer(Modifier.height(16.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        "Episodes",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        "${selected.size} of ${templates.size} selected",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            selectedKeys = if (allSelected) {
+                                emptySet()
+                            } else {
+                                templates.map { it.episodeKey() }.toSet()
+                            }
+                        }
+                        .padding(vertical = 4.dp),
+                ) {
+                    Checkbox(
+                        checked = allSelected,
+                        onCheckedChange = { checked ->
+                            selectedKeys = if (checked) {
+                                templates.map { it.episodeKey() }.toSet()
+                            } else {
+                                emptySet()
+                            }
+                        },
+                    )
+                    Text("Select all", fontWeight = FontWeight.SemiBold)
+                }
+                HorizontalDivider()
+                LazyColumn(Modifier.heightIn(max = 300.dp)) {
+                    items(templates, key = { it.episodeKey() }) { template ->
+                        val checked = template.episodeKey() in selectedKeys
                         Row(
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onPick(option.label, option.variantUrl) }
-                                .padding(vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    selectedKeys = if (checked) {
+                                        selectedKeys - template.episodeKey()
+                                    } else {
+                                        selectedKeys + template.episodeKey()
+                                    }
+                                }
+                                .padding(vertical = 2.dp),
                         ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { nowChecked ->
+                                    selectedKeys = if (nowChecked) {
+                                        selectedKeys + template.episodeKey()
+                                    } else {
+                                        selectedKeys - template.episodeKey()
+                                    }
+                                },
+                            )
                             Text(
-                                text = option.label,
+                                "Episode ${template.episode ?: ""}".trim(),
                                 style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium,
                                 modifier = Modifier.weight(1f),
                             )
-                            if (option.detail.isNotBlank()) {
+                            selectedQuality?.estimatedBytes?.let { bytes ->
                                 Text(
-                                    text = option.detail,
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    "~" + formatBytes(bytes),
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
@@ -142,9 +298,37 @@ fun QualityPickerSheet(
                     }
                 }
             }
+
+            Spacer(Modifier.height(18.dp))
+            Button(
+                onClick = {
+                    val quality = selectedQuality ?: return@Button
+                    onDownload(quality.label, quality.variantUrl, selected)
+                },
+                enabled = selectedQuality != null && selected.isNotEmpty() && !loading,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+            ) {
+                Icon(Icons.Filled.Download, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    when {
+                        isMovie -> "Download" +
+                            (totalBytes?.let { " · ~" + formatBytes(it) } ?: "")
+                        selected.size == 1 -> "Download 1 episode" +
+                            (totalBytes?.let { " · ~" + formatBytes(it) } ?: "")
+                        else -> "Download ${selected.size} episodes" +
+                            (totalBytes?.let { " · ~" + formatBytes(it) } ?: "")
+                    }
+                )
+            }
         }
     }
 }
+
+private fun DownloadRequestData.episodeKey(): String =
+    "${season ?: 0}-${episode ?: 0}-$m3u8Url"
 
 /**
  * Fetch + parse the master playlist. For each variant (capped) also fetch the
@@ -158,7 +342,7 @@ private suspend fun loadQualityOptions(m3u8Url: String): List<QualityOption> =
         val variants = parseMasterPlaylist(playlist, m3u8Url)
         if (variants.isEmpty()) {
             return@withContext listOf(
-                QualityOption(label = "Original", detail = "", variantUrl = null)
+                QualityOption(label = "Original", detail = "", variantUrl = null, estimatedBytes = null)
             )
         }
 
@@ -187,13 +371,14 @@ private suspend fun loadQualityOptions(m3u8Url: String): List<QualityOption> =
             if (mbps != null && mbps > 0) {
                 detailParts.add(String.format(Locale.US, "%.1f Mbps", mbps))
             }
+            var estimatedBytes: Long? = null
             if (variant.bandwidth != null && variant.bandwidth > 0) {
                 val durationSeconds = runCatching {
                     val variantPlaylist = fetchText(variant.url)
                     sumExtInfSeconds(variantPlaylist)
                 }.getOrNull()
                 if (durationSeconds != null && durationSeconds > 0) {
-                    val estimatedBytes =
+                    estimatedBytes =
                         (variant.bandwidth.toDouble() * durationSeconds / 8.0).toLong()
                     detailParts.add("~" + formatBytes(estimatedBytes))
                 }
@@ -202,6 +387,7 @@ private suspend fun loadQualityOptions(m3u8Url: String): List<QualityOption> =
                 label = label,
                 detail = detailParts.joinToString(" · "),
                 variantUrl = variant.url,
+                estimatedBytes = estimatedBytes,
             )
         }
     }
