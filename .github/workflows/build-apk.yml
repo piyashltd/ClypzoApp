@@ -123,4 +123,4 @@ jobs:
           git add releases/clypzo-release.apk update.json
           if git diff --cached --quiet; then echo "No change"; exit 0; fi
           git commit -m "Publish Clypzo v$VN APK + update.json [skip ci]"
-          git push
+          git push origin HEAD:main
