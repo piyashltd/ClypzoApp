@@ -7,9 +7,9 @@
     "Watch opens fullscreen on TV",
     "Professional TV layout"
   ],
-  "forceUpdate": false,
+  "forceUpdate": true,
   "minVersionCode": 0,
   "updateMessage": "A new version of Clypzo is available.",
-  "versionCode": 5,
+  "versionCode": 6,
   "versionName": "2.3"
 }
