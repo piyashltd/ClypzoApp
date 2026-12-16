@@ -28,7 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Download as DownloadIcon
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Pause
@@ -303,7 +303,7 @@ private fun FolderList(
                         StatusChip(
                             text = formatSpeed(totalSpeed),
                             color = MaterialTheme.colorScheme.primary,
-                            icon = Icons.Filled.Download,
+                            icon = Icons.Filled.DownloadIcon,
                         )
                     }
                 }
@@ -1426,7 +1426,7 @@ private fun entryStatusIcon(entry: DownloadEntry): ImageVector = when (entry.sta
     Download.STATE_COMPLETED -> Icons.Filled.CheckCircle
     Download.STATE_FAILED -> Icons.Filled.Warning
     Download.STATE_STOPPED -> Icons.Filled.Pause
-    else -> Icons.Filled.Download
+    else -> Icons.Filled.DownloadIcon
 }
 
 @Composable
@@ -1439,7 +1439,7 @@ private fun DownloadFolder.statusColor(): Color = when {
 }
 
 private fun DownloadFolder.statusIcon(): ImageVector = when {
-    downloadingCount > 0 || queuedCount > 0 -> Icons.Filled.Download
+    downloadingCount > 0 || queuedCount > 0 -> Icons.Filled.DownloadIcon
     failedCount > 0 && completedCount < entries.size -> Icons.Filled.Warning
     completedCount == entries.size && entries.isNotEmpty() -> Icons.Filled.CheckCircle
     else -> Icons.Filled.Pause
