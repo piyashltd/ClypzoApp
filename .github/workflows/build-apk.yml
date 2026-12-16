@@ -1,0 +1,68 @@
+# Build Clypzo APK
+#
+# Placement note:
+#   This file is authored in clypzo-android/.github/workflows/ and is meant
+#   to be copied to the repository root as:
+#       .github/workflows/build-apk.yml
+#   with the Android project living in the repo-root `android/` folder.
+#   That is why the trigger paths and the artifact path below are prefixed
+#   with `android/`, and the Gradle step uses `working-directory: android`.
+#
+# No wrapper jar is committed, so Gradle is installed by
+# gradle/actions/setup-gradle (pinned to 8.9) instead of ./gradlew.
+#
+# v1 builds a debug APK only. Release signing comes later, with the
+# keystore supplied through GitHub Secrets — never committed to the repo
+# and never shared in chat. See README.md ("Release signing, later").
+
+name: Build Clypzo APK
+
+"on":
+  push:
+    paths:
+      - "android/**"
+      - ".github/workflows/build-apk.yml"
+  workflow_dispatch:
+
+# Least privilege: this workflow only reads the repository.
+permissions:
+  contents: read
+
+# A newer push supersedes a still-running build for the same ref.
+concurrency:
+  group: build-clypzo-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-debug:
+    name: Build debug APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      # No gradle-wrapper.jar is committed, so install Gradle directly.
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Build debug APK
+        working-directory: android
+        run: gradle assembleDebug --stacktrace
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: clypzo-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 30
