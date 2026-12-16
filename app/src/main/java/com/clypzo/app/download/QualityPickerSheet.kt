@@ -1,5 +1,11 @@
 package com.clypzo.app.download
 
+import com.clypzo.app.ui.AppIcons
+import com.clypzo.app.ui.LocalIsTv
+import com.clypzo.app.ui.tvFocusRing
+import com.clypzo.app.ui.tvInitialFocus
+import com.clypzo.app.ui.tvSkipFocus
+
 import android.content.Context
 import android.os.StatFs
 import androidx.compose.foundation.background
@@ -7,6 +13,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,13 +27,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
@@ -140,6 +140,7 @@ fun DownloadSheet(
         wifiOnly: Boolean,
     ) -> Unit,
 ) {
+    val isTv = LocalIsTv.current
     val context = LocalContext.current
     val repository = remember { DownloadRepository.get(context) }
     val entries by repository.entries.collectAsState()
@@ -281,7 +282,7 @@ fun DownloadSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = if (isTv) 48.dp else 20.dp)
                 .padding(bottom = 24.dp),
         ) {
             // ---- Header: poster + title (+ season dropdown) ----
@@ -323,10 +324,16 @@ fun DownloadSheet(
                 }
                 if (!isMovie && seasons.size > 1) {
                     Box {
-                        OutlinedButton(onClick = { seasonMenuOpen = true }) {
+                        OutlinedButton(
+                            onClick = { seasonMenuOpen = true },
+                            modifier = Modifier.tvFocusRing(
+                                cornerRadius = 28.dp,
+                                focusedScale = 1.05f,
+                            ),
+                        ) {
                             Text("Season $season")
                             Icon(
-                                Icons.Filled.ArrowDropDown,
+                                AppIcons.ArrowDropDown,
                                 contentDescription = "Select season",
                             )
                         }
@@ -340,7 +347,7 @@ fun DownloadSheet(
                                     leadingIcon = if (s == season) {
                                         {
                                             Icon(
-                                                Icons.Filled.Check,
+                                                AppIcons.Check,
                                                 contentDescription = null,
                                             )
                                         }
@@ -351,6 +358,10 @@ fun DownloadSheet(
                                         season = s
                                         seasonMenuOpen = false
                                     },
+                                    modifier = Modifier.tvFocusRing(
+                                        cornerRadius = 8.dp,
+                                        focusedScale = 1.02f,
+                                    ),
                                 )
                             }
                         }
@@ -399,21 +410,42 @@ fun DownloadSheet(
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                        TextButton(onClick = {
-                            options = listOf(QualityOption("Original", "", null, null))
-                            renditions = RenditionInfo()
-                            selectedQualityLabel = "Original"
-                            error = null
-                        }) { Text("Use original") }
-                        TextButton(onClick = { reloadKey++ }) { Text("Retry") }
+                        TextButton(
+                            onClick = {
+                                options = listOf(
+                                    QualityOption("Original", "", null, null)
+                                )
+                                renditions = RenditionInfo()
+                                selectedQualityLabel = "Original"
+                                error = null
+                            },
+                            modifier = Modifier.tvFocusRing(
+                                cornerRadius = 28.dp,
+                                focusedScale = 1.06f,
+                            ),
+                        ) { Text("Use original") }
+                        TextButton(
+                            onClick = { reloadKey++ },
+                            modifier = Modifier.tvFocusRing(
+                                cornerRadius = 28.dp,
+                                focusedScale = 1.06f,
+                            ),
+                        ) { Text("Retry") }
                     }
                 }
-                else -> LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                else -> LazyRow(
+                    // Vertical padding on TV so the focused card's
+                    // ring/scale is not clipped by the row bounds.
+                    contentPadding = PaddingValues(
+                        vertical = if (isTv) 8.dp else 0.dp,
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     items(options, key = { it.label }) { option ->
                         val isSelected = option.label == selectedQualityLabel
                         Column(
                             modifier = Modifier
-                                .width(150.dp)
+                                .width(if (isTv) 180.dp else 150.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(
                                     if (isSelected) {
@@ -431,6 +463,11 @@ fun DownloadSheet(
                                     },
                                     shape = RoundedCornerShape(14.dp),
                                 )
+                                .tvFocusRing(
+                                    cornerRadius = 14.dp,
+                                    focusedScale = 1.05f,
+                                )
+                                .tvInitialFocus(enabled = isSelected)
                                 .clickable {
                                     selectedQualityLabel = option.label
                                     option.height?.let { height ->
@@ -451,7 +488,7 @@ fun DownloadSheet(
                                 )
                                 if (isSelected) {
                                     Icon(
-                                        Icons.Filled.CheckCircle,
+                                        AppIcons.CheckCircle,
                                         contentDescription = "Selected",
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(18.dp),
@@ -566,6 +603,7 @@ fun DownloadSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .tvFocusRing(cornerRadius = 10.dp, focusedScale = 1.01f)
                         .clip(RoundedCornerShape(10.dp))
                         .clickable(enabled = downloadable.isNotEmpty()) {
                             selectedKeys = if (allSelected) {
@@ -579,6 +617,7 @@ fun DownloadSheet(
                     Checkbox(
                         checked = allSelected,
                         enabled = downloadable.isNotEmpty(),
+                        modifier = Modifier.tvSkipFocus(),
                         onCheckedChange = { checked ->
                             selectedKeys = if (checked) {
                                 downloadable.map { it.episodeKey() }.toSet()
@@ -590,7 +629,9 @@ fun DownloadSheet(
                     Text("Select all", fontWeight = FontWeight.SemiBold)
                 }
                 HorizontalDivider()
-                LazyColumn(Modifier.heightIn(max = 280.dp)) {
+                LazyColumn(
+                    Modifier.heightIn(max = if (isTv) 360.dp else 280.dp)
+                ) {
                     items(templates, key = { it.episodeKey() }) { template ->
                         val entry = entryFor(template)
                         val locked = !isDownloadable(template)
@@ -600,6 +641,10 @@ fun DownloadSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .alpha(if (locked) 0.65f else 1f)
+                                .tvFocusRing(
+                                    cornerRadius = 10.dp,
+                                    focusedScale = 1.01f,
+                                )
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable(enabled = !locked) {
                                     selectedKeys = if (checked) {
@@ -681,7 +726,7 @@ fun DownloadSheet(
                             }
                             when {
                                 entry?.state == STATE_COMPLETED -> Icon(
-                                    Icons.Filled.CheckCircle,
+                                    AppIcons.CheckCircle,
                                     contentDescription = "Downloaded",
                                     tint = MaterialTheme.colorScheme.primary,
                                 )
@@ -693,6 +738,7 @@ fun DownloadSheet(
                                 )
                                 else -> Checkbox(
                                     checked = checked,
+                                    modifier = Modifier.tvSkipFocus(),
                                     onCheckedChange = { nowChecked ->
                                         selectedKeys = if (nowChecked) {
                                             selectedKeys + template.episodeKey()
@@ -712,7 +758,7 @@ fun DownloadSheet(
                 Spacer(Modifier.height(14.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        Icons.Filled.CheckCircle,
+                        AppIcons.CheckCircle,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                     )
@@ -733,10 +779,26 @@ fun DownloadSheet(
             Spacer(Modifier.height(14.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .tvFocusRing(cornerRadius = 12.dp, focusedScale = 1.01f)
+                    .then(
+                        if (isTv) {
+                            Modifier.clickable {
+                                wifiOnly = !wifiOnly
+                                repository.setWifiOnly(wifiOnly)
+                            }
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .padding(
+                        horizontal = if (isTv) 12.dp else 0.dp,
+                        vertical = if (isTv) 8.dp else 0.dp,
+                    ),
             ) {
                 Icon(
-                    Icons.Filled.Wifi,
+                    AppIcons.Wifi,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -751,6 +813,7 @@ fun DownloadSheet(
                 }
                 Switch(
                     checked = wifiOnly,
+                    modifier = Modifier.tvSkipFocus(),
                     onCheckedChange = { enabled ->
                         wifiOnly = enabled
                         repository.setWifiOnly(enabled)
@@ -764,7 +827,7 @@ fun DownloadSheet(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (notEnoughStorage) {
                         Icon(
-                            Icons.Filled.Warning,
+                            AppIcons.Warning,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.error,
                             modifier = Modifier.size(18.dp),
@@ -813,9 +876,10 @@ fun DownloadSheet(
                     !movieLocked,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp),
+                    .height(if (isTv) 60.dp else 52.dp)
+                    .tvFocusRing(cornerRadius = 28.dp, focusedScale = 1.02f),
             ) {
-                Icon(Icons.Filled.Download, contentDescription = null)
+                Icon(AppIcons.Download, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
                 Text(
                     when {

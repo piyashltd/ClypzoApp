@@ -5,11 +5,15 @@
 
 package com.clypzo.app.player
 
+import com.clypzo.app.ui.AppIcons
+
 import android.app.Activity
+import android.app.UiModeManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Typeface
 import android.media.AudioManager
 import android.os.Build
@@ -31,6 +35,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -53,29 +58,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.AspectRatio
-import androidx.compose.material.icons.filled.Audiotrack
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ClosedCaption
-import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.FastForward
-import androidx.compose.material.icons.filled.Forward10
-import androidx.compose.material.icons.filled.Fullscreen
-import androidx.compose.material.icons.filled.HighQuality
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Replay
-import androidx.compose.material.icons.filled.Replay10
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.VolumeUp
-import androidx.compose.material.icons.filled.BrightnessMedium
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -103,12 +85,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -517,6 +512,34 @@ fun PlayerScreen(
     var settingsTab by remember { mutableStateOf<PlayerSettingsTab?>(null) }
     var locked by remember { mutableStateOf(false) }
 
+    // TV remote support (local UiModeManager check, no coupling to other
+    // screens' TV helpers). The container takes focus while controls are
+    // hidden so DPAD/media keys arrive here; Up/Down moves focus into the
+    // controls (center play button). The focus flags tell the key handler
+    // whether DPAD should move focus between controls instead of
+    // seeking/toggling.
+    val isTv = remember(context) { context.isTvDevice() }
+    val containerFocusRequester = remember { FocusRequester() }
+    val centerPlayFocusRequester = remember { FocusRequester() }
+    val qualityChipFocusRequester = remember { FocusRequester() }
+    val audioChipFocusRequester = remember { FocusRequester() }
+    val subtitleChipFocusRequester = remember { FocusRequester() }
+    val speedChipFocusRequester = remember { FocusRequester() }
+    val resizeChipFocusRequester = remember { FocusRequester() }
+    val settingsGearFocusRequester = remember { FocusRequester() }
+    val unlockFocusRequester = remember { FocusRequester() }
+    val retryFocusRequester = remember { FocusRequester() }
+    var settingsReturnFocus by remember { mutableStateOf<FocusRequester?>(null) }
+    var sheetWasOpen by remember { mutableStateOf(false) }
+    var pendingControlsFocus by remember { mutableStateOf(false) }
+    var topControlsFocused by remember { mutableStateOf(false) }
+    var centerControlsFocused by remember { mutableStateOf(false) }
+    var bottomControlsFocused by remember { mutableStateOf(false) }
+    var lastRemoteSeekAtMs by remember { mutableLongStateOf(0L) }
+
+    fun controlsFocused(): Boolean =
+        topControlsFocused || centerControlsFocused || bottomControlsFocused
+
     // Double-tap skip accumulation.
     var skipTotalSeconds by remember { mutableIntStateOf(0) }
     var skipSide by remember { mutableIntStateOf(1) } // -1 left, +1 right
@@ -589,6 +612,115 @@ fun PlayerScreen(
         } catch (_: Exception) {
         }
         pokeControls()
+    }
+
+    // ---- TV remote / keyboard ----
+
+    /** DPAD Left/Right (and media rewind/fast-forward): -/+10s with the
+     *  same accumulating skip indicator as double-tap. Held-key repeats are
+     *  throttled so a long press does not seek minutes. */
+    fun remoteSeek(side: Int, repeatCount: Int) {
+        val now = SystemClock.uptimeMillis()
+        if (repeatCount > 0 && now - lastRemoteSeekAtMs < 250L) return
+        lastRemoteSeekAtMs = now
+        if (pendingTapSide != null) {
+            pendingTapSide = null
+            pendingTapTick++
+        }
+        if (skipSequenceActive && side == skipSide) {
+            skipTotalSeconds += 10
+        } else {
+            skipSide = side
+            skipTotalSeconds = 10
+            skipSequenceActive = true
+        }
+        skipTick++
+        seekBy(side * 10_000L)
+        resetHideTimer()
+    }
+
+    /**
+     * Remote keys for the fullscreen player. While focus is inside the
+     * controls, DPAD moves focus and Center activates the focused control
+     * (chips, slider, buttons), so those keys are left to the focus system;
+     * media keys and Back are always handled here. While controls are
+     * hidden (focus on the container), Center toggles play/pause, Left/Right
+     * seek -/+10s and Up/Down shows the controls and focuses the play
+     * button. Back hides visible controls; with controls hidden it is left
+     * to [BackHandler], which exits. The settings sheet is a dialog in its
+     * own window, so its keys (including Back to dismiss) never reach here.
+     */
+    fun handleRemoteKey(event: KeyEvent): Boolean {
+        if (settingsTab != null || locked || errorMessage != null) return false
+        val key = event.key
+        val centerKey = key == Key.DirectionCenter || key == Key.Enter ||
+            key == Key.NumPadEnter || key == Key.Spacebar
+        val leftKey = key == Key.DirectionLeft || key == Key.MediaRewind
+        val rightKey = key == Key.DirectionRight || key == Key.MediaFastForward
+        val upKey = key == Key.DirectionUp
+        val downKey = key == Key.DirectionDown
+        val backKey = key == Key.Back
+        val playPauseKey = key == Key.MediaPlayPause
+        val playKey = key == Key.MediaPlay
+        val pauseKey = key == Key.MediaPause
+        if (!centerKey && !leftKey && !rightKey && !upKey && !downKey &&
+            !backKey && !playPauseKey && !playKey && !pauseKey
+        ) {
+            return false
+        }
+        val dpadOrCenter = centerKey || upKey || downKey ||
+            key == Key.DirectionLeft || key == Key.DirectionRight
+        if (controlsFocused() && controlsVisible && dpadOrCenter) return false
+        if (event.type == KeyEventType.KeyUp) {
+            // Consume the up matching a handled down. Back-up is left alone
+            // so the system back path is untouched when we did not hide.
+            return !backKey
+        }
+        if (event.type != KeyEventType.KeyDown) return false
+        val repeatCount = event.nativeKeyEvent.repeatCount
+        return when {
+            backKey -> if (controlsVisible) {
+                controlsVisible = false
+                runCatching { containerFocusRequester.requestFocus() }
+                true
+            } else {
+                false // BackHandler exits the player.
+            }
+            centerKey || playPauseKey -> {
+                if (repeatCount == 0) togglePlayPause()
+                true
+            }
+            playKey -> {
+                try {
+                    player.play()
+                } catch (_: Exception) {
+                }
+                pokeControls()
+                true
+            }
+            pauseKey -> {
+                try {
+                    player.pause()
+                } catch (_: Exception) {
+                }
+                pokeControls()
+                true
+            }
+            leftKey -> {
+                remoteSeek(-1, repeatCount)
+                true
+            }
+            rightKey -> {
+                remoteSeek(1, repeatCount)
+                true
+            }
+            upKey || downKey -> {
+                pokeControls()
+                pendingControlsFocus = true
+                true
+            }
+            else -> false
+        }
     }
 
     fun recordExitOnce() {
@@ -1035,19 +1167,95 @@ fun PlayerScreen(
         }
     }
 
-    // Auto-hide controls after 3s while playing with no menu open.
-    LaunchedEffect(controlsVisible, interactionTick, isPlaying, settingsTab, locked) {
-        if (controlsVisible && isPlaying && settingsTab == null && !locked) {
+    // Auto-hide controls after 3s while playing with no menu open. On TV
+    // the controls stay up while remote focus is inside them; hiding them
+    // would drop focus mid-navigation.
+    LaunchedEffect(
+        controlsVisible, interactionTick, isPlaying, settingsTab, locked,
+        controlsFocused(),
+    ) {
+        if (controlsVisible && isPlaying && settingsTab == null && !locked &&
+            !(isTv && controlsFocused())
+        ) {
             delay(3_000L)
             controlsVisible = false
         }
     }
 
     // The settings sheet is a dialog and can bring the system bars back;
-    // re-hide them whenever it closes so playback stays immersive.
+    // re-hide them whenever it closes so playback stays immersive. On TV,
+    // focus returns to the chip/gear that opened the sheet.
     LaunchedEffect(settingsTab) {
-        if (settingsTab == null) {
+        if (settingsTab != null) {
+            sheetWasOpen = true
+        } else {
             activity?.let { setSystemBarsVisible(it, visible = false) }
+            if (sheetWasOpen) {
+                sheetWasOpen = false
+                if (isTv) {
+                    delay(80L)
+                    runCatching {
+                        (settingsReturnFocus ?: centerPlayFocusRequester)
+                            .requestFocus()
+                    }
+                }
+            }
+        }
+    }
+
+    // DPAD Up/Down asked for focus inside the controls: request it once the
+    // controls are composed (they may have just been shown).
+    LaunchedEffect(pendingControlsFocus, controlsVisible) {
+        if (pendingControlsFocus && controlsVisible) {
+            repeat(3) {
+                delay(80L)
+                val focused = runCatching {
+                    centerPlayFocusRequester.requestFocus()
+                }.getOrDefault(false)
+                if (focused) {
+                    pendingControlsFocus = false
+                    return@LaunchedEffect
+                }
+            }
+            pendingControlsFocus = false
+        }
+    }
+
+    // On TV the container takes focus on entry so remote keys arrive here
+    // even before the controls are ever shown.
+    LaunchedEffect(isTv) {
+        if (isTv) {
+            delay(80L)
+            runCatching { containerFocusRequester.requestFocus() }
+        }
+    }
+
+    // When controls hide on TV, focus falls back to the container (it may
+    // have been on a control that just left composition).
+    LaunchedEffect(controlsVisible) {
+        if (!controlsVisible) {
+            pendingControlsFocus = false
+            topControlsFocused = false
+            centerControlsFocused = false
+            bottomControlsFocused = false
+            if (isTv && settingsTab == null && !locked && errorMessage == null) {
+                delay(60L)
+                runCatching { containerFocusRequester.requestFocus() }
+            }
+        }
+    }
+
+    // Locked / error states have a single obvious remote target.
+    LaunchedEffect(locked) {
+        if (locked && isTv) {
+            delay(80L)
+            runCatching { unlockFocusRequester.requestFocus() }
+        }
+    }
+    LaunchedEffect(errorMessage) {
+        if (errorMessage != null && isTv) {
+            delay(80L)
+            runCatching { retryFocusRequester.requestFocus() }
         }
     }
 
@@ -1101,6 +1309,13 @@ fun PlayerScreen(
                 // Stay locked; the unlock button is already on screen.
                 resetHideTimer()
             }
+            isTv && controlsVisible && errorMessage == null -> {
+                // Remote Back first hides the controls. The key handler
+                // normally consumes this; this covers focus being elsewhere.
+                // Phone back still exits immediately, as before.
+                controlsVisible = false
+                runCatching { containerFocusRequester.requestFocus() }
+            }
             else -> exitPlayer()
         }
     }
@@ -1134,7 +1349,11 @@ fun PlayerScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black),
+            .background(Color.Black)
+            .semantics { contentDescription = "Video player" }
+            .focusRequester(containerFocusRequester)
+            .onPreviewKeyEvent { handleRemoteKey(it) }
+            .focusable(),
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val ratio = resizeMode.aspectRatio
@@ -1160,6 +1379,12 @@ fun PlayerScreen(
                             this.player = player
                             useController = false
                             keepScreenOn = true
+                            // Compose owns all controls and remote keys;
+                            // the view must not take DPAD focus.
+                            isFocusable = false
+                            isFocusableInTouchMode = false
+                            descendantFocusability =
+                                ViewGroup.FOCUS_BLOCK_DESCENDANTS
                             this.resizeMode = resizeMode.playerViewResizeMode()
                             subtitleView?.visibility =
                                 if (externalSubtitles.document != null) {
@@ -1375,7 +1600,7 @@ fun PlayerScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    Icons.Filled.FastForward,
+                    AppIcons.FastForward,
                     contentDescription = null,
                     tint = Color.White,
                     modifier = Modifier.size(18.dp),
@@ -1406,8 +1631,8 @@ fun PlayerScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Icon(
-                    if (skipSide < 0) Icons.Filled.Replay10
-                    else Icons.Filled.Forward10,
+                    if (skipSide < 0) AppIcons.Replay10
+                    else AppIcons.Forward10,
                     contentDescription = null,
                     tint = Color.White,
                     modifier = Modifier.size(36.dp),
@@ -1435,8 +1660,8 @@ fun PlayerScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Icon(
-                    if (onLeft) Icons.Filled.BrightnessMedium
-                    else Icons.Filled.VolumeUp,
+                    if (onLeft) AppIcons.BrightnessMedium
+                    else AppIcons.VolumeUp,
                     contentDescription = null,
                     tint = Color.White,
                     modifier = Modifier.size(22.dp),
@@ -1475,7 +1700,12 @@ fun PlayerScreen(
             visible = showControls,
             enter = fadeIn(tween(durationMillis = 250)),
             exit = fadeOut(tween(durationMillis = 250)),
-            modifier = Modifier.align(Alignment.TopStart),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .onFocusChanged {
+                    topControlsFocused = it.hasFocus
+                    if (it.hasFocus) resetHideTimer()
+                },
         ) {
             Box(
                 modifier = Modifier
@@ -1495,9 +1725,12 @@ fun PlayerScreen(
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = { exitPlayer() }) {
+                    IconButton(
+                        onClick = { exitPlayer() },
+                        modifier = Modifier.tvFocusRing(CircleShape, scale = 1.08f),
+                    ) {
                         Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
+                            AppIcons.ArrowBack,
                             contentDescription = "Back",
                             tint = Color.White,
                         )
@@ -1516,10 +1749,11 @@ fun PlayerScreen(
                             pokeControls()
                             locked = true
                             settingsTab = null
-                        }
+                        },
+                        modifier = Modifier.tvFocusRing(CircleShape, scale = 1.08f),
                     ) {
                         Icon(
-                            Icons.Filled.Lock,
+                            AppIcons.Lock,
                             contentDescription = "Lock controls",
                             tint = Color.White,
                         )
@@ -1533,7 +1767,12 @@ fun PlayerScreen(
             visible = showControls,
             enter = fadeIn(tween(durationMillis = 250)),
             exit = fadeOut(tween(durationMillis = 250)),
-            modifier = Modifier.align(Alignment.Center),
+            modifier = Modifier
+                .align(Alignment.Center)
+                .onFocusChanged {
+                    centerControlsFocused = it.hasFocus
+                    if (it.hasFocus) resetHideTimer()
+                },
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1546,7 +1785,7 @@ fun PlayerScreen(
                     },
                 ) {
                     Icon(
-                        Icons.Filled.Replay10,
+                        AppIcons.Replay10,
                         contentDescription = "Back 10 seconds",
                         tint = Color.White,
                         modifier = Modifier.size(34.dp),
@@ -1563,6 +1802,7 @@ fun PlayerScreen(
                     IconButton(
                         onClick = { togglePlayPause() },
                         modifier = Modifier
+                            .focusRequester(centerPlayFocusRequester)
                             .size(72.dp)
                             .clip(CircleShape)
                             .background(Color.Black.copy(alpha = 0.45f))
@@ -1570,13 +1810,14 @@ fun PlayerScreen(
                                 width = 1.dp,
                                 color = Color.White.copy(alpha = 0.25f),
                                 shape = CircleShape,
-                            ),
+                            )
+                            .tvFocusRing(CircleShape, scale = 1.08f),
                     ) {
                         Icon(
                             when {
-                                isEnded -> Icons.Filled.Replay
-                                isPlaying -> Icons.Filled.Pause
-                                else -> Icons.Filled.PlayArrow
+                                isEnded -> AppIcons.Replay
+                                isPlaying -> AppIcons.Pause
+                                else -> AppIcons.PlayArrow
                             },
                             contentDescription = when {
                                 isEnded -> "Replay"
@@ -1595,7 +1836,7 @@ fun PlayerScreen(
                     },
                 ) {
                     Icon(
-                        Icons.Filled.Forward10,
+                        AppIcons.Forward10,
                         contentDescription = "Forward 10 seconds",
                         tint = Color.White,
                         modifier = Modifier.size(34.dp),
@@ -1620,7 +1861,12 @@ fun PlayerScreen(
             visible = showControls,
             enter = fadeIn(tween(durationMillis = 250)),
             exit = fadeOut(tween(durationMillis = 250)),
-            modifier = Modifier.align(Alignment.BottomStart),
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .onFocusChanged {
+                    bottomControlsFocused = it.hasFocus
+                    if (it.hasFocus) resetHideTimer()
+                },
         ) {
             Box(
                 modifier = Modifier
@@ -1680,7 +1926,8 @@ fun PlayerScreen(
                             ),
                             modifier = Modifier
                                 .weight(1f)
-                                .padding(horizontal = 10.dp),
+                                .padding(horizontal = 10.dp)
+                                .tvFocusRing(RoundedCornerShape(50)),
                         )
                         Text(
                             text = formatTime(durationMs),
@@ -1704,13 +1951,14 @@ fun PlayerScreen(
                                     width = 1.dp,
                                     color = Color.White.copy(alpha = 0.2f),
                                     shape = CircleShape,
-                                ),
+                                )
+                                .tvFocusRing(CircleShape, scale = 1.08f),
                         ) {
                             Icon(
                                 when {
-                                    isEnded -> Icons.Filled.Replay
-                                    isPlaying -> Icons.Filled.Pause
-                                    else -> Icons.Filled.PlayArrow
+                                    isEnded -> AppIcons.Replay
+                                    isPlaying -> AppIcons.Pause
+                                    else -> AppIcons.PlayArrow
                                 },
                                 contentDescription = when {
                                     isEnded -> "Replay"
@@ -1726,7 +1974,7 @@ fun PlayerScreen(
                                 label = "Next Ep",
                                 icon = {
                                     Icon(
-                                        Icons.Filled.SkipNext,
+                                        AppIcons.SkipNext,
                                         contentDescription = null,
                                         tint = Color.White,
                                         modifier = Modifier.size(17.dp),
@@ -1738,85 +1986,97 @@ fun PlayerScreen(
                         Spacer(modifier = Modifier.weight(1f))
                         ValueChip(
                             label = qualityChip,
+                            focusRequester = qualityChipFocusRequester,
                             icon = {
                                 Icon(
-                                    Icons.Filled.HighQuality,
+                                    AppIcons.HighQuality,
                                     contentDescription = null,
                                     tint = Color.White,
                                     modifier = Modifier.size(17.dp),
                                 )
                             },
                             onClick = {
+                                settingsReturnFocus = qualityChipFocusRequester
                                 settingsTab = PlayerSettingsTab.QUALITY
                                 pokeControls()
                             },
                         )
                         ValueChip(
                             label = audioChip,
+                            focusRequester = audioChipFocusRequester,
                             icon = {
                                 Icon(
-                                    Icons.Filled.Audiotrack,
+                                    AppIcons.Audiotrack,
                                     contentDescription = null,
                                     tint = Color.White,
                                     modifier = Modifier.size(17.dp),
                                 )
                             },
                             onClick = {
+                                settingsReturnFocus = audioChipFocusRequester
                                 settingsTab = PlayerSettingsTab.AUDIO
                                 pokeControls()
                             },
                         )
                         ValueChip(
                             label = subtitleChip,
+                            focusRequester = subtitleChipFocusRequester,
                             icon = {
                                 Icon(
-                                    Icons.Filled.ClosedCaption,
+                                    AppIcons.ClosedCaption,
                                     contentDescription = null,
                                     tint = Color.White,
                                     modifier = Modifier.size(17.dp),
                                 )
                             },
                             onClick = {
+                                settingsReturnFocus = subtitleChipFocusRequester
                                 settingsTab = PlayerSettingsTab.SUBTITLES
                                 pokeControls()
                             },
                         )
                         ValueChip(
                             label = formatSpeed(speed),
+                            focusRequester = speedChipFocusRequester,
                             icon = {
                                 Icon(
-                                    Icons.Filled.Speed,
+                                    AppIcons.Speed,
                                     contentDescription = null,
                                     tint = Color.White,
                                     modifier = Modifier.size(17.dp),
                                 )
                             },
                             onClick = {
+                                settingsReturnFocus = speedChipFocusRequester
                                 settingsTab = PlayerSettingsTab.SPEED
                                 pokeControls()
                             },
                         )
                         ValueChip(
                             label = resizeMode.label,
+                            focusRequester = resizeChipFocusRequester,
                             icon = {
                                 Icon(
-                                    Icons.Filled.AspectRatio,
+                                    AppIcons.AspectRatio,
                                     contentDescription = null,
                                     tint = Color.White,
                                     modifier = Modifier.size(17.dp),
                                 )
                             },
                             onClick = {
+                                settingsReturnFocus = resizeChipFocusRequester
                                 settingsTab = PlayerSettingsTab.RESIZE
                                 pokeControls()
                             },
                         )
                         IconButton(
                             onClick = {
+                                settingsReturnFocus = settingsGearFocusRequester
                                 settingsTab = PlayerSettingsTab.QUALITY
                                 pokeControls()
                             },
                             modifier = Modifier
+                                .focusRequester(settingsGearFocusRequester)
                                 .size(40.dp)
                                 .clip(CircleShape)
                                 .background(Color.Black.copy(alpha = 0.45f))
@@ -1824,10 +2084,11 @@ fun PlayerScreen(
                                     width = 1.dp,
                                     color = Color.White.copy(alpha = 0.2f),
                                     shape = CircleShape,
-                                ),
+                                )
+                                .tvFocusRing(CircleShape, scale = 1.08f),
                         ) {
                             Icon(
-                                Icons.Filled.Settings,
+                                AppIcons.Settings,
                                 contentDescription = "Settings",
                                 tint = Color.White,
                                 modifier = Modifier.size(20.dp),
@@ -1844,11 +2105,13 @@ fun PlayerScreen(
                 onClick = {
                     locked = false
                     pokeControls()
+                    if (isTv) pendingControlsFocus = true
                 },
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .windowInsetsPadding(WindowInsets.displayCutout)
                     .padding(start = 18.dp)
+                    .focusRequester(unlockFocusRequester)
                     .size(52.dp)
                     .clip(CircleShape)
                     .background(Color.Black.copy(alpha = 0.45f))
@@ -1856,10 +2119,11 @@ fun PlayerScreen(
                         width = 1.dp,
                         color = Color.White.copy(alpha = 0.25f),
                         shape = CircleShape,
-                    ),
+                    )
+                    .tvFocusRing(CircleShape, scale = 1.08f),
             ) {
                 Icon(
-                    Icons.Filled.LockOpen,
+                    AppIcons.LockOpen,
                     contentDescription = "Unlock controls",
                     tint = Color.White,
                 )
@@ -1924,7 +2188,7 @@ fun PlayerScreen(
                 verticalArrangement = Arrangement.Center,
             ) {
                 Icon(
-                    Icons.Filled.ErrorOutline,
+                    AppIcons.ErrorOutline,
                     contentDescription = null,
                     tint = Color.White,
                     modifier = Modifier.size(44.dp),
@@ -1953,11 +2217,19 @@ fun PlayerScreen(
                             } catch (_: Exception) {
                             }
                             pokeControls()
-                        }
+                            if (isTv) pendingControlsFocus = true
+                        },
+                        modifier = Modifier
+                            .focusRequester(retryFocusRequester)
+                            .tvFocusRing(RoundedCornerShape(50), scale = 1.05f),
                     ) {
                         Text("Retry")
                     }
-                    TextButton(onClick = { exitPlayer() }) {
+                    TextButton(
+                        onClick = { exitPlayer() },
+                        modifier = Modifier
+                            .tvFocusRing(RoundedCornerShape(50), scale = 1.05f),
+                    ) {
                         Text("Back", color = Color.White)
                     }
                 }
@@ -2003,6 +2275,27 @@ fun InlineWatchPlayer(
     var lastSubtitleForceKey by remember(player) { mutableStateOf<String?>(null) }
     var settingsTab by remember(player) { mutableStateOf<PlayerSettingsTab?>(null) }
     var playerView by remember(player) { mutableStateOf<PlayerView?>(null) }
+
+    // TV remote support, same approach as fullscreen. Unlike fullscreen the
+    // container does not grab focus on entry (the detail page owns DPAD
+    // navigation); focus reaches it by navigating onto the player, Down
+    // enters the controls and Up/Back leaves again.
+    val isTv = remember(context) { context.isTvDevice() }
+    val containerFocusRequester = remember { FocusRequester() }
+    val centerPlayFocusRequester = remember { FocusRequester() }
+    val qualityChipFocusRequester = remember { FocusRequester() }
+    val audioChipFocusRequester = remember { FocusRequester() }
+    val subtitleChipFocusRequester = remember { FocusRequester() }
+    val speedChipFocusRequester = remember { FocusRequester() }
+    var settingsReturnFocus by remember { mutableStateOf<FocusRequester?>(null) }
+    var sheetWasOpen by remember { mutableStateOf(false) }
+    var pendingControlsFocus by remember { mutableStateOf(false) }
+    var centerControlsFocused by remember { mutableStateOf(false) }
+    var bottomControlsFocused by remember { mutableStateOf(false) }
+    var lastRemoteSeekAtMs by remember { mutableLongStateOf(0L) }
+
+    fun controlsFocused(): Boolean = centerControlsFocused || bottomControlsFocused
+
     var widthPx by remember { mutableIntStateOf(0) }
     var heightPx by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
@@ -2053,6 +2346,128 @@ fun InlineWatchPlayer(
     fun pokeControls() {
         controlsVisible = true
         interactionTick++
+    }
+
+    fun togglePlayPause() {
+        try {
+            when {
+                playbackState == Player.STATE_ENDED -> {
+                    player.seekTo(0L)
+                    player.play()
+                }
+                player.isPlaying -> player.pause()
+                else -> player.play()
+            }
+        } catch (_: Exception) {
+        }
+        pokeControls()
+    }
+
+    fun seekBy(deltaMs: Long) {
+        try {
+            val target = (player.currentPosition + deltaMs).coerceAtLeast(0L)
+            val duration = player.duration
+            player.seekTo(
+                if (duration != C.TIME_UNSET && duration > 0) {
+                    target.coerceAtMost(duration)
+                } else {
+                    target
+                }
+            )
+            positionMs = player.currentPosition.coerceAtLeast(0L)
+        } catch (_: Exception) {
+        }
+    }
+
+    // ---- TV remote / keyboard ----
+
+    /** DPAD Left/Right (and media rewind/fast-forward): -/+10s. Inline has
+     *  no skip indicator, so the controls are shown briefly instead. */
+    fun remoteSeek(side: Int, repeatCount: Int) {
+        val now = SystemClock.uptimeMillis()
+        if (repeatCount > 0 && now - lastRemoteSeekAtMs < 250L) return
+        lastRemoteSeekAtMs = now
+        seekBy(side * 10_000L)
+        pokeControls()
+    }
+
+    /**
+     * Remote keys for the inline player, active only while focus is on the
+     * player or its controls. Focus inside the controls: DPAD moves focus
+     * and Center activates, as in fullscreen. Focus on the container:
+     * Center toggles, Left/Right seek, Down shows controls and focuses the
+     * play button, Up is left to focus search so the user can navigate off
+     * the player, and Back hides visible controls (otherwise it is left to
+     * the page). The settings sheet is a separate dialog window.
+     */
+    fun handleRemoteKey(event: KeyEvent): Boolean {
+        if (settingsTab != null || errorMessage != null) return false
+        val key = event.key
+        val centerKey = key == Key.DirectionCenter || key == Key.Enter ||
+            key == Key.NumPadEnter || key == Key.Spacebar
+        val leftKey = key == Key.DirectionLeft || key == Key.MediaRewind
+        val rightKey = key == Key.DirectionRight || key == Key.MediaFastForward
+        val upKey = key == Key.DirectionUp
+        val downKey = key == Key.DirectionDown
+        val backKey = key == Key.Back
+        val playPauseKey = key == Key.MediaPlayPause
+        val playKey = key == Key.MediaPlay
+        val pauseKey = key == Key.MediaPause
+        if (!centerKey && !leftKey && !rightKey && !upKey && !downKey &&
+            !backKey && !playPauseKey && !playKey && !pauseKey
+        ) {
+            return false
+        }
+        val dpadOrCenter = centerKey || upKey || downKey ||
+            key == Key.DirectionLeft || key == Key.DirectionRight
+        if (controlsFocused() && controlsVisible && dpadOrCenter) return false
+        if (upKey) return false // Leave the player upwards.
+        if (event.type == KeyEventType.KeyUp) return !backKey
+        if (event.type != KeyEventType.KeyDown) return false
+        val repeatCount = event.nativeKeyEvent.repeatCount
+        return when {
+            backKey -> if (controlsVisible) {
+                controlsVisible = false
+                runCatching { containerFocusRequester.requestFocus() }
+                true
+            } else {
+                false // The page handles Back.
+            }
+            centerKey || playPauseKey -> {
+                if (repeatCount == 0) togglePlayPause()
+                true
+            }
+            playKey -> {
+                try {
+                    player.play()
+                } catch (_: Exception) {
+                }
+                pokeControls()
+                true
+            }
+            pauseKey -> {
+                try {
+                    player.pause()
+                } catch (_: Exception) {
+                }
+                pokeControls()
+                true
+            }
+            leftKey -> {
+                remoteSeek(-1, repeatCount)
+                true
+            }
+            rightKey -> {
+                remoteSeek(1, repeatCount)
+                true
+            }
+            downKey -> {
+                pokeControls()
+                pendingControlsFocus = true
+                true
+            }
+            else -> false
+        }
     }
 
     fun applyTrackOverride(option: TrackOption) {
@@ -2158,8 +2573,14 @@ fun InlineWatchPlayer(
         }
     }
 
-    LaunchedEffect(controlsVisible, interactionTick, isPlaying, settingsTab) {
-        if (controlsVisible && isPlaying && settingsTab == null) {
+    LaunchedEffect(
+        controlsVisible, interactionTick, isPlaying, settingsTab,
+        controlsFocused(),
+    ) {
+        // On TV, controls stay up while remote focus is inside them.
+        if (controlsVisible && isPlaying && settingsTab == null &&
+            !(isTv && controlsFocused())
+        ) {
             delay(3_000L)
             controlsVisible = false
         }
@@ -2174,6 +2595,48 @@ fun InlineWatchPlayer(
             liftAboveControls = controlsVisible,
             externalActive = externalSubtitles.document != null,
         )
+    }
+
+    // DPAD Down asked for focus inside the controls: request it once the
+    // controls are composed (they may have just been shown).
+    LaunchedEffect(pendingControlsFocus, controlsVisible) {
+        if (pendingControlsFocus && controlsVisible) {
+            repeat(3) {
+                delay(80L)
+                val focused = runCatching {
+                    centerPlayFocusRequester.requestFocus()
+                }.getOrDefault(false)
+                if (focused) {
+                    pendingControlsFocus = false
+                    return@LaunchedEffect
+                }
+            }
+            pendingControlsFocus = false
+        }
+    }
+
+    LaunchedEffect(controlsVisible) {
+        if (!controlsVisible) {
+            pendingControlsFocus = false
+            centerControlsFocused = false
+            bottomControlsFocused = false
+        }
+    }
+
+    // On TV, focus returns to the chip that opened the settings sheet.
+    LaunchedEffect(settingsTab) {
+        if (settingsTab != null) {
+            sheetWasOpen = true
+        } else if (sheetWasOpen) {
+            sheetWasOpen = false
+            if (isTv) {
+                delay(80L)
+                runCatching {
+                    (settingsReturnFocus ?: centerPlayFocusRequester)
+                        .requestFocus()
+                }
+            }
+        }
     }
 
     val trackOptions = remember(player, tracksVersion) { collectTrackOptions(player) }
@@ -2199,6 +2662,10 @@ fun InlineWatchPlayer(
     Box(
         modifier = modifier
             .background(Color.Black)
+            .semantics { contentDescription = "Video player" }
+            .focusRequester(containerFocusRequester)
+            .onPreviewKeyEvent { handleRemoteKey(it) }
+            .focusable()
             .onSizeChanged {
                 widthPx = it.width
                 heightPx = it.height
@@ -2210,6 +2677,11 @@ fun InlineWatchPlayer(
                     this.player = player
                     useController = false
                     keepScreenOn = true
+                    // Compose owns all controls and remote keys; the view
+                    // must not take DPAD focus.
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                     subtitleView?.visibility =
                         if (externalSubtitles.document != null) {
@@ -2316,7 +2788,12 @@ fun InlineWatchPlayer(
         // whenever playback is paused/ended so the state is obvious.
         if (showControls || !isPlaying) {
             Box(
-                modifier = Modifier.align(Alignment.Center),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .onFocusChanged {
+                        centerControlsFocused = it.hasFocus
+                        if (it.hasFocus) interactionTick++
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 if (isBuffering) {
@@ -2327,21 +2804,9 @@ fun InlineWatchPlayer(
                     )
                 }
                 IconButton(
-                    onClick = {
-                        try {
-                            when {
-                                isEnded -> {
-                                    player.seekTo(0L)
-                                    player.play()
-                                }
-                                isPlaying -> player.pause()
-                                else -> player.play()
-                            }
-                        } catch (_: Exception) {
-                        }
-                        pokeControls()
-                    },
+                    onClick = { togglePlayPause() },
                     modifier = Modifier
+                        .focusRequester(centerPlayFocusRequester)
                         .size(60.dp)
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.45f))
@@ -2349,13 +2814,14 @@ fun InlineWatchPlayer(
                             width = 1.dp,
                             color = Color.White.copy(alpha = 0.25f),
                             shape = CircleShape,
-                        ),
+                        )
+                        .tvFocusRing(CircleShape, scale = 1.08f),
                 ) {
                     Icon(
                         when {
-                            isEnded -> Icons.Filled.Replay
-                            isPlaying -> Icons.Filled.Pause
-                            else -> Icons.Filled.PlayArrow
+                            isEnded -> AppIcons.Replay
+                            isPlaying -> AppIcons.Pause
+                            else -> AppIcons.PlayArrow
                         },
                         contentDescription = when {
                             isEnded -> "Replay"
@@ -2383,7 +2849,12 @@ fun InlineWatchPlayer(
             visible = showControls,
             enter = fadeIn(tween(durationMillis = 250)),
             exit = fadeOut(tween(durationMillis = 250)),
-            modifier = Modifier.align(Alignment.BottomStart),
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .onFocusChanged {
+                    bottomControlsFocused = it.hasFocus
+                    if (it.hasFocus) interactionTick++
+                },
         ) {
             Box(
                 modifier = Modifier
@@ -2407,30 +2878,34 @@ fun InlineWatchPlayer(
                     ) {
                         ValueChip(
                             label = qualityChipLabel(selectedVideo),
+                            focusRequester = qualityChipFocusRequester,
                             icon = {
                                 Icon(
-                                    Icons.Filled.HighQuality,
+                                    AppIcons.HighQuality,
                                     contentDescription = null,
                                     tint = Color.White,
                                     modifier = Modifier.size(16.dp),
                                 )
                             },
                             onClick = {
+                                settingsReturnFocus = qualityChipFocusRequester
                                 settingsTab = PlayerSettingsTab.QUALITY
                                 pokeControls()
                             },
                         )
                         ValueChip(
                             label = audioChipLabel(selectedAudio),
+                            focusRequester = audioChipFocusRequester,
                             icon = {
                                 Icon(
-                                    Icons.Filled.Audiotrack,
+                                    AppIcons.Audiotrack,
                                     contentDescription = null,
                                     tint = Color.White,
                                     modifier = Modifier.size(16.dp),
                                 )
                             },
                             onClick = {
+                                settingsReturnFocus = audioChipFocusRequester
                                 settingsTab = PlayerSettingsTab.AUDIO
                                 pokeControls()
                             },
@@ -2439,30 +2914,34 @@ fun InlineWatchPlayer(
                             label = externalSubtitleChipLabel(
                                 externalSubtitles, subtitlesOffPref, selectedText,
                             ),
+                            focusRequester = subtitleChipFocusRequester,
                             icon = {
                                 Icon(
-                                    Icons.Filled.ClosedCaption,
+                                    AppIcons.ClosedCaption,
                                     contentDescription = null,
                                     tint = Color.White,
                                     modifier = Modifier.size(16.dp),
                                 )
                             },
                             onClick = {
+                                settingsReturnFocus = subtitleChipFocusRequester
                                 settingsTab = PlayerSettingsTab.SUBTITLES
                                 pokeControls()
                             },
                         )
                         ValueChip(
                             label = formatSpeed(speed),
+                            focusRequester = speedChipFocusRequester,
                             icon = {
                                 Icon(
-                                    Icons.Filled.Speed,
+                                    AppIcons.Speed,
                                     contentDescription = null,
                                     tint = Color.White,
                                     modifier = Modifier.size(16.dp),
                                 )
                             },
                             onClick = {
+                                settingsReturnFocus = speedChipFocusRequester
                                 settingsTab = PlayerSettingsTab.SPEED
                                 pokeControls()
                             },
@@ -2508,7 +2987,8 @@ fun InlineWatchPlayer(
                             ),
                             modifier = Modifier
                                 .weight(1f)
-                                .padding(horizontal = 8.dp),
+                                .padding(horizontal = 8.dp)
+                                .tvFocusRing(RoundedCornerShape(50)),
                         )
                         Text(
                             text = formatTime(durationMs),
@@ -2516,9 +2996,13 @@ fun InlineWatchPlayer(
                             fontSize = 12.sp,
                             fontFamily = FontFamily.Monospace,
                         )
-                        IconButton(onClick = onFullscreen) {
+                        IconButton(
+                            onClick = onFullscreen,
+                            modifier = Modifier
+                                .tvFocusRing(CircleShape, scale = 1.08f),
+                        ) {
                             Icon(
-                                Icons.Filled.Fullscreen,
+                                AppIcons.Fullscreen,
                                 contentDescription = "Fullscreen",
                                 tint = Color.White,
                             )
@@ -2639,11 +3123,17 @@ fun InlineWatchPlayer(
                             } catch (_: Exception) {
                             }
                             pokeControls()
-                        }
+                        },
+                        modifier = Modifier
+                            .tvFocusRing(RoundedCornerShape(50), scale = 1.05f),
                     ) {
                         Text("Retry")
                     }
-                    TextButton(onClick = onFullscreen) {
+                    TextButton(
+                        onClick = onFullscreen,
+                        modifier = Modifier
+                            .tvFocusRing(RoundedCornerShape(50), scale = 1.05f),
+                    ) {
                         Text("Fullscreen", color = Color.White)
                     }
                 }
@@ -2692,6 +3182,18 @@ private fun PlayerSettingsSheet(
     } else {
         PlayerSettingsTab.entries.filter { it != PlayerSettingsTab.RESIZE }
     }
+    // On TV, initial focus lands on the selected tab so Left/Right switches
+    // tabs and Down moves into the rows. Touch opening on phone is
+    // unaffected (no focus request, no ring).
+    val context = LocalContext.current
+    val isTv = remember(context) { context.isTvDevice() }
+    val selectedTabFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        if (isTv) {
+            delay(100L)
+            runCatching { selectedTabFocusRequester.requestFocus() }
+        }
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -2710,9 +3212,12 @@ private fun PlayerSettingsSheet(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(onClick = onDismiss) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.tvFocusRing(CircleShape, scale = 1.08f),
+                ) {
                     Icon(
-                        Icons.Filled.Close,
+                        AppIcons.Close,
                         contentDescription = "Close settings",
                         tint = Color.White,
                     )
@@ -2728,6 +3233,17 @@ private fun PlayerSettingsSheet(
                     Tab(
                         selected = entry == tab,
                         onClick = { onTabChange(entry) },
+                        modifier = Modifier
+                            .tvFocusRing(RoundedCornerShape(10.dp))
+                            .then(
+                                if (entry == tab) {
+                                    Modifier.focusRequester(
+                                        selectedTabFocusRequester
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            ),
                         text = { Text(entry.label) },
                         selectedContentColor = MaterialTheme.colorScheme.secondary,
                         unselectedContentColor = Color.White.copy(alpha = 0.7f),
@@ -2904,6 +3420,44 @@ private fun MenuSectionLabel(text: String) {
     )
 }
 
+// ---- TV remote support ----
+
+/** Teal focus ring color for DPAD navigation (brand accent). */
+private val TvFocusRingColor = Color(0xFF00C2CB)
+
+/** True on Android TV / Google TV (leanback), false on phone/tablet. */
+private fun Context.isTvDevice(): Boolean {
+    val uiModeManager =
+        getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+    return uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+}
+
+/**
+ * Visible teal ring (and optional slight scale) while this control has
+ * DPAD/keyboard focus. Touch never moves Compose focus, so the phone UI is
+ * unchanged.
+ */
+@Composable
+private fun Modifier.tvFocusRing(shape: Shape, scale: Float = 1f): Modifier {
+    var focused by remember { mutableStateOf(false) }
+    return this
+        .onFocusChanged { focused = it.hasFocus }
+        .then(
+            if (focused && scale != 1f) {
+                Modifier.graphicsLayer(scaleX = scale, scaleY = scale)
+            } else {
+                Modifier
+            }
+        )
+        .then(
+            if (focused) {
+                Modifier.border(2.dp, TvFocusRingColor, shape)
+            } else {
+                Modifier
+            }
+        )
+}
+
 // ---- small shared controls ----
 
 @Composable
@@ -2916,7 +3470,8 @@ private fun CenterControlButton(
         modifier = Modifier
             .size(56.dp)
             .clip(CircleShape)
-            .background(Color.Black.copy(alpha = 0.35f)),
+            .background(Color.Black.copy(alpha = 0.35f))
+            .tvFocusRing(CircleShape, scale = 1.08f),
     ) {
         content()
     }
@@ -2927,9 +3482,17 @@ private fun ValueChip(
     label: String,
     icon: @Composable () -> Unit,
     onClick: () -> Unit,
+    focusRequester: FocusRequester? = null,
 ) {
     Row(
         modifier = Modifier
+            .then(
+                if (focusRequester != null) {
+                    Modifier.focusRequester(focusRequester)
+                } else {
+                    Modifier
+                }
+            )
             .clip(RoundedCornerShape(50))
             .background(Color.Black.copy(alpha = 0.45f))
             .border(
@@ -2937,6 +3500,7 @@ private fun ValueChip(
                 color = Color.White.copy(alpha = 0.2f),
                 shape = RoundedCornerShape(50),
             )
+            .tvFocusRing(RoundedCornerShape(50), scale = 1.05f)
             .clickable { onClick() }
             .padding(horizontal = 11.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2960,10 +3524,26 @@ private fun MenuRow(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
+    var focused by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
+            .background(
+                if (focused) {
+                    TvFocusRingColor.copy(alpha = 0.18f)
+                } else {
+                    Color.Transparent
+                }
+            )
+            .then(
+                if (focused) {
+                    Modifier.border(2.dp, TvFocusRingColor, RoundedCornerShape(10.dp))
+                } else {
+                    Modifier
+                }
+            )
+            .onFocusChanged { focused = it.hasFocus }
             .clickable { onClick() }
             .padding(horizontal = 10.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2989,7 +3569,7 @@ private fun MenuRow(
         }
         if (selected) {
             Icon(
-                Icons.Filled.Check,
+                AppIcons.Check,
                 contentDescription = "Selected",
                 tint = MaterialTheme.colorScheme.secondary,
                 modifier = Modifier.size(20.dp),

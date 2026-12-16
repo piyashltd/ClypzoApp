@@ -2,6 +2,10 @@
 
 package com.clypzo.app.download
 
+import com.clypzo.app.ui.AppIcons
+import com.clypzo.app.ui.LocalIsTv
+import com.clypzo.app.ui.tvFocusRing
+
 import android.os.StatFs
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
@@ -29,15 +33,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -216,6 +211,10 @@ fun DownloadsScreen(onPlay: (DownloadEntry) -> Unit) {
             },
             confirmButton = {
                 TextButton(
+                    modifier = Modifier.tvFocusRing(
+                        cornerRadius = 28.dp,
+                        focusedScale = 1.06f,
+                    ),
                     onClick = {
                         repository.remove(entryToDelete.id)
                         pendingDeleteEntry = null
@@ -226,7 +225,13 @@ fun DownloadsScreen(onPlay: (DownloadEntry) -> Unit) {
                 ) { Text("Delete") }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteEntry = null }) { Text("Cancel") }
+                TextButton(
+                    onClick = { pendingDeleteEntry = null },
+                    modifier = Modifier.tvFocusRing(
+                        cornerRadius = 28.dp,
+                        focusedScale = 1.06f,
+                    ),
+                ) { Text("Cancel") }
             },
         )
     }
@@ -251,6 +256,10 @@ fun DownloadsScreen(onPlay: (DownloadEntry) -> Unit) {
             },
             confirmButton = {
                 TextButton(
+                    modifier = Modifier.tvFocusRing(
+                        cornerRadius = 28.dp,
+                        focusedScale = 1.06f,
+                    ),
                     onClick = {
                         if (selectedKey == folderToDelete.key) selectedKey = null
                         folderToDelete.entries.forEach { repository.remove(it.id) }
@@ -262,7 +271,13 @@ fun DownloadsScreen(onPlay: (DownloadEntry) -> Unit) {
                 ) { Text("Delete all") }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteFolder = null }) { Text("Cancel") }
+                TextButton(
+                    onClick = { pendingDeleteFolder = null },
+                    modifier = Modifier.tvFocusRing(
+                        cornerRadius = 28.dp,
+                        focusedScale = 1.06f,
+                    ),
+                ) { Text("Cancel") }
             },
         )
     }
@@ -288,18 +303,26 @@ private fun FolderList(
     onPauseAll: () -> Unit,
     onResumeAll: () -> Unit,
 ) {
+    val isTv = LocalIsTv.current
     val totalSpeed = speeds.values.sum()
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(
+            horizontal = 16.dp,
+            vertical = if (isTv) 16.dp else 12.dp,
+        ),
+        verticalArrangement = Arrangement.spacedBy(if (isTv) 14.dp else 10.dp),
     ) {
         item(key = "header") {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = "Downloads",
-                        style = MaterialTheme.typography.headlineSmall,
+                        style = if (isTv) {
+                            MaterialTheme.typography.headlineMedium
+                        } else {
+                            MaterialTheme.typography.headlineSmall
+                        },
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f),
                     )
@@ -315,14 +338,14 @@ private fun FolderList(
                     // only when there is something to pause/resume.
                     if (entries.any { it.isPausable }) {
                         SmallIconButton(
-                            icon = Icons.Filled.Pause,
+                            icon = AppIcons.Pause,
                             contentDescription = "Pause all downloads",
                             onClick = onPauseAll,
                         )
                     }
                     if (entries.any { it.isResumable }) {
                         SmallIconButton(
-                            icon = Icons.Filled.PlayArrow,
+                            icon = AppIcons.PlayArrow,
                             contentDescription = "Resume all downloads",
                             onClick = onResumeAll,
                         )
@@ -430,14 +453,20 @@ private fun FolderCard(
     onResumeAll: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    Card(onClick = onOpen, modifier = Modifier.fillMaxWidth()) {
+    val isTv = LocalIsTv.current
+    Card(
+        onClick = onOpen,
+        modifier = Modifier
+            .fillMaxWidth()
+            .tvFocusRing(cornerRadius = 14.dp, focusedScale = 1.015f),
+    ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 PosterImage(
                     url = folder.poster,
                     isSeries = folder.isSeries,
-                    width = 48,
-                    height = 72,
+                    width = if (isTv) 64 else 48,
+                    height = if (isTv) 96 else 72,
                 )
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -489,15 +518,22 @@ private fun MovieCard(
     onResume: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val isTv = LocalIsTv.current
     val completed = entry.state == Download.STATE_COMPLETED
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .tvFocusRing(cornerRadius = 14.dp, focusedScale = 1.015f)
             .then(if (completed) Modifier.clickable { onPlay() } else Modifier)
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                PosterImage(url = entry.poster, isSeries = false, width = 48, height = 72)
+                PosterImage(
+                    url = entry.poster,
+                    isSeries = false,
+                    width = if (isTv) 64 else 48,
+                    height = if (isTv) 96 else 72,
+                )
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -552,20 +588,20 @@ private fun FolderActionIcons(
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (folder.entries.any { it.isPausable }) {
             SmallIconButton(
-                icon = Icons.Filled.Pause,
+                icon = AppIcons.Pause,
                 contentDescription = "Pause all in ${folder.title}",
                 onClick = onPauseAll,
             )
         }
         if (folder.entries.any { it.isResumable }) {
             SmallIconButton(
-                icon = Icons.Filled.PlayArrow,
+                icon = AppIcons.PlayArrow,
                 contentDescription = "Resume all in ${folder.title}",
                 onClick = onResumeAll,
             )
         }
         SmallIconButton(
-            icon = Icons.Filled.Delete,
+            icon = AppIcons.Delete,
             contentDescription = "Delete ${folder.title} folder",
             tint = MaterialTheme.colorScheme.error,
             onClick = onDelete,
@@ -590,6 +626,7 @@ private fun FolderDetail(
     onResumeAll: () -> Unit,
     onDeleteFolder: () -> Unit,
 ) {
+    val isTv = LocalIsTv.current
     val folderSpeed = folder.entries.sumOf { speeds[it.id] ?: 0.0 }
     val bySeason = remember(folder.entries) {
         folder.entries.groupBy { it.season }
@@ -599,14 +636,17 @@ private fun FolderDetail(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(
+            horizontal = 16.dp,
+            vertical = if (isTv) 16.dp else 12.dp,
+        ),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         item(key = "folder-header") {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     SmallIconButton(
-                        icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        icon = AppIcons.ArrowBack,
                         contentDescription = "Back to downloads",
                         onClick = onBack,
                     )
@@ -614,8 +654,8 @@ private fun FolderDetail(
                     PosterImage(
                         url = folder.poster,
                         isSeries = folder.isSeries,
-                        width = 40,
-                        height = 60,
+                        width = if (isTv) 52 else 40,
+                        height = if (isTv) 78 else 60,
                     )
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -696,18 +736,27 @@ private fun EpisodeRow(
     onResume: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val isTv = LocalIsTv.current
     val completed = entry.state == Download.STATE_COMPLETED
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .tvFocusRing(cornerRadius = 12.dp, focusedScale = 1.01f)
             .then(if (completed) Modifier.clickable { onPlay() } else Modifier)
-            .padding(vertical = 8.dp),
+            .padding(
+                horizontal = if (isTv) 12.dp else 0.dp,
+                vertical = if (isTv) 12.dp else 8.dp,
+            ),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = episodeLabel(entry),
-                    style = MaterialTheme.typography.bodyLarge,
+                    style = if (isTv) {
+                        MaterialTheme.typography.titleMedium
+                    } else {
+                        MaterialTheme.typography.bodyLarge
+                    },
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -759,24 +808,24 @@ private fun EntryActionIcons(
     Row(verticalAlignment = Alignment.CenterVertically) {
         when (entry.state) {
             Download.STATE_COMPLETED -> SmallIconButton(
-                icon = Icons.Filled.PlayArrow,
+                icon = AppIcons.PlayArrow,
                 contentDescription = "Play ${entryTitle(entry)}",
                 tint = MaterialTheme.colorScheme.primary,
                 onClick = onPlay,
             )
             Download.STATE_DOWNLOADING, Download.STATE_QUEUED,
             Download.STATE_RESTARTING -> SmallIconButton(
-                icon = Icons.Filled.Pause,
+                icon = AppIcons.Pause,
                 contentDescription = "Pause ${entryTitle(entry)}",
                 onClick = onPause,
             )
             Download.STATE_STOPPED -> SmallIconButton(
-                icon = Icons.Filled.PlayArrow,
+                icon = AppIcons.PlayArrow,
                 contentDescription = "Resume ${entryTitle(entry)}",
                 onClick = onResume,
             )
             Download.STATE_FAILED -> SmallIconButton(
-                icon = Icons.Filled.Refresh,
+                icon = AppIcons.Refresh,
                 contentDescription = "Retry ${entryTitle(entry)}",
                 tint = MaterialTheme.colorScheme.error,
                 onClick = onResume,
@@ -786,7 +835,7 @@ private fun EntryActionIcons(
             }
         }
         SmallIconButton(
-            icon = Icons.Filled.Delete,
+            icon = AppIcons.Delete,
             contentDescription = "Delete ${entryTitle(entry)}",
             tint = MaterialTheme.colorScheme.error,
             onClick = onDelete,
@@ -802,12 +851,18 @@ private fun SmallIconButton(
     tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     onClick: () -> Unit,
 ) {
-    IconButton(onClick = onClick, modifier = Modifier.size(36.dp)) {
+    val isTv = LocalIsTv.current
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier
+            .size(if (isTv) 44.dp else 36.dp)
+            .tvFocusRing(cornerRadius = 28.dp, focusedScale = 1.1f),
+    ) {
         Icon(
             icon,
             contentDescription = contentDescription,
             tint = tint,
-            modifier = Modifier.size(20.dp),
+            modifier = Modifier.size(if (isTv) 24.dp else 20.dp),
         )
     }
 }
@@ -818,6 +873,7 @@ private fun SmallIconButton(
 
 @Composable
 private fun EmptyDownloads(freeBytes: Long?) {
+    val isTv = LocalIsTv.current
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -825,7 +881,11 @@ private fun EmptyDownloads(freeBytes: Long?) {
     ) {
         Text(
             text = "Downloads",
-            style = MaterialTheme.typography.headlineSmall,
+            style = if (isTv) {
+                MaterialTheme.typography.headlineMedium
+            } else {
+                MaterialTheme.typography.headlineSmall
+            },
             fontWeight = FontWeight.Bold,
         )
         Spacer(modifier = Modifier.height(4.dp))
@@ -848,7 +908,7 @@ private fun EmptyDownloads(freeBytes: Long?) {
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                 ) {
                     Icon(
-                        Icons.Filled.Folder,
+                        AppIcons.Folder,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(36.dp),
@@ -949,7 +1009,7 @@ private fun PosterImage(url: String, isSeries: Boolean, width: Int, height: Int)
             )
         }
         Icon(
-            if (isSeries) Icons.Filled.Tv else Icons.Filled.Movie,
+            if (isSeries) AppIcons.Tv else AppIcons.Movie,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(24.dp),

@@ -40,14 +40,6 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -316,6 +308,7 @@ private fun DetailContent(
     onItem: (ContentSummary) -> Unit,
     onDownloadSheet: (Map<Int, List<DownloadRequestData>>, Int, Boolean) -> Unit,
 ) {
+    val isTv = LocalIsTv.current
     val item = detail.summary
     val episodes = detail.episodesOf(season)
     var screenshotIndex by remember(item.id) { mutableStateOf<Int?>(null) }
@@ -572,12 +565,16 @@ private fun DetailContent(
                             },
                             modifier = Modifier
                                 .align(Alignment.Center)
-                                .size(64.dp)
+                                .size(if (isTv) 80.dp else 64.dp)
+                                .tvFocusRing(
+                                    cornerRadius = 48.dp,
+                                    focusedScale = 1.1f,
+                                )
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.9f)),
                         ) {
                             Icon(
-                                Icons.Filled.PlayArrow,
+                                AppIcons.PlayArrow,
                                 contentDescription = "Play",
                                 tint = Color.White,
                                 modifier = Modifier.size(36.dp),
@@ -601,11 +598,12 @@ private fun DetailContent(
                         .align(Alignment.TopStart)
                         .statusBarsPadding()
                         .padding(8.dp)
+                        .tvFocusRing(cornerRadius = 28.dp, focusedScale = 1.1f)
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.45f)),
                 ) {
                     Icon(
-                        Icons.AutoMirrored.Filled.ArrowBack,
+                        AppIcons.ArrowBack,
                         contentDescription = "Back",
                         tint = Color.White,
                     )
@@ -621,7 +619,7 @@ private fun DetailContent(
                         contentDescription = item.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .width(96.dp)
+                            .width(if (isTv) 140.dp else 96.dp)
                             .aspectRatio(2f / 3f)
                             .clip(RoundedCornerShape(12.dp))
                             .background(MaterialTheme.colorScheme.surfaceVariant),
@@ -630,14 +628,18 @@ private fun DetailContent(
                     Column(Modifier.weight(1f)) {
                         Text(
                             item.title,
-                            style = MaterialTheme.typography.headlineSmall,
+                            style = if (isTv) {
+                                MaterialTheme.typography.headlineMedium
+                            } else {
+                                MaterialTheme.typography.headlineSmall
+                            },
                             fontWeight = FontWeight.Bold,
                         )
                         Spacer(Modifier.height(6.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (item.rating > 0) {
                                 Icon(
-                                    Icons.Filled.Star,
+                                    AppIcons.Star,
                                     contentDescription = null,
                                     tint = Color(0xFFFFC107),
                                     modifier = Modifier.size(16.dp),
@@ -680,7 +682,11 @@ private fun DetailContent(
                     Spacer(Modifier.height(12.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(item.genres) { genre ->
-                            AssistChip(onClick = {}, label = { Text(genre) })
+                            AssistChip(
+                                onClick = {},
+                                label = { Text(genre) },
+                                modifier = Modifier.tvSkipFocus(),
+                            )
                         }
                     }
                 }
@@ -703,9 +709,17 @@ private fun DetailContent(
                         } else {
                             firstPlayable != null
                         },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .then(
+                                if (isTv) Modifier.height(56.dp) else Modifier
+                            )
+                            .tvFocusRing(
+                                cornerRadius = 28.dp,
+                                focusedScale = 1.03f,
+                            ),
                     ) {
-                        Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                        Icon(AppIcons.PlayArrow, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
                         val watchTarget = selectedEpisode?.takeIf { it.season == season }
                             ?: firstPlayable
@@ -723,10 +737,15 @@ private fun DetailContent(
                                 onDownloadSheet(mapOf(0 to listOf(template(null))), 0, true)
                             },
                             enabled = detail.movieM3u8Url.isNotBlank(),
-                            modifier = Modifier.size(48.dp),
+                            modifier = Modifier
+                                .size(if (isTv) 56.dp else 48.dp)
+                                .tvFocusRing(
+                                    cornerRadius = 28.dp,
+                                    focusedScale = 1.08f,
+                                ),
                         ) {
                             Icon(
-                                Icons.Filled.Download,
+                                AppIcons.Download,
                                 contentDescription = "Download",
                             )
                         }
@@ -744,13 +763,21 @@ private fun DetailContent(
                     Spacer(Modifier.height(18.dp))
                     Text(
                         "Storyline",
-                        style = MaterialTheme.typography.titleMedium,
+                        style = if (isTv) {
+                            MaterialTheme.typography.titleLarge
+                        } else {
+                            MaterialTheme.typography.titleMedium
+                        },
                         fontWeight = FontWeight.Bold,
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
                         detail.storyline,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = if (isTv) {
+                            MaterialTheme.typography.bodyLarge
+                        } else {
+                            MaterialTheme.typography.bodyMedium
+                        },
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -758,7 +785,11 @@ private fun DetailContent(
                     Spacer(Modifier.height(18.dp))
                     Text(
                         "Cast",
-                        style = MaterialTheme.typography.titleMedium,
+                        style = if (isTv) {
+                            MaterialTheme.typography.titleLarge
+                        } else {
+                            MaterialTheme.typography.titleMedium
+                        },
                         fontWeight = FontWeight.Bold,
                     )
                     Spacer(Modifier.height(8.dp))
@@ -810,7 +841,11 @@ private fun DetailContent(
                     ) {
                         Text(
                             "Episodes",
-                            style = MaterialTheme.typography.titleMedium,
+                            style = if (isTv) {
+                                MaterialTheme.typography.titleLarge
+                            } else {
+                                MaterialTheme.typography.titleMedium
+                            },
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.weight(1f),
                         )
@@ -827,9 +862,13 @@ private fun DetailContent(
                                 )
                             },
                             enabled = episodes.any { it.m3u8Url.isNotBlank() },
+                            modifier = Modifier.tvFocusRing(
+                                cornerRadius = 28.dp,
+                                focusedScale = 1.08f,
+                            ),
                         ) {
                             Icon(
-                                Icons.Filled.Download,
+                                AppIcons.Download,
                                 contentDescription = "Download episodes",
                             )
                         }
@@ -837,10 +876,16 @@ private fun DetailContent(
                     if (detail.seasons.size > 1) {
                         Spacer(Modifier.height(8.dp))
                         Box {
-                            OutlinedButton(onClick = { seasonMenuOpen = true }) {
+                            OutlinedButton(
+                                onClick = { seasonMenuOpen = true },
+                                modifier = Modifier.tvFocusRing(
+                                    cornerRadius = 28.dp,
+                                    focusedScale = 1.05f,
+                                ),
+                            ) {
                                 Text("Season $season")
                                 Icon(
-                                    Icons.Filled.ArrowDropDown,
+                                    AppIcons.ArrowDropDown,
                                     contentDescription = "Select season",
                                 )
                             }
@@ -854,7 +899,7 @@ private fun DetailContent(
                                         leadingIcon = if (s == season) {
                                             {
                                                 Icon(
-                                                    Icons.Filled.Check,
+                                                    AppIcons.Check,
                                                     contentDescription = null,
                                                 )
                                             }
@@ -865,6 +910,10 @@ private fun DetailContent(
                                             onSeason(s)
                                             seasonMenuOpen = false
                                         },
+                                        modifier = Modifier.tvFocusRing(
+                                            cornerRadius = 8.dp,
+                                            focusedScale = 1.02f,
+                                        ),
                                     )
                                 }
                             }
@@ -883,15 +932,25 @@ private fun DetailContent(
                 }
             } else {
                 item {
+                    val episodeColumns = if (isTv) 8 else 5
+                    val episodeCellHeight = if (isTv) 60.dp else 52.dp
+                    val episodeSpacing = if (isTv) 10.dp else 8.dp
+                    val episodeRows = (minOf(visibleEpisodes, episodes.size) +
+                        episodeColumns - 1) / episodeColumns
                     LazyVerticalGrid(
-                        columns = GridCells.Fixed(5),
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        columns = GridCells.Fixed(episodeColumns),
+                        contentPadding = PaddingValues(
+                            horizontal = 16.dp,
+                            vertical = if (isTv) 6.dp else 0.dp,
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(episodeSpacing),
+                        verticalArrangement = Arrangement.spacedBy(episodeSpacing),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(
-                                ((((minOf(visibleEpisodes, episodes.size) + 4) / 5) * 60).dp)
+                                episodeCellHeight * episodeRows +
+                                    episodeSpacing * (episodeRows - 1).coerceAtLeast(0) +
+                                    if (isTv) 12.dp else 0.dp
                             ),
                     ) {
                         items(
@@ -903,7 +962,11 @@ private fun DetailContent(
                                 selectedEpisode?.number == episode.number
                             Box(
                                 modifier = Modifier
-                                    .height(52.dp)
+                                    .height(episodeCellHeight)
+                                    .tvFocusRing(
+                                        cornerRadius = 10.dp,
+                                        focusedScale = 1.08f,
+                                    )
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(
                                         when {
@@ -920,6 +983,11 @@ private fun DetailContent(
                             ) {
                                 Text(
                                     episode.number.toString(),
+                                    style = if (isTv) {
+                                        MaterialTheme.typography.titleMedium
+                                    } else {
+                                        MaterialTheme.typography.bodyLarge
+                                    },
                                     fontWeight = FontWeight.SemiBold,
                                     color = when {
                                         isSelected -> MaterialTheme.colorScheme.onPrimary
@@ -946,7 +1014,11 @@ private fun DetailContent(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                     ) {
                         Text(
-                            "Tap an episode to play",
+                            if (isTv) {
+                                "Select an episode to play"
+                            } else {
+                                "Tap an episode to play"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f),
@@ -961,12 +1033,24 @@ private fun DetailContent(
                             20
                         }
                         if (visibleEpisodes > lessTarget) {
-                            TextButton(onClick = { visibleEpisodes = lessTarget }) {
+                            TextButton(
+                                onClick = { visibleEpisodes = lessTarget },
+                                modifier = Modifier.tvFocusRing(
+                                    cornerRadius = 28.dp,
+                                    focusedScale = 1.06f,
+                                ),
+                            ) {
                                 Text("Less")
                             }
                         }
                         if (visibleEpisodes < episodes.size) {
-                            TextButton(onClick = { visibleEpisodes += 20 }) {
+                            TextButton(
+                                onClick = { visibleEpisodes += 20 },
+                                modifier = Modifier.tvFocusRing(
+                                    cornerRadius = 28.dp,
+                                    focusedScale = 1.06f,
+                                ),
+                            ) {
                                 Text("More (${episodes.size - visibleEpisodes})")
                             }
                         }
@@ -982,19 +1066,34 @@ private fun DetailContent(
                     Spacer(Modifier.height(16.dp))
                     Text(
                         "Screenshots",
-                        style = MaterialTheme.typography.titleMedium,
+                        style = if (isTv) {
+                            MaterialTheme.typography.titleLarge
+                        } else {
+                            MaterialTheme.typography.titleMedium
+                        },
                         fontWeight = FontWeight.Bold,
                     )
                     Spacer(Modifier.height(8.dp))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LazyRow(
+                        contentPadding = PaddingValues(
+                            vertical = if (isTv) 8.dp else 0.dp,
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(
+                            if (isTv) 14.dp else 10.dp,
+                        ),
+                    ) {
                         items(detail.screenshots.size) { index ->
                             AsyncImage(
                                 model = posterUrl(detail.screenshots[index], "w500"),
                                 contentDescription = "Screenshot ${index + 1}",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
-                                    .width(220.dp)
+                                    .width(if (isTv) 320.dp else 220.dp)
                                     .aspectRatio(16f / 9f)
+                                    .tvFocusRing(
+                                        cornerRadius = 12.dp,
+                                        focusedScale = 1.04f,
+                                    )
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(MaterialTheme.colorScheme.surfaceVariant)
                                     .clickable { screenshotIndex = index },
@@ -1068,11 +1167,13 @@ private fun ScreenshotViewer(
                     .align(Alignment.TopEnd)
                     .statusBarsPadding()
                     .padding(8.dp)
+                    .tvFocusRing(cornerRadius = 28.dp, focusedScale = 1.1f)
+                    .tvInitialFocus()
                     .clip(CircleShape)
                     .background(Color.White.copy(alpha = 0.15f)),
             ) {
                 Icon(
-                    Icons.Filled.Close,
+                    AppIcons.Close,
                     contentDescription = "Close",
                     tint = Color.White,
                 )

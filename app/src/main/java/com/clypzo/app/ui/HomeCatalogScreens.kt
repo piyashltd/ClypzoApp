@@ -22,10 +22,6 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
@@ -153,6 +149,7 @@ private enum class CatalogSort(val label: String) {
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun CatalogScreen(type: String, onItem: (ContentSummary) -> Unit) {
+    val isTv = LocalIsTv.current
     val scope = rememberCoroutineScope()
     var reloadKey by remember(type) { mutableIntStateOf(0) }
     var page by remember(type) { mutableIntStateOf(1) }
@@ -268,22 +265,30 @@ fun CatalogScreen(type: String, onItem: (ContentSummary) -> Unit) {
                 value = query,
                 onValueChange = { query = it },
                 placeholder = { Text("Search in this category…") },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                leadingIcon = { Icon(AppIcons.Search, contentDescription = null) },
                 trailingIcon = {
                     if (query.isNotEmpty()) {
                         IconButton(onClick = { query = "" }) {
-                            Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                            Icon(AppIcons.Close, contentDescription = "Clear search")
                         }
                     }
                 },
                 singleLine = true,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .tvFocusRing(cornerRadius = 12.dp, focusedScale = 1.01f),
             )
-            IconButton(onClick = { sheetOpen = true }) {
+            IconButton(
+                onClick = { sheetOpen = true },
+                modifier = Modifier.tvFocusRing(
+                    cornerRadius = 28.dp,
+                    focusedScale = 1.1f,
+                ),
+            ) {
                 BadgedBox(badge = {
                     if (activeCount > 0) Badge { Text(activeCount.toString()) }
                 }) {
-                    Icon(Icons.Filled.Tune, contentDescription = "Filters")
+                    Icon(AppIcons.Tune, contentDescription = "Filters")
                 }
             }
         }
@@ -297,6 +302,10 @@ fun CatalogScreen(type: String, onItem: (ContentSummary) -> Unit) {
                     selected = tag == id,
                     onClick = { tag = id },
                     label = { Text(label) },
+                    modifier = Modifier.tvFocusRing(
+                        cornerRadius = 10.dp,
+                        focusedScale = 1.06f,
+                    ),
                 )
             }
         }
@@ -312,6 +321,10 @@ fun CatalogScreen(type: String, onItem: (ContentSummary) -> Unit) {
                         index = index, count = CatalogSort.entries.size,
                     ),
                     label = { Text(entry.label) },
+                    modifier = Modifier.tvFocusRing(
+                        cornerRadius = 10.dp,
+                        focusedScale = 1.04f,
+                    ),
                 )
             }
         }
@@ -333,16 +346,28 @@ fun CatalogScreen(type: String, onItem: (ContentSummary) -> Unit) {
                     )
                     if (anyFilter) {
                         Spacer(Modifier.height(12.dp))
-                        OutlinedButton(onClick = { clearAll() }) { Text("Clear filters") }
+                        OutlinedButton(
+                            onClick = { clearAll() },
+                            modifier = Modifier.tvFocusRing(
+                                cornerRadius = 28.dp,
+                                focusedScale = 1.06f,
+                            ),
+                        ) { Text("Clear filters") }
                     }
                 }
             }
             else -> LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 110.dp),
+                columns = GridCells.Adaptive(
+                    minSize = if (isTv) 132.dp else 110.dp,
+                ),
                 state = gridState,
                 contentPadding = PaddingValues(16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(
+                    if (isTv) 16.dp else 12.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(
+                    if (isTv) 20.dp else 16.dp,
+                ),
                 modifier = Modifier.fillMaxSize(),
             ) {
                 items(filtered, key = { it.type + "/" + it.id }) { item ->
@@ -381,7 +406,7 @@ fun CatalogScreen(type: String, onItem: (ContentSummary) -> Unit) {
                 Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp)
+                    .padding(horizontal = if (isTv) 48.dp else 20.dp)
                     .padding(bottom = 28.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -391,10 +416,16 @@ fun CatalogScreen(type: String, onItem: (ContentSummary) -> Unit) {
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f),
                     )
-                    TextButton(onClick = {
-                        draftStatus = null; draftLanguage = null
-                        draftGenre = null; draftYear = null
-                    }) { Text("Clear all") }
+                    TextButton(
+                        onClick = {
+                            draftStatus = null; draftLanguage = null
+                            draftGenre = null; draftYear = null
+                        },
+                        modifier = Modifier.tvFocusRing(
+                            cornerRadius = 28.dp,
+                            focusedScale = 1.06f,
+                        ),
+                    ) { Text("Clear all") }
                 }
                 Spacer(Modifier.height(8.dp))
 
@@ -404,6 +435,10 @@ fun CatalogScreen(type: String, onItem: (ContentSummary) -> Unit) {
                             selected = draftStatus == value,
                             onClick = { draftStatus = value },
                             label = { Text(value ?: "All") },
+                            modifier = Modifier.tvFocusRing(
+                                cornerRadius = 10.dp,
+                                focusedScale = 1.06f,
+                            ),
                         )
                     }
                 }
@@ -415,6 +450,10 @@ fun CatalogScreen(type: String, onItem: (ContentSummary) -> Unit) {
                             selected = draftLanguage == value,
                             onClick = { draftLanguage = value },
                             label = { Text(value ?: "All") },
+                            modifier = Modifier.tvFocusRing(
+                                cornerRadius = 10.dp,
+                                focusedScale = 1.06f,
+                            ),
                         )
                     }
                 }
@@ -424,12 +463,20 @@ fun CatalogScreen(type: String, onItem: (ContentSummary) -> Unit) {
                             selected = draftGenre == null,
                             onClick = { draftGenre = null },
                             label = { Text("All") },
+                            modifier = Modifier.tvFocusRing(
+                                cornerRadius = 10.dp,
+                                focusedScale = 1.06f,
+                            ),
                         )
                         genres.forEach { value ->
                             FilterChip(
                                 selected = draftGenre == value,
                                 onClick = { draftGenre = value },
                                 label = { Text(value) },
+                                modifier = Modifier.tvFocusRing(
+                                    cornerRadius = 10.dp,
+                                    focusedScale = 1.06f,
+                                ),
                             )
                         }
                     }
@@ -440,12 +487,20 @@ fun CatalogScreen(type: String, onItem: (ContentSummary) -> Unit) {
                             selected = draftYear == null,
                             onClick = { draftYear = null },
                             label = { Text("All") },
+                            modifier = Modifier.tvFocusRing(
+                                cornerRadius = 10.dp,
+                                focusedScale = 1.06f,
+                            ),
                         )
                         years.forEach { value ->
                             FilterChip(
                                 selected = draftYear == value,
                                 onClick = { draftYear = value },
                                 label = { Text(value) },
+                                modifier = Modifier.tvFocusRing(
+                                    cornerRadius = 10.dp,
+                                    focusedScale = 1.06f,
+                                ),
                             )
                         }
                     }
@@ -458,7 +513,10 @@ fun CatalogScreen(type: String, onItem: (ContentSummary) -> Unit) {
                         autoPages = 0
                         sheetOpen = false
                     },
-                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(if (isTv) 56.dp else 50.dp)
+                        .tvFocusRing(cornerRadius = 28.dp, focusedScale = 1.02f),
                 ) { Text("Apply filters") }
             }
         }
@@ -482,6 +540,7 @@ private fun FilterSection(title: String, content: @Composable () -> Unit) {
 
 @Composable
 fun SearchScreen(onItem: (ContentSummary) -> Unit) {
+    val isTv = LocalIsTv.current
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<ContentSummary>>(emptyList()) }
     var trending by remember { mutableStateOf<List<ContentSummary>>(emptyList()) }
@@ -517,18 +576,22 @@ fun SearchScreen(onItem: (ContentSummary) -> Unit) {
             value = query,
             onValueChange = { query = it },
             placeholder = { Text("Search movies, series, anime…") },
-            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+            leadingIcon = { Icon(AppIcons.Search, contentDescription = null) },
             trailingIcon = {
                 if (query.isNotEmpty()) {
                     IconButton(onClick = { query = "" }) {
-                        Icon(Icons.Filled.Close, contentDescription = "Clear")
+                        Icon(AppIcons.Close, contentDescription = "Clear")
                     }
                 }
             },
             singleLine = true,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
+                .padding(16.dp)
+                .tvFocusRing(cornerRadius = 12.dp, focusedScale = 1.01f)
+                // On TV the field takes focus as soon as Search opens, so
+                // the on-screen keyboard is ready for the remote.
+                .tvInitialFocus(),
         )
         when {
             loading -> GridLoadingSkeleton()
@@ -536,10 +599,16 @@ fun SearchScreen(onItem: (ContentSummary) -> Unit) {
             query.trim().length >= 2 && results.isEmpty() ->
                 EmptyState("No matching titles.")
             query.trim().length >= 2 -> LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 110.dp),
+                columns = GridCells.Adaptive(
+                    minSize = if (isTv) 132.dp else 110.dp,
+                ),
                 contentPadding = PaddingValues(16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(
+                    if (isTv) 16.dp else 12.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(
+                    if (isTv) 20.dp else 16.dp,
+                ),
                 modifier = Modifier.fillMaxSize(),
             ) {
                 items(results, key = { it.type + "/" + it.id }) { item ->

@@ -38,10 +38,6 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -152,6 +148,7 @@ fun PosterSkeleton(modifier: Modifier = Modifier) {
 
 @Composable
 private fun RowSkeleton(titleWidth: Dp) {
+    val isTv = LocalIsTv.current
     Column {
         ShimmerBox(
             Modifier
@@ -161,11 +158,16 @@ private fun RowSkeleton(titleWidth: Dp) {
             shape = RoundedCornerShape(6.dp),
         )
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(
+                horizontal = 16.dp,
+                vertical = if (isTv) 8.dp else 0.dp,
+            ),
+            horizontalArrangement = Arrangement.spacedBy(if (isTv) 16.dp else 12.dp),
             userScrollEnabled = false,
         ) {
-            items(4) { PosterSkeleton(Modifier.width(118.dp)) }
+            items(4) {
+                PosterSkeleton(Modifier.width(if (isTv) 148.dp else 118.dp))
+            }
         }
         Spacer(Modifier.height(16.dp))
     }
@@ -174,6 +176,7 @@ private fun RowSkeleton(titleWidth: Dp) {
 /** Home-shaped loading placeholder: hero slider + content rows. */
 @Composable
 fun HomeLoadingSkeleton() {
+    val isTv = LocalIsTv.current
     LazyColumn(Modifier.fillMaxSize(), userScrollEnabled = false) {
         item {
             Spacer(Modifier.height(12.dp))
@@ -181,7 +184,7 @@ fun HomeLoadingSkeleton() {
                 Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
-                    .aspectRatio(16f / 9f),
+                    .aspectRatio(if (isTv) 21f / 9f else 16f / 9f),
                 shape = RoundedCornerShape(20.dp),
             )
             Spacer(Modifier.height(14.dp))
@@ -207,8 +210,9 @@ fun HomeLoadingSkeleton() {
 /** Catalog/search-shaped loading placeholder: poster grid. */
 @Composable
 fun GridLoadingSkeleton() {
+    val isTv = LocalIsTv.current
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 110.dp),
+        columns = GridCells.Adaptive(minSize = if (isTv) 132.dp else 110.dp),
         contentPadding = PaddingValues(16.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -225,10 +229,11 @@ fun GridLoadingSkeleton() {
  */
 @Composable
 fun LoadingState() {
+    val isTv = LocalIsTv.current
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Row {
             ShimmerBox(
-                Modifier.width(120.dp).aspectRatio(2f / 3f),
+                Modifier.width(if (isTv) 140.dp else 120.dp).aspectRatio(2f / 3f),
                 shape = RoundedCornerShape(12.dp),
             )
             Spacer(Modifier.width(16.dp))
@@ -277,6 +282,7 @@ fun PosterCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val isTv = LocalIsTv.current
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -290,6 +296,7 @@ fun PosterCard(
                 scaleX = scale
                 scaleY = scale
             }
+            .tvFocusRing(cornerRadius = 12.dp, focusedScale = 1.06f)
             .clickable(
                 interactionSource = interactionSource,
                 indication = ripple(),
@@ -327,7 +334,11 @@ fun PosterCard(
         Spacer(Modifier.height(6.dp))
         Text(
             text = item.title,
-            style = MaterialTheme.typography.bodyMedium,
+            style = if (isTv) {
+                MaterialTheme.typography.bodyLarge
+            } else {
+                MaterialTheme.typography.bodyMedium
+            },
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -335,7 +346,7 @@ fun PosterCard(
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (item.rating > 0) {
                 Icon(
-                    Icons.Filled.Star,
+                    AppIcons.Star,
                     contentDescription = null,
                     tint = Color(0xFFFFC107),
                     modifier = Modifier.size(14.dp),
@@ -343,7 +354,11 @@ fun PosterCard(
                 Spacer(Modifier.width(2.dp))
                 Text(
                     String.format(Locale.US, "%.1f", item.rating),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = if (isTv) {
+                        MaterialTheme.typography.bodyMedium
+                    } else {
+                        MaterialTheme.typography.bodySmall
+                    },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.width(6.dp))
@@ -351,7 +366,11 @@ fun PosterCard(
             Text(
                 listOf(item.year, item.quality).filter { it.isNotBlank() }
                     .joinToString(" · "),
-                style = MaterialTheme.typography.bodySmall,
+                style = if (isTv) {
+                    MaterialTheme.typography.bodyMedium
+                } else {
+                    MaterialTheme.typography.bodySmall
+                },
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -367,19 +386,32 @@ fun ContentRow(
     onItem: (ContentSummary) -> Unit,
 ) {
     if (items.isEmpty()) return
+    val isTv = LocalIsTv.current
     Column {
         Text(
             title,
-            style = MaterialTheme.typography.titleMedium,
+            style = if (isTv) {
+                MaterialTheme.typography.titleLarge
+            } else {
+                MaterialTheme.typography.titleMedium
+            },
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         )
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            // Vertical padding on TV so the focused card's ring/scale is
+            // not clipped by the row bounds.
+            contentPadding = PaddingValues(
+                horizontal = 16.dp,
+                vertical = if (isTv) 10.dp else 0.dp,
+            ),
+            horizontalArrangement = Arrangement.spacedBy(if (isTv) 16.dp else 12.dp),
         ) {
             items(items, key = { it.type + "/" + it.id }) { item ->
-                PosterCard(item, Modifier.width(118.dp)) { onItem(item) }
+                PosterCard(
+                    item,
+                    Modifier.width(if (isTv) 148.dp else 118.dp),
+                ) { onItem(item) }
             }
         }
         Spacer(Modifier.height(16.dp))
@@ -415,6 +447,7 @@ fun HeroSlider(
     modifier: Modifier = Modifier,
 ) {
     if (items.isEmpty()) return
+    val isTv = LocalIsTv.current
     val scope = rememberCoroutineScope()
     // Start deep into a virtual range so swiping/auto-advance loop forever
     // in both directions without a visible rewind from last back to first.
@@ -478,7 +511,9 @@ fun HeroSlider(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
-                .aspectRatio(16f / 9f)
+                // TV: a wide cinematic hero (bigger type below) instead of
+                // a 16:9 box that would fill most of the screen height.
+                .aspectRatio(if (isTv) 21f / 9f else 16f / 9f)
                 .clip(RoundedCornerShape(20.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant),
         ) {
@@ -541,6 +576,9 @@ fun HeroSlider(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .height(24.dp)
+                            // Dots are touch-only; on TV they would add
+                            // pointless D-pad stops between hero and rows.
+                            .tvSkipFocus()
                             .clickable {
                                 scope.launch {
                                     pagerState.animateScrollToPage(
@@ -580,9 +618,13 @@ fun HeroSlider(
 /** One hero slide's foreground: type chip, title, meta, Watch button. */
 @Composable
 private fun HeroSlide(item: ContentSummary, onClick: () -> Unit) {
+    val isTv = LocalIsTv.current
     Box(
         modifier = Modifier
             .fillMaxSize()
+            // Ring shows whether the slide itself or its Watch button
+            // holds D-pad focus (hasFocus covers the button).
+            .tvFocusRing(cornerRadius = 20.dp, focusedScale = 1.015f)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -592,12 +634,16 @@ private fun HeroSlide(item: ContentSummary, onClick: () -> Unit) {
         Text(
             text = listOf(typeLabel(item.type), item.quality)
                 .filter { it.isNotBlank() }.joinToString(" · "),
-            style = MaterialTheme.typography.labelMedium,
+            style = if (isTv) {
+                MaterialTheme.typography.labelLarge
+            } else {
+                MaterialTheme.typography.labelMedium
+            },
             color = Color.White,
             fontWeight = FontWeight.Bold,
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(14.dp)
+                .padding(if (isTv) 20.dp else 14.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .background(Color.Black.copy(alpha = 0.45f))
                 .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -606,11 +652,15 @@ private fun HeroSlide(item: ContentSummary, onClick: () -> Unit) {
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
-                .padding(16.dp),
+                .padding(if (isTv) 28.dp else 16.dp),
         ) {
             Text(
                 item.title,
-                style = MaterialTheme.typography.titleLarge,
+                style = if (isTv) {
+                    MaterialTheme.typography.headlineMedium
+                } else {
+                    MaterialTheme.typography.titleLarge
+                },
                 fontWeight = FontWeight.Bold,
                 color = Color.White,
                 maxLines = 2,
@@ -620,7 +670,7 @@ private fun HeroSlide(item: ContentSummary, onClick: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (item.rating > 0) {
                     Icon(
-                        Icons.Filled.Star,
+                        AppIcons.Star,
                         contentDescription = null,
                         tint = Color(0xFFFFC107),
                         modifier = Modifier.size(15.dp),
@@ -649,11 +699,11 @@ private fun HeroSlide(item: ContentSummary, onClick: () -> Unit) {
             Spacer(Modifier.height(10.dp))
             Button(
                 onClick = onClick,
-                modifier = Modifier.height(40.dp),
+                modifier = Modifier.height(if (isTv) 52.dp else 40.dp),
                 contentPadding = PaddingValues(horizontal = 18.dp),
             ) {
                 Icon(
-                    Icons.Filled.PlayArrow,
+                    AppIcons.PlayArrow,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp),
                 )
@@ -676,16 +726,27 @@ fun HeroBanner(item: ContentSummary, onClick: () -> Unit) {
 
 @Composable
 fun ErrorState(message: String, onRetry: () -> Unit) {
+    val isTv = LocalIsTv.current
     Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
                 message,
-                style = MaterialTheme.typography.bodyLarge,
+                style = if (isTv) {
+                    MaterialTheme.typography.titleMedium
+                } else {
+                    MaterialTheme.typography.bodyLarge
+                },
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(12.dp))
-            Button(onClick = onRetry) {
-                Icon(Icons.Filled.Refresh, contentDescription = null)
+            Button(
+                onClick = onRetry,
+                modifier = Modifier.tvFocusRing(
+                    cornerRadius = 28.dp,
+                    focusedScale = 1.06f,
+                ),
+            ) {
+                Icon(AppIcons.Refresh, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
                 Text("Retry")
             }
@@ -695,10 +756,15 @@ fun ErrorState(message: String, onRetry: () -> Unit) {
 
 @Composable
 fun EmptyState(message: String) {
+    val isTv = LocalIsTv.current
     Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
         Text(
             message,
-            style = MaterialTheme.typography.bodyLarge,
+            style = if (isTv) {
+                MaterialTheme.typography.titleMedium
+            } else {
+                MaterialTheme.typography.bodyLarge
+            },
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
