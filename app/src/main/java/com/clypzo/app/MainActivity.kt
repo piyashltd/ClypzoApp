@@ -34,6 +34,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -135,7 +136,7 @@ private fun ClypzoApp() {
                 },
                 bottomBar = {
                     if (detail == null) {
-                        NavigationBar {
+                        NavigationBar(containerColor = MaterialTheme.colorScheme.background) {
                             Tab.entries.forEach { entry ->
                                 NavigationBarItem(
                                     selected = tab == entry && !searching,
@@ -195,6 +196,9 @@ private fun AppTopBar(
     onToggleTheme: () -> Unit,
 ) {
     TopAppBar(
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = MaterialTheme.colorScheme.background,
+        ),
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(

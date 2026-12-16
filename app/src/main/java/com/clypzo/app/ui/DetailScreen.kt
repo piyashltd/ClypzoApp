@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -26,16 +27,22 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -61,6 +68,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.clypzo.app.data.ApiClient
@@ -219,6 +228,8 @@ private fun DetailContent(
 ) {
     val item = detail.summary
     val episodes = detail.episodesOf(season)
+    var screenshotIndex by remember(item.id) { mutableStateOf<Int?>(null) }
+    var seasonMenuOpen by remember { mutableStateOf(false) }
 
     fun template(episode: Episode?): DownloadRequestData = DownloadRequestData(
         contentSlug = item.id,
@@ -232,7 +243,24 @@ private fun DetailContent(
         variantUrl = null,
     )
 
+    fun playEpisode(episode: Episode) {
+        onPlay(
+            PlayRequest(
+                title = "${item.title} S%02d E%02d".format(
+                    Locale.US, episode.season, episode.number
+                ),
+                m3u8Url = episode.m3u8Url,
+            )
+        )
+    }
+
+    val firstPlayable = episodes.firstOrNull { it.m3u8Url.isNotBlank() }
+    val backdropUrl = item.backdrop.ifBlank {
+        detail.screenshots.firstOrNull() ?: item.poster
+    }
+
     LazyColumn(Modifier.fillMaxSize()) {
+        // ---- 16:9 backdrop header ----
         item {
             Box(
                 Modifier
@@ -241,10 +269,7 @@ private fun DetailContent(
                     .background(MaterialTheme.colorScheme.surfaceVariant)
             ) {
                 AsyncImage(
-                    model = posterUrl(
-                        item.backdrop.ifBlank { detail.screenshots.firstOrNull() ?: item.poster },
-                        "w780",
-                    ),
+                    model = posterUrl(backdropUrl, "w780"),
                     contentDescription = item.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -254,8 +279,11 @@ private fun DetailContent(
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                listOf(Color.Black.copy(alpha = 0.35f), Color.Transparent),
-                                endY = 160f,
+                                listOf(
+                                    Color.Black.copy(alpha = 0.35f),
+                                    Color.Transparent,
+                                    MaterialTheme.colorScheme.background.copy(alpha = 0.55f),
+                                )
                             )
                         )
                 )
@@ -263,6 +291,7 @@ private fun DetailContent(
                     onClick = onBack,
                     modifier = Modifier
                         .align(Alignment.TopStart)
+                        .statusBarsPadding()
                         .padding(8.dp)
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.45f)),
@@ -273,8 +302,37 @@ private fun DetailContent(
                         tint = Color.White,
                     )
                 }
+                val canPlay = if (detail.isMovie) {
+                    detail.movieM3u8Url.isNotBlank()
+                } else {
+                    firstPlayable != null
+                }
+                if (canPlay) {
+                    IconButton(
+                        onClick = {
+                            if (detail.isMovie) {
+                                onPlay(PlayRequest(item.title, detail.movieM3u8Url))
+                            } else if (firstPlayable != null) {
+                                playEpisode(firstPlayable)
+                            }
+                        },
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(64.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.9f)),
+                    ) {
+                        Icon(
+                            Icons.Filled.PlayArrow,
+                            contentDescription = "Play",
+                            tint = Color.White,
+                            modifier = Modifier.size(36.dp),
+                        )
+                    }
+                }
             }
         }
+        // ---- Poster + title + meta ----
         item {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                 Row {
@@ -283,9 +341,9 @@ private fun DetailContent(
                         contentDescription = item.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .width(92.dp)
+                            .width(96.dp)
                             .aspectRatio(2f / 3f)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .background(MaterialTheme.colorScheme.surfaceVariant),
                     )
                     Spacer(Modifier.width(14.dp))
@@ -305,7 +363,10 @@ private fun DetailContent(
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Spacer(Modifier.width(3.dp))
-                                Text(String.format(Locale.US, "%.1f", item.rating))
+                                Text(
+                                    String.format(Locale.US, "%.1f", item.rating),
+                                    fontWeight = FontWeight.SemiBold,
+                                )
                                 Spacer(Modifier.width(10.dp))
                             }
                             Text(
@@ -315,10 +376,19 @@ private fun DetailContent(
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                         }
-                        if (!detail.isMovie && item.status.isNotBlank()) {
+                        val statusLine = listOf(
+                            if (!detail.isMovie) item.status else "",
+                            if (detail.subtitles.isNotEmpty()) {
+                                "Subtitles: " + detail.subtitles.joinToString(", ")
+                            } else "",
+                            if (item.languages.isNotEmpty()) {
+                                "Audio: " + item.languages.joinToString(", ")
+                            } else "",
+                        ).filter { it.isNotBlank() }
+                        statusLine.forEach { line ->
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                item.status,
+                                line,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodySmall,
                             )
@@ -333,20 +403,35 @@ private fun DetailContent(
                         }
                     }
                 }
-                if (detail.isMovie) {
-                    Spacer(Modifier.height(16.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Button(
-                            onClick = {
+                // ---- Watch / Download actions ----
+                Spacer(Modifier.height(16.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(
+                        onClick = {
+                            if (detail.isMovie) {
                                 onPlay(PlayRequest(item.title, detail.movieM3u8Url))
-                            },
-                            enabled = detail.movieM3u8Url.isNotBlank(),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Watch Now")
-                        }
+                            } else if (firstPlayable != null) {
+                                playEpisode(firstPlayable)
+                            }
+                        },
+                        enabled = if (detail.isMovie) {
+                            detail.movieM3u8Url.isNotBlank()
+                        } else {
+                            firstPlayable != null
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (detail.isMovie || firstPlayable == null) {
+                                "Watch Now"
+                            } else {
+                                "Watch S${firstPlayable.season} E${firstPlayable.number}"
+                            }
+                        )
+                    }
+                    if (detail.isMovie) {
                         OutlinedButton(
                             onClick = { onDownloadSingle(template(null)) },
                             enabled = detail.movieM3u8Url.isNotBlank(),
@@ -356,14 +441,14 @@ private fun DetailContent(
                             Text("Download")
                         }
                     }
-                    if (detail.movieM3u8Url.isBlank()) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            "Stream not available yet.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
+                }
+                if (detail.isMovie && detail.movieM3u8Url.isBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Stream not available yet.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
                 if (detail.storyline.isNotBlank()) {
                     Spacer(Modifier.height(18.dp))
@@ -422,8 +507,33 @@ private fun DetailContent(
                         }
                     }
                 }
+                if (detail.screenshots.isNotEmpty()) {
+                    Spacer(Modifier.height(18.dp))
+                    Text(
+                        "Screenshots",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(detail.screenshots.size) { index ->
+                            AsyncImage(
+                                model = posterUrl(detail.screenshots[index], "w500"),
+                                contentDescription = "Screenshot ${index + 1}",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .width(220.dp)
+                                    .aspectRatio(16f / 9f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .clickable { screenshotIndex = index },
+                            )
+                        }
+                    }
+                }
             }
         }
+        // ---- Episodes: grid only, no duplicate list ----
         if (!detail.isMovie) {
             item {
                 Column(Modifier.padding(horizontal = 16.dp)) {
@@ -458,13 +568,37 @@ private fun DetailContent(
                     }
                     if (detail.seasons.size > 1) {
                         Spacer(Modifier.height(8.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(detail.seasons) { s ->
-                                FilterChip(
-                                    selected = s == season,
-                                    onClick = { onSeason(s) },
-                                    label = { Text("Season $s") },
+                        Box {
+                            OutlinedButton(onClick = { seasonMenuOpen = true }) {
+                                Text("Season $season")
+                                Icon(
+                                    Icons.Filled.ArrowDropDown,
+                                    contentDescription = "Select season",
                                 )
+                            }
+                            DropdownMenu(
+                                expanded = seasonMenuOpen,
+                                onDismissRequest = { seasonMenuOpen = false },
+                            ) {
+                                detail.seasons.forEach { s ->
+                                    DropdownMenuItem(
+                                        text = { Text("Season $s") },
+                                        leadingIcon = if (s == season) {
+                                            {
+                                                Icon(
+                                                    Icons.Filled.Check,
+                                                    contentDescription = null,
+                                                )
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                        onClick = {
+                                            onSeason(s)
+                                            seasonMenuOpen = false
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -488,106 +622,147 @@ private fun DetailContent(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(((episodes.size + 4) / 5 * 52).dp),
+                            .height((((episodes.size + 4) / 5) * 60).dp),
                     ) {
                         items(episodes, key = { "${it.season}-${it.number}" }) { episode ->
+                            val available = episode.m3u8Url.isNotBlank()
                             Box(
-                                contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .height(44.dp)
+                                    .height(52.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                                    .clickable(enabled = episode.m3u8Url.isNotBlank()) {
-                                        onPlay(
-                                            PlayRequest(
-                                                title = "${item.title} S%02d E%02d".format(
-                                                    Locale.US, episode.season, episode.number
-                                                ),
-                                                m3u8Url = episode.m3u8Url,
-                                            )
-                                        )
+                                    .background(
+                                        if (available) {
+                                            MaterialTheme.colorScheme.surfaceVariant
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant
+                                                .copy(alpha = 0.45f)
+                                        }
+                                    )
+                                    .clickable(enabled = available) {
+                                        playEpisode(episode)
                                     },
                             ) {
                                 Text(
                                     episode.number.toString(),
                                     fontWeight = FontWeight.SemiBold,
+                                    color = if (available) {
+                                        MaterialTheme.colorScheme.onSurface
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.align(Alignment.Center),
                                 )
-                            }
-                        }
-                    }
-                }
-                items(episodes, key = { "row-${it.season}-${it.number}" }) { episode ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(enabled = episode.m3u8Url.isNotBlank()) {
-                                onPlay(
-                                    PlayRequest(
-                                        title = "${item.title} S%02d E%02d".format(
-                                            Locale.US, episode.season, episode.number
-                                        ),
-                                        m3u8Url = episode.m3u8Url,
+                                if (episode.isNew) {
+                                    Box(
+                                        Modifier
+                                            .align(Alignment.TopStart)
+                                            .padding(5.dp)
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primary)
                                     )
-                                )
+                                }
+                                if (available) {
+                                    IconButton(
+                                        onClick = { onDownloadSingle(template(episode)) },
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .size(24.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Download,
+                                            contentDescription =
+                                                "Download episode ${episode.number}",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                }
                             }
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
-                        ) {
-                            Icon(
-                                Icons.Filled.PlayArrow,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                "Episode ${episode.number}" +
-                                    if (episode.title.isNotBlank()) " · ${episode.title}" else "",
-                                style = MaterialTheme.typography.bodyLarge,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val sub = listOf(
-                                episode.duration,
-                                if (episode.isNew) "New" else "",
-                                if (episode.m3u8Url.isBlank()) "Stream not available" else "",
-                            ).filter { it.isNotBlank() }.joinToString(" · ")
-                            if (sub.isNotBlank()) {
-                                Text(
-                                    sub,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                        IconButton(
-                            onClick = { onDownloadSingle(template(episode)) },
-                            enabled = episode.m3u8Url.isNotBlank(),
-                        ) {
-                            Icon(
-                                Icons.Filled.Download,
-                                contentDescription = "Download episode ${episode.number}",
-                            )
                         }
                     }
+                    Text(
+                        "Tap an episode to play · tap ⬇ on it to download",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
                 }
             }
         }
         if (detail.related.isNotEmpty()) {
             item {
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(12.dp))
                 ContentRow("More Like This", detail.related, onItem)
             }
         }
         item { Spacer(Modifier.height(32.dp)) }
+    }
+
+    screenshotIndex?.let { start ->
+        ScreenshotViewer(
+            screenshots = detail.screenshots,
+            startIndex = start,
+            onDismiss = { screenshotIndex = null },
+        )
+    }
+}
+
+@Composable
+private fun ScreenshotViewer(
+    screenshots: List<String>,
+    startIndex: Int,
+    onDismiss: () -> Unit,
+) {
+    val pagerState = rememberPagerState(
+        initialPage = startIndex.coerceIn(0, (screenshots.size - 1).coerceAtLeast(0)),
+        pageCount = { screenshots.size },
+    )
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+        ) {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize(),
+            ) { page ->
+                AsyncImage(
+                    model = posterUrl(screenshots[page], "w1280"),
+                    contentDescription = "Screenshot ${page + 1}",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            Text(
+                "${pagerState.currentPage + 1} / ${screenshots.size}",
+                color = Color.White,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .padding(16.dp),
+            )
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(8.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.15f)),
+            ) {
+                Icon(
+                    Icons.Filled.Close,
+                    contentDescription = "Close",
+                    tint = Color.White,
+                )
+            }
+        }
     }
 }
 
