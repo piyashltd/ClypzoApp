@@ -17,14 +17,14 @@ name: Build Clypzo APK
 
 "on":
   push:
-    paths:
-      - "**"
-      - ".github/workflows/build-apk.yml"
+    paths-ignore:
+      - "releases/**"
+      - "update.json"
   workflow_dispatch:
 
 # Least privilege: this workflow only reads the repository.
 permissions:
-  contents: read
+  contents: write
 
 # A newer push supersedes a still-running build for the same ref.
 concurrency:
@@ -89,3 +89,38 @@ jobs:
           path: app/build/outputs/bundle/release/*.aab
           if-no-files-found: error
           retention-days: 30
+
+      # Publish APK into the repo + refresh update.json (raw URL in-app update)
+      - name: Publish APK to repo and update update.json
+        run: |
+          set -e
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          mkdir -p releases
+          cp "$APK" releases/clypzo-release.apk
+          VC=$(grep -o 'versionCode = [0-9]*' app/build.gradle.kts | grep -o '[0-9]*')
+          VN=$(grep -o 'versionName = "[^"]*"' app/build.gradle.kts | cut -d'"' -f2)
+          SIZE=$(stat -c%s releases/clypzo-release.apk)
+          python3 - "$VC" "$VN" "$SIZE" <<'PYEOF'
+          import json,sys
+          vc,vn,size=int(sys.argv[1]),sys.argv[2],int(sys.argv[3])
+          try: d=json.load(open('update.json'))
+          except: d={}
+          d.update({
+            "versionCode": vc,
+            "versionName": vn,
+            "apkUrl": "https://raw.githubusercontent.com/piyashltd/ClypzoApp/main/releases/clypzo-release.apk",
+            "apkSize": size,
+          })
+          d.setdefault("updateMessage","A new version of Clypzo is available.")
+          d.setdefault("changelog",[])
+          d.setdefault("forceUpdate",False)
+          d.setdefault("minVersionCode",0)
+          json.dump(d,open('update.json','w'),ensure_ascii=False,indent=2)
+          print(d)
+          PYEOF
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add releases/clypzo-release.apk update.json
+          if git diff --cached --quiet; then echo "No change"; exit 0; fi
+          git commit -m "Publish Clypzo v$VN APK + update.json [skip ci]"
+          git push
