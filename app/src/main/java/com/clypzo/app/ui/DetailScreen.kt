@@ -453,8 +453,6 @@ private fun DetailContent(
     // shown while their images load (single animation for the whole page).
     val shimmerBrush = rememberDetailShimmerBrush()
     val watchFocus = remember(item.id) { FocusRequester() }
-    val backdropPlayFocus = remember(item.id) { FocusRequester() }
-    val backFocus = remember(item.id) { FocusRequester() }
     val seasonFocus = remember(item.id) { FocusRequester() }
     val downloadFocus = remember(item.id) { FocusRequester() }
     val episodeFocus = remember(item.id) { mutableMapOf<String, FocusRequester>() }
@@ -491,10 +489,9 @@ private fun DetailContent(
         delay(90)
         repeat(3) {
             val target = when {
-                stored == "back" && inlineUrl == null -> backFocus
                 stored == "season" && detail.seasons.size > 1 -> seasonFocus
                 stored == "download" -> downloadFocus
-                stored == "play" && inlineUrl == null -> backdropPlayFocus
+                stored == "play" -> watchFocus
                 stored != null && stored.startsWith("episode:") -> {
                     val parts = stored.split(":")
                     episodeFocus["${parts.getOrNull(1)}-${parts.getOrNull(2)}"]
@@ -824,40 +821,6 @@ private fun DetailContent(
                                 )
                             )
                     )
-                    val canPlay = if (detail.isMovie) {
-                        detail.movieM3u8Url.isNotBlank()
-                    } else {
-                        firstPlayable != null
-                    }
-                    if (canPlay) {
-                        IconButton(
-                            onClick = {
-                                if (detail.isMovie) {
-                                    playMovie()
-                                } else if (firstPlayable != null) {
-                                    playEpisode(firstPlayable)
-                                }
-                            },
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .size(if (isTv) 88.dp else 64.dp)
-                                .focusRequester(backdropPlayFocus)
-                                .then(trackFocus("play"))
-                                .tvWhiteFocusBorder(
-                                    cornerRadius = 48.dp,
-                                    focusedScale = 1.1f,
-                                )
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.9f)),
-                        ) {
-                            Icon(
-                                AppIcons.PlayArrow,
-                                contentDescription = "Play",
-                                tint = Color.White,
-                                modifier = Modifier.size(if (isTv) 44.dp else 36.dp),
-                            )
-                        }
-                    }
                 } else {
                     InlineWatchPlayer(
                         player = inlinePlayer,
@@ -868,31 +831,6 @@ private fun DetailContent(
                         episode = selectedEpisode?.number,
                         isMovie = detail.isMovie,
                     )
-                }
-                // Back arrow only on the backdrop stage. Once the inline
-                // player is showing it stays clean (system Back still
-                // leaves the page); fullscreen keeps its own back arrow.
-                if (inlineUrl == null) {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .statusBarsPadding()
-                            .padding(8.dp)
-                            .focusRequester(backFocus)
-                            .then(trackFocus("back"))
-                            .tvWhiteFocusBorder(
-                                cornerRadius = 28.dp, focusedScale = 1.1f
-                            )
-                            .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.45f)),
-                    ) {
-                        Icon(
-                            AppIcons.ArrowBack,
-                            contentDescription = "Back",
-                            tint = Color.White,
-                        )
-                    }
                 }
             }
         }
@@ -1123,12 +1061,30 @@ private fun DetailContent(
                             style = MaterialTheme.typography.titleMedium,
                         )
                     }
-                    if (detail.isMovie) {
+                    run {
                         FilledTonalIconButton(
                             onClick = {
-                                onDownloadSheet(mapOf(0 to listOf(template(null))), 0, true)
+                                if (detail.isMovie) {
+                                    onDownloadSheet(
+                                        mapOf(0 to listOf(template(null))), 0, true
+                                    )
+                                } else {
+                                    onDownloadSheet(
+                                        detail.seasons.associateWith { s ->
+                                            detail.episodesOf(s)
+                                                .filter { it.m3u8Url.isNotBlank() }
+                                                .map { template(it) }
+                                        }.filterValues { it.isNotEmpty() },
+                                        season,
+                                        false,
+                                    )
+                                }
                             },
-                            enabled = detail.movieM3u8Url.isNotBlank(),
+                            enabled = if (detail.isMovie) {
+                                detail.movieM3u8Url.isNotBlank()
+                            } else {
+                                episodes.any { it.m3u8Url.isNotBlank() }
+                            },
                             modifier = Modifier
                                 .size(if (isTv) 60.dp else 52.dp)
                                 .focusRequester(downloadFocus)
@@ -1345,33 +1301,6 @@ private fun DetailContent(
                                     }
                                 }
                             }
-                        }
-                        FilledTonalIconButton(
-                            onClick = {
-                                onDownloadSheet(
-                                    detail.seasons.associateWith { s ->
-                                        detail.episodesOf(s)
-                                            .filter { it.m3u8Url.isNotBlank() }
-                                            .map { template(it) }
-                                    }.filterValues { it.isNotEmpty() },
-                                    season,
-                                    false,
-                                )
-                            },
-                            enabled = episodes.any { it.m3u8Url.isNotBlank() },
-                            modifier = Modifier
-                                .size(if (isTv) 56.dp else 40.dp)
-                                .focusRequester(downloadFocus)
-                                .then(trackFocus("download"))
-                                .tvWhiteFocusBorder(
-                                    cornerRadius = 28.dp,
-                                    focusedScale = 1.08f,
-                                ),
-                        ) {
-                            Icon(
-                                AppIcons.Download,
-                                contentDescription = "Download episodes",
-                            )
                         }
                     }
                     Spacer(Modifier.height(8.dp))
