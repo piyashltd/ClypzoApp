@@ -33,7 +33,8 @@ object AppIcons {
         path(
             fill = SolidColor(Color.Black),
             pathFillType = if (evenOdd) PathFillType.EvenOdd else PathFillType.NonZero,
-            block = block,
+            // Compose UI 1.7.x names this parameter pathBuilder, not block.
+            pathBuilder = block,
         )
     }.build()
 
