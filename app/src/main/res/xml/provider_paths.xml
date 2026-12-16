@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Update APK downloaded by DownloadManager into the app's external
+         Downloads folder (Nexaplay-style in-app update install). -->
+    <external-files-path
+        name="update_downloads"
+        path="Download/" />
+    <files-path
+        name="internal"
+        path="." />
+</paths>

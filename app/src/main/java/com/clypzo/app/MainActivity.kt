@@ -72,6 +72,8 @@ import com.clypzo.app.ui.theme.ClypzoTheme
 import com.clypzo.app.ui.theme.ThemeMode
 import com.clypzo.app.ui.tvFocusRing
 import com.clypzo.app.ui.tvInitialFocus
+import com.clypzo.app.update.AppPingEffect
+import com.clypzo.app.update.UpdateGate
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -114,12 +116,15 @@ private fun ClypzoApp() {
         )
     }
 
+    AppPingEffect()
+
     CompositionLocalProvider(LocalIsTv provides tv) {
         ClypzoTheme(mode = themeMode) {
             Surface(
                 modifier = Modifier.fillMaxSize(),
                 color = MaterialTheme.colorScheme.background,
             ) {
+                UpdateGate()
                 var tab by remember { mutableStateOf(Tab.HOME) }
                 var searching by remember { mutableStateOf(false) }
                 var detail by remember { mutableStateOf<ContentSummary?>(null) }
