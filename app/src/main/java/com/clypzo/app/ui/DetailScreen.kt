@@ -252,6 +252,8 @@ private data class PendingDownload(
     val initialSeason: Int,
     val isMovie: Boolean,
     val poster: String,
+    val backdrop: String,
+    val year: String,
 )
 
 @Composable
@@ -337,6 +339,8 @@ fun DetailScreen(
                         initialSeason = initialSeason,
                         isMovie = isMovie,
                         poster = detail?.summary?.poster ?: summary.poster,
+                        backdrop = detail?.summary?.backdrop?.ifBlank { detail?.screenshots?.firstOrNull() ?: "" } ?: summary.backdrop,
+                        year = detail?.summary?.year ?: summary.year,
                     )
                 },
             )
@@ -348,11 +352,13 @@ fun DetailScreen(
         DownloadSheet(
             title = detail?.summary?.title ?: summary.title,
             poster = current.poster,
+            backdrop = current.backdrop,
+            year = current.year,
             templatesBySeason = current.templatesBySeason,
             initialSeason = current.initialSeason,
             isMovie = current.isMovie,
             onDismiss = { pending = null },
-            onDownload = { qualityLabel, probeVariantUrl, probeUrl, selected, wifiOnly ->
+            onDownload = { qualityLabel, probeVariantUrl, probeUrl, selected, wifiOnly, audioChoice, subtitleChoice ->
                 pending = null
                 val repository = DownloadRepository.get(context)
                 repository.setWifiOnly(wifiOnly)
@@ -365,6 +371,8 @@ fun DetailScreen(
                     val resolved = withContext(Dispatchers.IO) {
                         selected.map { template ->
                             template.copy(
+                                audioChoice = audioChoice,
+                                subtitleChoice = subtitleChoice,
                                 qualityLabel = qualityLabel,
                                 variantUrl = if (template.m3u8Url == probeUrl) {
                                     probeVariantUrl

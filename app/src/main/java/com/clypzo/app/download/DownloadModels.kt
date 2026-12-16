@@ -68,6 +68,10 @@ data class DownloadRequestData(
     val subtitleLanguages: List<String> = emptyList(),
     /** True when downloaded from the master playlist with stream keys. */
     val downloadedViaMaster: Boolean = false,
+    /** Chosen audio language; null=legacy all, ""=no separate audio. */
+    val audioChoice: String? = null,
+    /** Chosen subtitle language; null=legacy all, ""=none. */
+    val subtitleChoice: String? = null,
 )
 
 /**
@@ -149,7 +153,11 @@ internal const val ESTIMATED_SUBTITLE_BITRATE_BPS = 8_000L
  * Closed captions (`TYPE=CLOSED-CAPTIONS`) are ignored: they are in-band
  * in the video segments, with no playlist of their own to download.
  */
+internal data class RenditionTrack(val name: String, val bitrateBps: Long)
+
 internal data class RenditionInfo(
+    val audioTracks: List<RenditionTrack> = emptyList(),
+    val subtitleTracks: List<RenditionTrack> = emptyList(),
     val audioLanguages: List<String> = emptyList(),
     val subtitleLanguages: List<String> = emptyList(),
     val audioTrackCount: Int = 0,
@@ -175,6 +183,8 @@ internal data class RenditionInfo(
 internal fun parseMasterRenditions(playlist: String): RenditionInfo {
     val audioNames = mutableListOf<String>()
     val subtitleNames = mutableListOf<String>()
+    val audioTracks = mutableListOf<RenditionTrack>()
+    val subtitleTracks = mutableListOf<RenditionTrack>()
     var audioCount = 0
     var subtitleCount = 0
     var audioBitrateBps = 0L
@@ -200,14 +210,22 @@ internal fun parseMasterRenditions(playlist: String): RenditionInfo {
         if (type == "AUDIO") {
             audioCount++
             audioBitrateBps += declaredBitrate ?: ESTIMATED_AUDIO_BITRATE_BPS
-            if (displayName.isNotEmpty()) audioNames.add(displayName)
+            if (displayName.isNotEmpty()) {
+                audioNames.add(displayName)
+                audioTracks.add(RenditionTrack(displayName, declaredBitrate ?: ESTIMATED_AUDIO_BITRATE_BPS))
+            }
         } else {
             subtitleCount++
             subtitleBitrateBps += declaredBitrate ?: ESTIMATED_SUBTITLE_BITRATE_BPS
-            if (displayName.isNotEmpty()) subtitleNames.add(displayName)
+            if (displayName.isNotEmpty()) {
+                subtitleNames.add(displayName)
+                subtitleTracks.add(RenditionTrack(displayName, declaredBitrate ?: ESTIMATED_SUBTITLE_BITRATE_BPS))
+            }
         }
     }
     return RenditionInfo(
+        audioTracks = audioTracks,
+        subtitleTracks = subtitleTracks,
         audioLanguages = distinctRenditionNames(audioNames),
         subtitleLanguages = distinctRenditionNames(subtitleNames),
         audioTrackCount = audioCount,
@@ -237,7 +255,8 @@ internal data class DownloadSizeEstimate(
  */
 internal fun estimateDownloadSize(
     videoBitrateBps: Long?,
-    renditions: RenditionInfo,
+    audioBitrateBps: Long,
+    subtitleBitrateBps: Long,
     durationSeconds: Double?,
 ): DownloadSizeEstimate? {
     if (videoBitrateBps == null || videoBitrateBps <= 0) return null
@@ -246,7 +265,7 @@ internal fun estimateDownloadSize(
         (bitrateBps.toDouble() * durationSeconds / 8.0).toLong()
     return DownloadSizeEstimate(
         videoBytes = bytesFor(videoBitrateBps),
-        audioBytes = bytesFor(renditions.audioBitrateBps),
-        subtitleBytes = bytesFor(renditions.subtitleBitrateBps),
+        audioBytes = bytesFor(audioBitrateBps),
+        subtitleBytes = bytesFor(subtitleBitrateBps),
     )
 }

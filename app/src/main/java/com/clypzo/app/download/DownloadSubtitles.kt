@@ -88,11 +88,16 @@ internal object DownloadSubtitles {
         } catch (e: Exception) {
             emptyList()
         }
-        if (subtitles.isEmpty()) return
+        val chosen = when (val choice = request.subtitleChoice) {
+            null -> subtitles
+            "" -> emptyList()
+            else -> subtitles.filter { it.lang.trim().equals(choice, ignoreCase = true) }
+        }
+        if (chosen.isEmpty()) return
 
         val dir = subtitleDir(context, downloadId)
         val usedNames = mutableSetOf<String>()
-        for (subtitle in subtitles) {
+        for (subtitle in chosen) {
             if (!shouldContinue()) {
                 deleteFor(context, downloadId)
                 return

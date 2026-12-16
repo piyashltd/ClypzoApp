@@ -196,6 +196,8 @@ class DownloadRepository private constructor(context: Context) {
                 },
                 downloadedViaMaster = existing?.downloadedViaMaster
                     ?: request.downloadedViaMaster,
+                audioChoice = request.audioChoice ?: existing?.audioChoice,
+                subtitleChoice = request.subtitleChoice ?: existing?.subtitleChoice,
             )
             metadata[id] = value
             saveMetadataLocked()
@@ -654,6 +656,8 @@ class DownloadRepository private constructor(context: Context) {
                     audioLanguages = obj.optJSONArray("audioLanguages").toStringList(),
                     subtitleLanguages = obj.optJSONArray("subtitleLanguages").toStringList(),
                     downloadedViaMaster = obj.optBoolean("downloadedViaMaster", false),
+                    audioChoice = if (obj.has("audioChoice")) obj.optString("audioChoice") else null,
+                    subtitleChoice = if (obj.has("subtitleChoice")) obj.optString("subtitleChoice") else null,
                 )
             }
         } catch (e: Exception) {
@@ -697,6 +701,8 @@ class DownloadRepository private constructor(context: Context) {
                     obj.put("subtitleLanguages", JSONArray(request.subtitleLanguages))
                 }
                 if (request.downloadedViaMaster) obj.put("downloadedViaMaster", true)
+                if (request.audioChoice != null) obj.put("audioChoice", request.audioChoice)
+                if (request.subtitleChoice != null) obj.put("subtitleChoice", request.subtitleChoice)
                 root.put(id, obj)
             }
             prefs.edit().putString(KEY_METADATA, root.toString()).apply()

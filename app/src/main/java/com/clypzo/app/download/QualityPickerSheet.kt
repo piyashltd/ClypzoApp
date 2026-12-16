@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -36,6 +38,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -184,6 +187,8 @@ private const val STATE_FAILED = 4
 fun DownloadSheet(
     title: String,
     poster: String,
+    backdrop: String = "",
+    year: String = "",
     templatesBySeason: Map<Int, List<DownloadRequestData>>,
     initialSeason: Int,
     isMovie: Boolean,
@@ -194,6 +199,8 @@ fun DownloadSheet(
         probeUrl: String,
         selected: List<DownloadRequestData>,
         wifiOnly: Boolean,
+        audioChoice: String,
+        subtitleChoice: String,
     ) -> Unit,
 ) {
     val isTv = LocalIsTv.current
@@ -404,34 +411,172 @@ fun DownloadSheet(
 
     val selectedQuality = options.firstOrNull { it.label == selectedQualityLabel }
 
-    /** This episode's estimated size at [option], from its own duration. */
-    fun estimateFor(template: DownloadRequestData, option: QualityOption?): DownloadSizeEstimate? {
+    // ---- Two-step flow state ----
+    var step by remember(isMovie) { mutableIntStateOf(if (isMovie) 2 else 1) }
+    // One audio language (grouped; best track's bitrate for size) and one
+    // subtitle language ("" = None), remembered across opens.
+    val audioOptions = remember(renditions) {
+        renditions.audioTracks.groupBy { it.name }
+            .map { (name, tracks) -> name to tracks.maxOf { it.bitrateBps } }
+    }
+    val subtitleOptions = remember(renditions, externalSubtitleLanguages) {
+        distinctRenditionNames(renditions.subtitleLanguages + externalSubtitleLanguages)
+    }
+    var audioChoice by remember {
+        mutableStateOf(sheetPrefs.getString(KEY_LAST_AUDIO, null))
+    }
+    var subtitleChoice by remember {
+        mutableStateOf(sheetPrefs.getString(KEY_LAST_SUBTITLE, null))
+    }
+    LaunchedEffect(audioOptions) {
+        if (audioOptions.isNotEmpty() &&
+            audioOptions.none { it.first.equals(audioChoice, ignoreCase = true) }
+        ) {
+            audioChoice = audioOptions.first().first
+        }
+    }
+    LaunchedEffect(subtitleOptions) {
+        if (subtitleChoice == null ||
+            (subtitleChoice!!.isNotEmpty() &&
+                subtitleOptions.none { it.equals(subtitleChoice, ignoreCase = true) })
+        ) {
+            subtitleChoice = subtitleOptions.firstOrNull() ?: ""
+        }
+    }
+    val selectedAudioBps = audioOptions
+        .firstOrNull { it.first.equals(audioChoice, ignoreCase = true) }?.second ?: 0L
+
+    fun estimateFor(template: DownloadRequestData, option: QualityOption?): Long? {
         if (option == null) return null
         val duration = durations[template.episodeKey()] ?: return null
-        return estimateDownloadSize(option.videoBitrateBps, renditions, duration.seconds)
+        return estimateDownloadSize(
+            option.videoBitrateBps, selectedAudioBps, 0L, duration.seconds,
+        )?.totalBytes
     }
 
-    // Total is the real sum over the selected episodes (each with its own
-    // duration), never one episode's size multiplied by the count. It
-    // stays null while any selected episode's duration is still loading
-    // (the UI says "Calculating…" instead of showing a wrong number) and
-    // when the quality has no declared bitrate.
+    // Total = real sum over selected episodes (own durations), chosen
+    // quality + chosen single audio. Null while calculating/unknown.
     val selectedEstimates = selected.map { estimateFor(it, selectedQuality) }
     val totalBytes: Long? = when {
         selectedQuality?.videoBitrateBps == null -> null
         selected.isEmpty() -> 0L
         selectedEstimates.any { it == null } -> null
-        else -> selectedEstimates.sumOf { it?.totalBytes ?: 0L }
+        else -> selectedEstimates.sumOf { it ?: 0L }
     }
     val totalCalculating = selectedQuality?.videoBitrateBps != null &&
         selected.isNotEmpty() && totalBytes == null && durationsLoading
-    val hasFallbackDuration = templates.any { durations[it.episodeKey()]?.isFallback == true }
     val availableBytes = remember {
         runCatching { StatFs(context.filesDir.path).availableBytes }.getOrDefault(Long.MAX_VALUE)
     }
     val notEnoughStorage = totalBytes != null && totalBytes > availableBytes
     val movieEntry = if (isMovie) templates.firstOrNull()?.let { entryFor(it) } else null
     val movieLocked = movieEntry != null && movieEntry.state != STATE_FAILED
+
+    val cleanTitle = title.replace(Regex("""\s*\(\d{4}\)\s*$"""), "").trim()
+    val titleWithYear = if (year.isNotBlank() && !title.contains("($year)")) {
+        "$cleanTitle ($year)"
+    } else {
+        title
+    }
+    val thumb = backdrop.ifBlank { poster }
+
+    @Composable
+    fun CircleTick(checked: Boolean, enabled: Boolean = true) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(if (isTv) 34.dp else 28.dp)
+                .clip(CircleShape)
+                .background(
+                    if (checked) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.surfaceVariant
+                )
+                .border(
+                    1.5.dp,
+                    if (checked) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.outline,
+                    CircleShape,
+                )
+                .alpha(if (enabled) 1f else 0.5f),
+        ) {
+            if (checked) {
+                Icon(
+                    AppIcons.Check,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(if (isTv) 22.dp else 18.dp),
+                )
+            }
+        }
+    }
+
+    @Composable
+    fun RadioRow(label: String, trailing: String, selectedRow: Boolean, onClick: () -> Unit) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .tvFocusRing(cornerRadius = 12.dp, focusedScale = 1.01f)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { onClick() }
+                .padding(horizontal = 8.dp, vertical = if (isTv) 14.dp else 12.dp),
+        ) {
+            Text(
+                label,
+                style = if (isTv) MaterialTheme.typography.titleMedium
+                else MaterialTheme.typography.bodyLarge,
+                fontWeight = if (selectedRow) FontWeight.SemiBold else FontWeight.Normal,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (trailing.isNotEmpty()) {
+                Text(
+                    trailing,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.width(14.dp))
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (selectedRow) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.surfaceVariant
+                    )
+                    .border(
+                        1.5.dp,
+                        if (selectedRow) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.outline,
+                        CircleShape,
+                    ),
+            ) {
+                if (selectedRow) {
+                    Icon(
+                        AppIcons.Check,
+                        contentDescription = "Selected",
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+            }
+        }
+    }
+
+    @Composable
+    fun SectionLabel(text: String) {
+        Spacer(Modifier.height(18.dp))
+        Text(
+            text,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(4.dp))
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -440,410 +585,89 @@ fun DownloadSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                // Bounded height so the episode list (weight below) shrinks
-                // on small screens and the footer Download button always
-                // stays fully visible above the navigation bar.
-                .then(
-                    if (isMovie) Modifier else Modifier.fillMaxHeight(0.94f)
-                )
+                .fillMaxHeight(0.94f)
                 .navigationBarsPadding()
                 .padding(horizontal = if (isTv) 48.dp else 20.dp)
                 .padding(bottom = 20.dp),
         ) {
-            // ---- Header: poster + title (+ season dropdown) ----
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                AsyncImage(
-                    model = poster.ifBlank { null },
-                    contentDescription = title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(width = 52.dp, height = 74.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                )
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
+            if (step == 1) {
+                // ---------- Step 1: episode selection ----------
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.tvFocusRing(cornerRadius = 24.dp, focusedScale = 1.08f),
+                    ) {
+                        Icon(AppIcons.Close, contentDescription = "Close")
+                    }
                     Text(
-                        "Download",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        title,
+                        "$titleWithYear · Season $season",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        when {
-                            isMovie -> "Movie"
-                            downloadedCount > 0 ->
-                                "Season $season · $downloadedCount downloaded"
-                            else -> "Season $season"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (!isMovie && seasons.size > 1) {
-                    Box {
-                        OutlinedButton(
-                            onClick = { seasonMenuOpen = true },
-                            modifier = Modifier.tvFocusRing(
-                                cornerRadius = 28.dp,
-                                focusedScale = 1.05f,
-                            ),
-                        ) {
-                            Text("Season $season")
-                            Icon(
-                                AppIcons.ArrowDropDown,
-                                contentDescription = "Select season",
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = seasonMenuOpen,
-                            onDismissRequest = { seasonMenuOpen = false },
-                        ) {
-                            seasons.forEach { s ->
-                                DropdownMenuItem(
-                                    text = { Text("Season $s") },
-                                    leadingIcon = if (s == season) {
-                                        {
-                                            Icon(
-                                                AppIcons.Check,
-                                                contentDescription = null,
-                                            )
-                                        }
-                                    } else {
-                                        null
-                                    },
-                                    onClick = {
-                                        season = s
-                                        seasonMenuOpen = false
-                                    },
-                                    modifier = Modifier.tvFocusRing(
-                                        cornerRadius = 8.dp,
-                                        focusedScale = 1.02f,
-                                    ),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.height(18.dp))
-
-            // ---- Quality cards ----
-            Text(
-                "Quality",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(
-                if (isMovie) {
-                    "Sizes include video + all audio + subtitles"
-                } else {
-                    "Per-episode sizes by episode length: video + all audio + subtitles"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(8.dp))
-            when {
-                loading -> Column {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        repeat(3) {
-                            DownloadShimmerBox(
-                                modifier = Modifier.size(width = 150.dp, height = 118.dp),
-                                cornerRadius = 14.dp,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "Loading qualities…",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                error != null -> {
-                    Text(
-                        "Could not load qualities. $error",
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                        TextButton(
-                            onClick = {
-                                options = listOf(
-                                    QualityOption("Original", "", null, null)
-                                )
-                                renditions = RenditionInfo()
-                                selectedQualityLabel = "Original"
-                                error = null
-                            },
-                            modifier = Modifier.tvFocusRing(
-                                cornerRadius = 28.dp,
-                                focusedScale = 1.06f,
-                            ),
-                        ) { Text("Use original") }
-                        TextButton(
-                            onClick = { reloadKey++ },
-                            modifier = Modifier.tvFocusRing(
-                                cornerRadius = 28.dp,
-                                focusedScale = 1.06f,
-                            ),
-                        ) { Text("Retry") }
-                    }
-                }
-                else -> LazyRow(
-                    // Vertical padding on TV so the focused card's
-                    // ring/scale is not clipped by the row bounds.
-                    contentPadding = PaddingValues(
-                        vertical = if (isTv) 8.dp else 0.dp,
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    items(options, key = { it.label }) { option ->
-                        val isSelected = option.label == selectedQualityLabel
-                        Column(
-                            modifier = Modifier
-                                .width(if (isTv) 180.dp else 150.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(
-                                    if (isSelected) {
-                                        MaterialTheme.colorScheme.primaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceVariant
-                                    }
-                                )
-                                .border(
-                                    width = if (isSelected) 2.dp else 1.dp,
-                                    color = if (isSelected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.outlineVariant
-                                    },
-                                    shape = RoundedCornerShape(14.dp),
-                                )
-                                .tvFocusRing(
-                                    cornerRadius = 14.dp,
-                                    focusedScale = 1.05f,
-                                )
-                                .tvInitialFocus(enabled = isSelected)
-                                .clickable {
-                                    selectedQualityLabel = option.label
-                                    option.height?.let { height ->
-                                        sheetPrefs.edit()
-                                            .putInt(KEY_LAST_QUALITY_HEIGHT, height)
-                                            .apply()
-                                    }
-                                }
-                                .padding(12.dp),
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    option.label,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                )
-                                if (isSelected) {
-                                    Icon(
-                                        AppIcons.CheckCircle,
-                                        contentDescription = "Selected",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                option.detail.ifBlank { "Original stream" },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
-                            // Per-episode range at this quality: every
-                            // episode in the season estimated from its own
-                            // duration (video variant + every audio/subtitle
-                            // rendition). Shown only once all durations are
-                            // in, so the range never silently widens; a
-                            // movie (or equal-length episodes) collapses to
-                            // a single size.
-                            val estimates = if (durationsLoading) {
-                                emptyList()
-                            } else {
-                                templates.mapNotNull { estimateFor(it, option) }
-                            }
-                            if (durationsLoading && option.videoBitrateBps != null) {
-                                Spacer(Modifier.height(6.dp))
-                                Text(
-                                    "Calculating size…",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                )
-                            } else if (estimates.isNotEmpty()) {
-                                Spacer(Modifier.height(6.dp))
-                                Text(
-                                    "Video ~" + formatBytesRange(
-                                        estimates.minOf { it.videoBytes },
-                                        estimates.maxOf { it.videoBytes },
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                )
-                                if (estimates.any { it.audioBytes > 0 }) {
-                                    Text(
-                                        "Audio ~" + formatBytesRange(
-                                            estimates.minOf { it.audioBytes },
-                                            estimates.maxOf { it.audioBytes },
-                                        ),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                    )
-                                }
-                                if (estimates.any { it.subtitleBytes > 0 }) {
-                                    Text(
-                                        "Subtitles ~" + formatBytesRange(
-                                            estimates.minOf { it.subtitleBytes },
-                                            estimates.maxOf { it.subtitleBytes },
-                                        ),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                    )
-                                }
-                                Text(
-                                    "Total ~" + formatBytesRange(
-                                        estimates.minOf { it.totalBytes },
-                                        estimates.maxOf { it.totalBytes },
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Sizes are bitrate x duration estimates, so say so once,
-            // plainly, next to the numbers (every size carries a "~").
-            if (!loading && error == null && options.any { it.videoBitrateBps != null }) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "~ Estimated from bitrate × duration; the actual " +
-                        "download may be slightly smaller or larger." +
-                        if (hasFallbackDuration) {
-                            " Episodes marked (estimated) use the typical " +
-                                "length of the other episodes."
-                        } else {
-                            ""
-                        },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            // ---- Included audio/subtitle renditions ----
-            // All EXT-X-MEDIA renditions are downloaded with whichever
-            // quality is picked, so this is information, not a choice.
-            // External .ass subtitles from the manifest (downloaded
-            // alongside the video) join the Subtitles row; they are known
-            // without the playlist probe, so that row can show even while
-            // qualities load or if the probe failed (the Audio row, which
-            // needs the probe, only shows once it succeeded).
-            val probeSucceeded = !loading && error == null
-            val includedSubtitleLanguages = distinctRenditionNames(
-                renditions.subtitleLanguages + externalSubtitleLanguages
-            )
-            if ((probeSucceeded && renditions.hasAnyRendition) ||
-                externalSubtitleLanguages.isNotEmpty()
-            ) {
-                Spacer(Modifier.height(14.dp))
-                Text(
-                    "Included in download",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                )
-                Spacer(Modifier.height(8.dp))
-                if (probeSucceeded) {
-                    IncludedRenditionRow(
-                        label = "Audio",
-                        languages = renditions.audioLanguages,
-                        emptyText = "No separate audio tracks",
-                    )
-                    Spacer(Modifier.height(6.dp))
-                }
-                IncludedRenditionRow(
-                    label = "Subtitles",
-                    languages = includedSubtitleLanguages,
-                    emptyText = "No separate subtitle tracks",
-                )
-            }
-
-            // ---- Episode checklist ----
-            if (!isMovie && templates.isNotEmpty()) {
-                Spacer(Modifier.height(16.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        "Episodes",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f),
                     )
-                    Text(
-                        "${selected.size} of ${downloadable.size} selected",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    if (seasons.size > 1) {
+                        Box {
+                            OutlinedButton(
+                                onClick = { seasonMenuOpen = true },
+                                modifier = Modifier.tvFocusRing(cornerRadius = 28.dp, focusedScale = 1.05f),
+                            ) {
+                                Text("Season $season")
+                                Icon(AppIcons.ArrowDropDown, contentDescription = "Select season")
+                            }
+                            DropdownMenu(
+                                expanded = seasonMenuOpen,
+                                onDismissRequest = { seasonMenuOpen = false },
+                            ) {
+                                seasons.forEach { s ->
+                                    DropdownMenuItem(
+                                        text = { Text("Season $s") },
+                                        leadingIcon = if (s == season) {
+                                            { Icon(AppIcons.Check, contentDescription = null) }
+                                        } else {
+                                            null
+                                        },
+                                        onClick = {
+                                            season = s
+                                            seasonMenuOpen = false
+                                        },
+                                        modifier = Modifier.tvFocusRing(cornerRadius = 8.dp, focusedScale = 1.02f),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
+                Spacer(Modifier.height(10.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .tvFocusRing(cornerRadius = 10.dp, focusedScale = 1.01f)
-                        .clip(RoundedCornerShape(10.dp))
+                        .tvFocusRing(cornerRadius = 12.dp, focusedScale = 1.01f)
+                        .clip(RoundedCornerShape(12.dp))
                         .clickable(enabled = downloadable.isNotEmpty()) {
-                            selectedKeys = if (allSelected) {
-                                emptySet()
-                            } else {
-                                downloadable.map { it.episodeKey() }.toSet()
-                            }
+                            selectedKeys = if (allSelected) emptySet()
+                            else downloadable.map { it.episodeKey() }.toSet()
                         }
-                        .padding(vertical = 4.dp),
+                        .padding(vertical = 8.dp),
                 ) {
-                    Checkbox(
-                        checked = allSelected,
-                        enabled = downloadable.isNotEmpty(),
-                        modifier = Modifier.tvSkipFocus(),
-                        onCheckedChange = { checked ->
-                            selectedKeys = if (checked) {
-                                downloadable.map { it.episodeKey() }.toSet()
-                            } else {
-                                emptySet()
-                            }
-                        },
+                    CircleTick(allSelected, downloadable.isNotEmpty())
+                    Spacer(Modifier.width(14.dp))
+                    Text(
+                        "Select all",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold,
                     )
-                    Text("Select all", fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        "${selected.size} of ${downloadable.size}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
                 HorizontalDivider()
-                LazyColumn(
-                    Modifier
-                        .weight(1f, fill = false)
-                        .heightIn(max = if (isTv) 360.dp else 280.dp)
-                ) {
+                LazyColumn(Modifier.weight(1f)) {
                     items(templates, key = { it.episodeKey() }) { template ->
                         val entry = entryFor(template)
                         val locked = !isDownloadable(template)
@@ -853,11 +677,8 @@ fun DownloadSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .alpha(if (locked) 0.65f else 1f)
-                                .tvFocusRing(
-                                    cornerRadius = 10.dp,
-                                    focusedScale = 1.01f,
-                                )
-                                .clip(RoundedCornerShape(10.dp))
+                                .tvFocusRing(cornerRadius = 12.dp, focusedScale = 1.01f)
+                                .clip(RoundedCornerShape(12.dp))
                                 .clickable(enabled = !locked) {
                                     selectedKeys = if (checked) {
                                         selectedKeys - template.episodeKey()
@@ -865,31 +686,31 @@ fun DownloadSheet(
                                         selectedKeys + template.episodeKey()
                                     }
                                 }
-                                .padding(vertical = 6.dp),
+                                .padding(vertical = 8.dp),
                         ) {
+                            CircleTick(checked || entry?.state == STATE_COMPLETED, !locked)
+                            Spacer(Modifier.width(14.dp))
                             AsyncImage(
-                                model = template.poster.ifBlank { null },
+                                model = thumb.ifBlank { null },
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
-                                    .size(width = 40.dp, height = 56.dp)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .width(if (isTv) 160.dp else 112.dp)
+                                    .aspectRatio(16f / 9f)
+                                    .clip(RoundedCornerShape(10.dp))
                                     .background(MaterialTheme.colorScheme.surfaceVariant),
                             )
-                            Spacer(Modifier.width(12.dp))
+                            Spacer(Modifier.width(14.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    buildString {
-                                        append(
-                                            "S${template.season ?: season} " +
-                                                "E${template.episode ?: ""}"
-                                        )
-                                        if (template.episodeTitle.isNotBlank()) {
-                                            append(" · ${template.episodeTitle}")
-                                        }
-                                    },
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    maxLines = 1,
+                                    "%s S%02d E%02d - Clypzo".format(
+                                        cleanTitle,
+                                        template.season ?: season,
+                                        template.episode ?: 0,
+                                    ),
+                                    style = if (isTv) MaterialTheme.typography.titleMedium
+                                    else MaterialTheme.typography.bodyLarge,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 val subParts = mutableListOf<String>()
@@ -897,39 +718,16 @@ fun DownloadSheet(
                                 when {
                                     template.duration.isNotBlank() ->
                                         subParts.add(template.duration)
-                                    // Length measured from the playlist:
-                                    // show it, it is why sizes differ.
                                     episodeDuration != null && !episodeDuration.isFallback ->
                                         subParts.add(formatDurationShort(episodeDuration.seconds))
                                 }
-                                val episodeEstimate = estimateFor(template, selectedQuality)
                                 when {
-                                    episodeEstimate != null -> subParts.add(
-                                        "~" + formatBytes(episodeEstimate.totalBytes) +
-                                            if (episodeDuration?.isFallback == true) {
-                                                " (estimated)"
-                                            } else {
-                                                ""
-                                            }
-                                    )
-                                    selectedQuality?.videoBitrateBps != null &&
-                                        durationsLoading ->
-                                        subParts.add("Calculating size…")
-                                    selectedQuality?.videoBitrateBps != null &&
-                                        !loading ->
-                                        subParts.add("Size unknown")
-                                }
-                                when {
-                                    entry?.state == STATE_COMPLETED ->
-                                        subParts.add("Downloaded")
-                                    entry?.state == STATE_FAILED ->
-                                        subParts.add("Failed — tap to retry")
-                                    entry != null ->
-                                        subParts.add(
-                                            "Downloading ${entry.percent.toInt()}%"
-                                        )
+                                    entry?.state == STATE_COMPLETED -> subParts.add("Downloaded")
+                                    entry?.state == STATE_FAILED -> subParts.add("Failed — tap to retry")
+                                    entry != null -> subParts.add("Downloading ${entry.percent.toInt()}%")
                                 }
                                 if (subParts.isNotEmpty()) {
+                                    Spacer(Modifier.height(3.dp))
                                     Text(
                                         subParts.joinToString(" · "),
                                         style = MaterialTheme.typography.bodySmall,
@@ -944,11 +742,9 @@ fun DownloadSheet(
                                     entry.state != STATE_COMPLETED &&
                                     entry.state != STATE_FAILED
                                 ) {
-                                    Spacer(Modifier.height(4.dp))
+                                    Spacer(Modifier.height(5.dp))
                                     LinearProgressIndicator(
-                                        progress = {
-                                            (entry.percent / 100f).coerceIn(0f, 1f)
-                                        },
+                                        progress = { (entry.percent / 100f).coerceIn(0f, 1f) },
                                         modifier = Modifier
                                             .fillMaxWidth(0.85f)
                                             .height(3.dp)
@@ -956,192 +752,297 @@ fun DownloadSheet(
                                     )
                                 }
                             }
-                            when {
-                                entry?.state == STATE_COMPLETED -> Icon(
-                                    AppIcons.CheckCircle,
-                                    contentDescription = "Downloaded",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                )
-                                locked -> Text(
-                                    "${entry?.percent?.toInt() ?: 0}%",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                else -> Checkbox(
-                                    checked = checked,
-                                    modifier = Modifier.tvSkipFocus(),
-                                    onCheckedChange = { nowChecked ->
-                                        selectedKeys = if (nowChecked) {
-                                            selectedKeys + template.episodeKey()
-                                        } else {
-                                            selectedKeys - template.episodeKey()
-                                        }
-                                    },
-                                )
-                            }
                         }
                     }
                 }
-            }
-
-            // ---- Movie already downloaded / downloading ----
-            if (isMovie && movieLocked) {
                 Spacer(Modifier.height(14.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        AppIcons.CheckCircle,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
+                Button(
+                    onClick = { step = 2 },
+                    enabled = selected.isNotEmpty(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(if (isTv) 60.dp else 54.dp)
+                        .tvFocusRing(cornerRadius = 28.dp, focusedScale = 1.02f),
+                ) {
+                    Icon(AppIcons.Download, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        if (movieEntry?.state == STATE_COMPLETED) {
-                            "Already downloaded"
-                        } else {
-                            "Downloading ${movieEntry?.percent?.toInt() ?: 0}%"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
+                        "Download (${selected.size})",
+                        style = MaterialTheme.typography.titleMedium,
                     )
                 }
-            }
-
-            // ---- Wi-Fi only ----
-            Spacer(Modifier.height(14.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .tvFocusRing(cornerRadius = 12.dp, focusedScale = 1.01f)
-                    .then(
-                        if (isTv) {
-                            Modifier.clickable {
-                                wifiOnly = !wifiOnly
-                                repository.setWifiOnly(wifiOnly)
-                            }
-                        } else {
-                            Modifier
-                        }
-                    )
-                    .padding(
-                        horizontal = if (isTv) 12.dp else 0.dp,
-                        vertical = if (isTv) 8.dp else 0.dp,
-                    ),
-            ) {
-                Icon(
-                    AppIcons.Wifi,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("Wi-Fi only", fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "Download only on Wi-Fi / unmetered network",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(
-                    checked = wifiOnly,
-                    modifier = Modifier.tvSkipFocus(),
-                    onCheckedChange = { enabled ->
-                        wifiOnly = enabled
-                        repository.setWifiOnly(enabled)
-                    },
-                )
-            }
-
-            // ---- Storage check ----
-            if (selected.isNotEmpty() &&
-                (totalBytes != null || totalCalculating ||
-                    selectedQuality?.videoBitrateBps != null)
-            ) {
-                Spacer(Modifier.height(10.dp))
+            } else {
+                // ---------- Step 2: format selection ----------
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (notEnoughStorage) {
+                    if (!isMovie) {
+                        IconButton(
+                            onClick = { step = 1 },
+                            modifier = Modifier.tvFocusRing(cornerRadius = 24.dp, focusedScale = 1.08f),
+                        ) {
+                            Icon(AppIcons.ArrowBack, contentDescription = "Back")
+                        }
+                    } else {
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.tvFocusRing(cornerRadius = 24.dp, focusedScale = 1.08f),
+                        ) {
+                            Icon(AppIcons.Close, contentDescription = "Close")
+                        }
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Download video as",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                        Text(
+                            if (isMovie) "$titleWithYear - Clypzo"
+                            else "$cleanTitle · ${selected.size} episode" +
+                                if (selected.size == 1) "" else "s",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    AsyncImage(
+                        model = thumb.ifBlank { null },
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .width(if (isTv) 96.dp else 72.dp)
+                            .aspectRatio(16f / 9f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                    )
+                }
+
+                if (isMovie && movieLocked) {
+                    Spacer(Modifier.height(14.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
-                            AppIcons.Warning,
+                            AppIcons.CheckCircle,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.primary,
                         )
                         Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (movieEntry?.state == STATE_COMPLETED) "Already downloaded"
+                            else "Downloading ${movieEntry?.percent?.toInt() ?: 0}%",
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
-                    Text(
+                }
+
+                LazyColumn(Modifier.weight(1f)) {
+                    item {
                         when {
-                            notEnoughStorage && totalBytes != null ->
-                                "Not enough storage: needs ~${formatBytes(totalBytes)}, " +
-                                    "only ${formatBytes(availableBytes)} free"
-                            totalBytes != null ->
-                                "Total ~${formatBytes(totalBytes)} · " +
-                                    "${formatBytes(availableBytes)} free"
-                            totalCalculating ->
-                                "Calculating total size… · " +
-                                    "${formatBytes(availableBytes)} free"
-                            else ->
-                                "Total size unknown · " +
-                                    "${formatBytes(availableBytes)} free"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (notEnoughStorage) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                            loading -> {
+                                Spacer(Modifier.height(18.dp))
+                                repeat(4) {
+                                    DownloadShimmerBox(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp),
+                                        cornerRadius = 12.dp,
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                }
+                                Text(
+                                    "Loading formats…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            error != null -> {
+                                Spacer(Modifier.height(18.dp))
+                                Text(
+                                    "Could not load formats. $error",
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.End,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    TextButton(
+                                        onClick = {
+                                            options = listOf(QualityOption("Original", "", null, null))
+                                            renditions = RenditionInfo()
+                                            selectedQualityLabel = "Original"
+                                            error = null
+                                        },
+                                        modifier = Modifier.tvFocusRing(cornerRadius = 28.dp, focusedScale = 1.06f),
+                                    ) { Text("Use original") }
+                                    TextButton(
+                                        onClick = { reloadKey++ },
+                                        modifier = Modifier.tvFocusRing(cornerRadius = 28.dp, focusedScale = 1.06f),
+                                    ) { Text("Retry") }
+                                }
+                            }
+                            else -> {
+                                if (audioOptions.isNotEmpty()) {
+                                    SectionLabel("Audio")
+                                    audioOptions.forEach { (name, _) ->
+                                        RadioRow(
+                                            label = name,
+                                            trailing = "",
+                                            selectedRow = name.equals(audioChoice, ignoreCase = true),
+                                        ) {
+                                            audioChoice = name
+                                            sheetPrefs.edit().putString(KEY_LAST_AUDIO, name).apply()
+                                        }
+                                    }
+                                }
+                                SectionLabel("Subtitles")
+                                if (subtitleOptions.isEmpty()) {
+                                    Text(
+                                        "No subtitles",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                                    )
+                                } else {
+                                    subtitleOptions.forEach { name ->
+                                        RadioRow(
+                                            label = name,
+                                            trailing = "",
+                                            selectedRow = name.equals(subtitleChoice, ignoreCase = true),
+                                        ) {
+                                            subtitleChoice = name
+                                            sheetPrefs.edit().putString(KEY_LAST_SUBTITLE, name).apply()
+                                        }
+                                    }
+                                    RadioRow(
+                                        label = "None",
+                                        trailing = "",
+                                        selectedRow = subtitleChoice == "",
+                                    ) {
+                                        subtitleChoice = ""
+                                        sheetPrefs.edit().putString(KEY_LAST_SUBTITLE, "").apply()
+                                    }
+                                }
+                                SectionLabel("Video quality")
+                                options.forEach { option ->
+                                    val estimates = selected.map { estimateFor(it, option) }
+                                    val sizeText = when {
+                                        option.videoBitrateBps == null -> ""
+                                        estimates.any { it == null } ->
+                                            if (durationsLoading) "≈ …" else ""
+                                        else -> "≈ " + formatBytes(estimates.sumOf { it ?: 0L })
+                                    }
+                                    RadioRow(
+                                        label = option.label,
+                                        trailing = sizeText,
+                                        selectedRow = option.label == selectedQualityLabel,
+                                    ) {
+                                        selectedQualityLabel = option.label
+                                        option.height?.let { height ->
+                                            sheetPrefs.edit()
+                                                .putInt(KEY_LAST_QUALITY_HEIGHT, height)
+                                                .apply()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Wi-Fi only (small) + storage, one line each.
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .tvFocusRing(cornerRadius = 12.dp, focusedScale = 1.01f)
+                        .then(
+                            if (isTv) {
+                                Modifier.clickable {
+                                    wifiOnly = !wifiOnly
+                                    repository.setWifiOnly(wifiOnly)
+                                }
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    Icon(
+                        AppIcons.Wifi,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text("Wi-Fi only", modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = wifiOnly,
+                        modifier = Modifier.tvSkipFocus(),
+                        onCheckedChange = { enabled ->
+                            wifiOnly = enabled
+                            repository.setWifiOnly(enabled)
                         },
                     )
                 }
-            }
-
-            Spacer(Modifier.height(16.dp))
-            Button(
-                onClick = {
-                    val quality = selectedQuality ?: return@Button
-                    quality.height?.let { height ->
-                        sheetPrefs.edit()
-                            .putInt(KEY_LAST_QUALITY_HEIGHT, height)
-                            .apply()
-                    }
-                    onDownload(
-                        quality.label,
-                        quality.variantUrl,
-                        probeUrl,
-                        selected,
-                        wifiOnly,
-                    )
-                },
-                enabled = selectedQuality != null &&
-                    selected.isNotEmpty() &&
-                    !loading &&
-                    !notEnoughStorage &&
-                    !movieLocked,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(if (isTv) 60.dp else 52.dp)
-                    .tvFocusRing(cornerRadius = 28.dp, focusedScale = 1.02f),
-            ) {
-                Icon(AppIcons.Download, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                val totalSuffix = totalBytes
-                    ?.takeIf { it > 0 }
-                    ?.let { " · ~" + formatBytes(it) }
-                    .orEmpty()
                 Text(
                     when {
-                        isMovie && movieEntry?.state == STATE_COMPLETED ->
-                            "Downloaded"
-                        isMovie -> "Download" + totalSuffix
-                        selected.size == 1 -> "Download 1 episode" + totalSuffix
-                        else -> "Download ${selected.size} episodes" + totalSuffix
-                    }
+                        notEnoughStorage && totalBytes != null ->
+                            "Not enough storage: needs ≈${formatBytes(totalBytes)}, " +
+                                "only ${formatBytes(availableBytes)} free"
+                        totalBytes != null ->
+                            "≈${formatBytes(totalBytes)} · ${formatBytes(availableBytes)} free"
+                        totalCalculating ->
+                            "Calculating size… · ${formatBytes(availableBytes)} free"
+                        else -> "${formatBytes(availableBytes)} free"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (notEnoughStorage) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 8.dp),
                 )
+                Spacer(Modifier.height(12.dp))
+                Button(
+                    onClick = {
+                        val quality = selectedQuality ?: return@Button
+                        quality.height?.let { height ->
+                            sheetPrefs.edit().putInt(KEY_LAST_QUALITY_HEIGHT, height).apply()
+                        }
+                        onDownload(
+                            quality.label,
+                            quality.variantUrl,
+                            probeUrl,
+                            selected,
+                            wifiOnly,
+                            if (audioOptions.isEmpty()) "" else (audioChoice ?: ""),
+                            subtitleChoice ?: "",
+                        )
+                    },
+                    enabled = selectedQuality != null &&
+                        selected.isNotEmpty() &&
+                        !loading &&
+                        !notEnoughStorage &&
+                        !movieLocked,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(if (isTv) 60.dp else 54.dp)
+                        .tvFocusRing(cornerRadius = 28.dp, focusedScale = 1.02f),
+                ) {
+                    Icon(AppIcons.Download, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "Download" + (totalBytes?.takeIf { it > 0 }
+                            ?.let { " · ≈" + formatBytes(it) } ?: ""),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                }
             }
         }
     }
 }
 
 private const val KEY_LAST_QUALITY_HEIGHT = "last_quality_height"
+private const val KEY_LAST_AUDIO = "last_audio"
+private const val KEY_LAST_SUBTITLE = "last_subtitle"
 
 private fun DownloadRequestData.episodeKey(): String =
     "${season ?: 0}-${episode ?: 0}-$m3u8Url"

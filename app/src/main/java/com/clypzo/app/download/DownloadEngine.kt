@@ -279,11 +279,34 @@ internal object DownloadEngine {
                         isSubtitleRenditionFormat(candidate.format)
                 }
 
+            // Only the chosen audio (best single track of that language);
+            // null = legacy download, keep every rendition as before.
+            val chosenAudio = when (val choice = request.audioChoice) {
+                null -> audioTracks
+                "" -> emptyList()
+                else -> listOfNotNull(
+                    audioTracks.filter {
+                        renditionDisplayName(it.format.label, it.format.language)
+                            .equals(choice, ignoreCase = true)
+                    }.maxByOrNull { it.format.bitrate }
+                        ?: audioTracks.maxByOrNull { it.format.bitrate }
+                )
+            }
+            val chosenText = when (val choice = request.subtitleChoice) {
+                null -> textTracks
+                "" -> emptyList()
+                else -> listOfNotNull(
+                    textTracks.firstOrNull {
+                        renditionDisplayName(it.format.label, it.format.language)
+                            .equals(choice, ignoreCase = true)
+                    }
+                )
+            }
             helper.clearTrackSelections(periodIndex)
             addSingleTrackSelection(context, helper, periodIndex, C.TRACK_TYPE_VIDEO, chosenVideo)
             selectedVideo = true
             selectedTrackCount++
-            for (audio in audioTracks) {
+            for (audio in chosenAudio) {
                 addSingleTrackSelection(context, helper, periodIndex, C.TRACK_TYPE_AUDIO, audio)
                 audioNames.add(renditionDisplayName(audio.format.label, audio.format.language))
                 selectedTrackCount++
@@ -293,7 +316,7 @@ internal object DownloadEngine {
             // addSingleTrackSelection), so getDownloadRequest below emits
             // a stream key for each subtitle playlist and the subtitle
             // segments land in the download cache alongside video/audio.
-            for (text in textTracks) {
+            for (text in chosenText) {
                 addSingleTrackSelection(context, helper, periodIndex, C.TRACK_TYPE_TEXT, text)
                 subtitleNames.add(renditionDisplayName(text.format.label, text.format.language))
                 selectedTrackCount++
