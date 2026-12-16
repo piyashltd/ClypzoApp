@@ -4,6 +4,7 @@ package com.clypzo.app.download
 
 import com.clypzo.app.ui.AppIcons
 import com.clypzo.app.ui.LocalIsTv
+import com.clypzo.app.ui.TvContentPaddingH
 import com.clypzo.app.ui.tvFocusRing
 
 import android.os.StatFs
@@ -308,8 +309,8 @@ private fun FolderList(
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
-            horizontal = 16.dp,
-            vertical = if (isTv) 16.dp else 12.dp,
+            horizontal = if (isTv) TvContentPaddingH else 16.dp,
+            vertical = if (isTv) 24.dp else 12.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(if (isTv) 14.dp else 10.dp),
     ) {
@@ -637,8 +638,8 @@ private fun FolderDetail(
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
-            horizontal = 16.dp,
-            vertical = if (isTv) 16.dp else 12.dp,
+            horizontal = if (isTv) TvContentPaddingH else 16.dp,
+            vertical = if (isTv) 24.dp else 12.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {

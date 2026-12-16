@@ -14,6 +14,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -73,6 +75,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -95,6 +98,9 @@ import com.clypzo.app.ui.CatalogScreen
 import com.clypzo.app.ui.DetailScreen
 import com.clypzo.app.ui.HomeScreen
 import com.clypzo.app.ui.LocalIsTv
+import com.clypzo.app.ui.TvCinematicBackground
+import com.clypzo.app.ui.TvRailCollapsedWidth
+import com.clypzo.app.ui.TvRailExpandedWidth
 import com.clypzo.app.ui.PlayRequest
 import com.clypzo.app.ui.SearchScreen
 import com.clypzo.app.ui.isTv
@@ -163,7 +169,7 @@ private fun ClypzoApp() {
     AppPingEffect()
 
     CompositionLocalProvider(LocalIsTv provides tv) {
-        ClypzoTheme(mode = themeMode) {
+        ClypzoTheme(mode = themeMode, isTv = tv) {
             Surface(
                 modifier = Modifier.fillMaxSize(),
                 color = MaterialTheme.colorScheme.background,
@@ -173,6 +179,11 @@ private fun ClypzoApp() {
                 var searching by remember { mutableStateOf(false) }
                 var detail by remember { mutableStateOf<ContentSummary?>(null) }
                 var play by remember { mutableStateOf<PlayRequest?>(null) }
+                // TV rail initial focus is only for returning from the
+                // fullscreen player (which remounts the rail). On first
+                // launch the hero Watch button owns initial focus
+                // deterministically — the rail must not race it.
+                var hasOpenedPlayer by remember { mutableStateOf(false) }
 
                 // ---- TV focus memory -------------------------------------
                 // The content screens (Home/Catalog/Search/Downloads and
@@ -358,43 +369,21 @@ private fun ClypzoApp() {
                 }
 
                 if (tv) {
-                    // TV: left side rail instead of the bottom bar, content
-                    // inset by the standard overscan margins (48dp
-                    // horizontal / 27dp vertical) so nothing is clipped by
-                    // the TV frame. The rail stays visible on detail/search
-                    // pages too, like the phone bottom bar does; only the
+                    // TV shell: cinematic gradient background, content in
+                    // a fixed inset (collapsed rail width on the start,
+                    // screens add their own 32dp overscan padding), and
+                    // the navigation rail as an overlay on top. The rail
+                    // expands over the content when focused — the content
+                    // inset never changes, so expanding cannot shift or
+                    // shake the page (YouTube-style). The rail stays
+                    // visible on detail/search pages too; only the
                     // fullscreen player (returned above) hides it.
-                    Row(Modifier.fillMaxSize()) {
-                        TvSideRail(
-                            tab = tab,
-                            searching = searching,
-                            themeMode = themeMode,
-                            lastRailKey = lastRailKey,
-                            requesterFor = { key -> railRequester(key) },
-                            onRailFocused = { key -> lastRailKey = key },
-                            onMoveRightToContent = {
-                                steerIntoContent(visiblePage)
-                            },
-                            onSelectTab = { entry ->
-                                steerJob?.cancel()
-                                pendingRestorePage = null
-                                tab = entry
-                                searching = false
-                                detail = null
-                            },
-                            onSearch = {
-                                steerJob?.cancel()
-                                pendingRestorePage = null
-                                searching = true
-                                detail = null
-                            },
-                            onToggleTheme = { toggleTheme() },
-                        )
+                    Box(Modifier.fillMaxSize()) {
+                        TvCinematicBackground()
                         Box(
                             Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .padding(horizontal = 48.dp, vertical = 27.dp)
+                                .fillMaxSize()
+                                .padding(start = TvRailCollapsedWidth)
                                 .onFocusedBoundsChanged { coords ->
                                     if (coords == null) {
                                         currentFocusCenter = null
@@ -421,7 +410,7 @@ private fun ClypzoApp() {
                                     detail = it
                                 },
                                 onDetailBack = { leaveDetailToPreviousPage() },
-                                onPlay = { play = it },
+                                onPlay = { hasOpenedPlayer = true; play = it },
                                 onOpenDownloads = {
                                     detail = null
                                     searching = false
@@ -431,6 +420,39 @@ private fun ClypzoApp() {
                                 },
                             )
                         }
+                        TvSideRail(
+                            tab = tab,
+                            searching = searching,
+                            themeMode = themeMode,
+                            lastRailKey = lastRailKey,
+                            // Only reclaim focus after the player remounts
+                            // the rail, and only on pages without their
+                            // own initial-focus target (Home hero Watch,
+                            // detail actions, search field own theirs).
+                            initialFocusEnabled = hasOpenedPlayer &&
+                                detail == null && !searching &&
+                                tab != Tab.HOME,
+                            requesterFor = { key -> railRequester(key) },
+                            onRailFocused = { key -> lastRailKey = key },
+                            onMoveRightToContent = {
+                                steerIntoContent(visiblePage)
+                            },
+                            onSelectTab = { entry ->
+                                steerJob?.cancel()
+                                pendingRestorePage = null
+                                tab = entry
+                                searching = false
+                                detail = null
+                            },
+                            onSearch = {
+                                steerJob?.cancel()
+                                pendingRestorePage = null
+                                searching = true
+                                detail = null
+                            },
+                            onToggleTheme = { toggleTheme() },
+                            modifier = Modifier.align(Alignment.CenterStart),
+                        )
                     }
                 } else {
                     Scaffold(
@@ -478,7 +500,7 @@ private fun ClypzoApp() {
                                 screen = ScreenState(tab, searching, detail),
                                 onItem = { detail = it },
                                 onDetailBack = { detail = null },
-                                onPlay = { play = it },
+                                onPlay = { hasOpenedPlayer = true; play = it },
                                 onOpenDownloads = {
                                     detail = null
                                     searching = false
@@ -570,17 +592,26 @@ private fun PageContent(
 }
 
 /**
- * TV navigation: logo, the five tabs plus Search (the phone top-bar search
- * action), and the theme toggle pinned to the bottom.
+ * TV navigation rail: logo, the five tabs plus Search (the phone top-bar
+ * search action), and the theme toggle pinned to the bottom.
  *
- * Professional TV rail styling, independent of the app theme: a dark
- * charcoal-teal background (never a bright teal slab), the selected page
- * shown as a solid teal pill with white text, and D-pad focus shown with
- * a white border plus a gentle scale-up. Focus memory is exact here: the
- * rail is a focus group whose entry redirects to the last focused rail
- * item, so ◀ from the content returns to the item you left, and ▶ is
- * intercepted to re-enter the content at its remembered item (see
- * ClypzoApp's steering).
+ * YouTube-style overlay rail: collapsed to a slim icon strip
+ * ([TvRailCollapsedWidth], the fixed content inset), expanding over the
+ * content to [TvRailExpandedWidth] with labels whenever any rail item
+ * holds D-pad focus. Only the rail's own width/background/label alpha
+ * animate (transform/alpha + overlay width); the content underneath
+ * never moves, so expansion cannot jitter the page. No focus scale on
+ * rail items either — background pill + white border only.
+ *
+ * Styling is independent of the app theme: a dark charcoal-teal panel,
+ * the selected page as a solid teal pill with white text. Focus memory
+ * is exact: the rail is a focus group whose entry redirects to the last
+ * focused rail item, so ◀ from the content returns to the item you
+ * left, and ▶ is intercepted to re-enter the content at its remembered
+ * item (see ClypzoApp's steering). [initialFocusEnabled] is only true
+ * when returning from the fullscreen player to a page without its own
+ * initial-focus target — on first launch the hero Watch button owns
+ * initial focus and the rail must not race it.
  */
 @Composable
 private fun TvSideRail(
@@ -588,23 +619,52 @@ private fun TvSideRail(
     searching: Boolean,
     themeMode: ThemeMode,
     lastRailKey: String,
+    initialFocusEnabled: Boolean,
     requesterFor: (String) -> FocusRequester,
     onRailFocused: (String) -> Unit,
     onMoveRightToContent: () -> Unit,
     onSelectTab: (Tab) -> Unit,
     onSearch: () -> Unit,
     onToggleTheme: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    Row(Modifier.fillMaxHeight()) {
+    var railHasFocus by remember { mutableStateOf(false) }
+    val railWidth by animateDpAsState(
+        targetValue = if (railHasFocus) TvRailExpandedWidth
+        else TvRailCollapsedWidth,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "tvRailWidth",
+    )
+    val labelAlpha by animateFloatAsState(
+        targetValue = if (railHasFocus) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = if (railHasFocus) 220 else 120,
+            easing = FastOutSlowInEasing,
+        ),
+        label = "tvRailLabelAlpha",
+    )
+    val panelAlpha by animateFloatAsState(
+        targetValue = if (railHasFocus) 0.97f else 0f,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "tvRailPanelAlpha",
+    )
+    Row(modifier = modifier.fillMaxHeight()) {
         Column(
             modifier = Modifier
-                .width(232.dp)
+                .width(railWidth)
                 .fillMaxHeight()
+                // Clip labels while the panel width animates; text is
+                // single-line/no-wrap so it never reflows mid-animation.
+                .clip(RectangleShape)
                 .background(
                     Brush.verticalGradient(
-                        listOf(Color(0xFF0D1B1E), Color(0xFF081214))
+                        listOf(
+                            Color(0xFF0D1B1E).copy(alpha = panelAlpha),
+                            Color(0xFF060E10).copy(alpha = panelAlpha),
+                        )
                     )
                 )
+                .onFocusChanged { state -> railHasFocus = state.hasFocus }
                 .focusGroup()
                 .focusProperties {
                     // ◀ from the content (or any entry into the rail)
@@ -622,11 +682,11 @@ private fun TvSideRail(
                         false
                     }
                 }
-                .padding(horizontal = 18.dp, vertical = 27.dp),
+                .padding(horizontal = 10.dp, vertical = 27.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 8.dp),
+                modifier = Modifier.padding(start = 8.dp),
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
@@ -650,6 +710,12 @@ private fun TvSideRail(
                     color = Color.White,
                     fontWeight = FontWeight.Bold,
                     style = MaterialTheme.typography.headlineSmall,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.graphicsLayer {
+                        alpha = labelAlpha
+                        translationX = -12f * (1f - labelAlpha)
+                    },
                 )
             }
             Spacer(Modifier.height(36.dp))
@@ -658,10 +724,9 @@ private fun TvSideRail(
                     label = entry.label,
                     icon = entry.icon,
                     selected = tab == entry && !searching,
-                    // Initial focus goes to the last used rail item (Home
-                    // on first launch; the same item again after returning
-                    // from the fullscreen player, which remounts the rail).
-                    initialFocus = entry.name == lastRailKey,
+                    labelAlpha = labelAlpha,
+                    initialFocus = initialFocusEnabled &&
+                        entry.name == lastRailKey,
                     requester = requesterFor(entry.name),
                     onFocused = { onRailFocused(entry.name) },
                     onClick = { onSelectTab(entry) },
@@ -672,7 +737,8 @@ private fun TvSideRail(
                 label = "Search",
                 icon = AppIcons.Search,
                 selected = searching,
-                initialFocus = lastRailKey == "SEARCH",
+                labelAlpha = labelAlpha,
+                initialFocus = initialFocusEnabled && lastRailKey == "SEARCH",
                 requester = requesterFor("SEARCH"),
                 onFocused = { onRailFocused("SEARCH") },
                 onClick = onSearch,
@@ -690,18 +756,19 @@ private fun TvSideRail(
                     ThemeMode.SYSTEM -> AppIcons.SettingsBrightness
                 },
                 selected = false,
-                initialFocus = lastRailKey == "THEME",
+                labelAlpha = labelAlpha,
+                initialFocus = initialFocusEnabled && lastRailKey == "THEME",
                 requester = requesterFor("THEME"),
                 onFocused = { onRailFocused("THEME") },
                 onClick = onToggleTheme,
             )
         }
-        // Hairline separating the rail from the content.
+        // Hairline at the expanded panel's edge; invisible collapsed.
         Box(
             Modifier
                 .width(1.dp)
                 .fillMaxHeight()
-                .background(Color.White.copy(alpha = 0.08f))
+                .background(Color.White.copy(alpha = 0.10f * panelAlpha))
         )
     }
 }
@@ -711,16 +778,17 @@ private fun TvRailItem(
     label: String,
     icon: ImageVector,
     selected: Boolean,
+    labelAlpha: Float,
     initialFocus: Boolean,
     requester: FocusRequester,
     onFocused: () -> Unit,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (focused) 1.04f else 1f,
-        animationSpec = spring(dampingRatio = 0.75f, stiffness = 500f),
-        label = "tvRailFocusScale",
+    val borderAlpha by animateFloatAsState(
+        targetValue = if (focused) 1f else 0f,
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+        label = "tvRailBorderAlpha",
     )
     val contentColor = when {
         selected || focused -> Color.White
@@ -730,15 +798,11 @@ private fun TvRailItem(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .height(58.dp)
+            .height(56.dp)
             .focusRequester(requester)
             .onFocusChanged { state ->
                 focused = state.isFocused
                 if (state.isFocused) onFocused()
-            }
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
             }
             .clip(RoundedCornerShape(14.dp))
             .background(
@@ -746,18 +810,18 @@ private fun TvRailItem(
                     // Selected page: solid teal pill.
                     selected -> ClypzoAccent
                     // Focused but not selected: soft white wash.
-                    focused -> Color.White.copy(alpha = 0.12f)
+                    focused -> Color.White.copy(alpha = 0.14f)
                     else -> Color.Transparent
                 }
             )
             .clickable(onClick = onClick)
             .drawWithContent {
                 drawContent()
-                if (focused) {
+                if (borderAlpha > 0.01f) {
                     val strokePx = 2.5.dp.toPx()
                     val inset = strokePx / 2f
                     drawRoundRect(
-                        color = Color.White,
+                        color = Color.White.copy(alpha = borderAlpha),
                         topLeft = Offset(inset, inset),
                         size = Size(
                             width = (size.width - strokePx).coerceAtLeast(0f),
@@ -769,7 +833,10 @@ private fun TvRailItem(
                 }
             }
             .tvInitialFocus(enabled = initialFocus)
-            .padding(horizontal = 16.dp),
+            // Icon centre stays at the collapsed rail's centre (38dp
+            // from the screen edge) whether expanded or not: column
+            // padding 10 + this 15 + half the 26dp icon = 38.
+            .padding(start = 15.dp, end = 16.dp),
     ) {
         Icon(
             icon,
@@ -783,6 +850,12 @@ private fun TvRailItem(
             style = MaterialTheme.typography.titleMedium,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
             color = contentColor,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.graphicsLayer {
+                alpha = labelAlpha
+                translationX = -12f * (1f - labelAlpha)
+            },
         )
     }
 }

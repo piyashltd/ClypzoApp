@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -87,6 +88,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -204,10 +206,16 @@ private fun Modifier.tvWhiteFocusBorder(
 ): Modifier {
     val isTv = LocalIsTv.current
     var focused by remember { mutableStateOf(false) }
+    // Tween, not spring: underdamped overshoot read as shaking on TV.
     val scale by animateFloatAsState(
         targetValue = if (focused) focusedScale else 1f,
-        animationSpec = spring(dampingRatio = 0.75f, stiffness = 500f),
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
         label = "detailTvFocusScale",
+    )
+    val borderAlpha by animateFloatAsState(
+        targetValue = if (focused) 1f else 0f,
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+        label = "detailTvFocusBorderAlpha",
     )
     if (!isTv) return this
     return this
@@ -218,11 +226,11 @@ private fun Modifier.tvWhiteFocusBorder(
         }
         .drawWithContent {
             drawContent()
-            if (focused) {
+            if (borderAlpha > 0.01f) {
                 val strokePx = 3.dp.toPx()
                 val inset = strokePx / 2f
                 drawRoundRect(
-                    color = Color.White,
+                    color = Color.White.copy(alpha = borderAlpha),
                     topLeft = Offset(inset, inset),
                     size = Size(
                         width = (size.width - strokePx).coerceAtLeast(0f),
@@ -739,12 +747,33 @@ private fun DetailContent(
     }
 
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-        // ---- 16:9 embedded player (backdrop until play) ----
+        // ---- Embedded player stage (backdrop until play) ----
+        // TV: a rounded panel capped at ~48% of viewport height (the
+        // content area is wide now the rail is collapsed; a 16:9 box
+        // would fill the whole screen and push every action below the
+        // fold). Phone: full-width 16:9 as before.
         item {
+            val screenHeightDp = LocalConfiguration.current.screenHeightDp
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
+                    .then(
+                        if (isTv) {
+                            Modifier
+                                .padding(
+                                    start = TvContentPaddingH,
+                                    end = TvContentPaddingH,
+                                    top = 24.dp,
+                                )
+                                .height(
+                                    (screenHeightDp * 0.48f).dp
+                                        .coerceIn(220.dp, 420.dp)
+                                )
+                                .clip(RoundedCornerShape(20.dp))
+                        } else {
+                            Modifier.aspectRatio(16f / 9f)
+                        }
+                    )
                     .background(Color.Black)
             ) {
                 if (inlineUrl == null) {

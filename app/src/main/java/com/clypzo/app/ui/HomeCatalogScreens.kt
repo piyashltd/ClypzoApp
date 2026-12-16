@@ -51,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.clypzo.app.data.ApiClient
@@ -58,9 +59,24 @@ import com.clypzo.app.data.ContentSummary
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+/**
+ * One-shot TV hero initial focus, remembered for the whole session.
+ * Home is disposed/recreated on tab switches and Back from detail; only
+ * the very first successful landing on the hero Watch button is forced.
+ * After that, focus memory (rail steering / row restorers) decides, so
+ * returning to Home never steals focus from where the user left it.
+ */
+private object TvHeroInitialFocusMemory {
+    var landed: Boolean = false
+}
+
 @Composable
 fun HomeScreen(onItem: (ContentSummary) -> Unit) {
     val isTv = LocalIsTv.current
+    val heroWatchRequester = remember { FocusRequester() }
+    var heroInitialFocusDone by remember {
+        mutableStateOf(TvHeroInitialFocusMemory.landed)
+    }
     var reloadKey by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -110,20 +126,34 @@ fun HomeScreen(onItem: (ContentSummary) -> Unit) {
                     .distinctBy { it.type + "/" + it.id }
                     .take(10)
                     .map { it.copy(status = "") }
-                Spacer(Modifier.height(if (isTv) 20.dp else 12.dp))
+                Spacer(Modifier.height(if (isTv) 24.dp else 12.dp))
                 if (heroItems.isNotEmpty()) {
-                    // TV initial focus: the hero Watch button (requested
-                    // inside TvHeroSlider once content replaces the
-                    // skeleton, so it wins over the side rail's focus).
+                    // TV initial focus: hero Watch, deterministically on
+                    // first load only (the rail does not race it; see
+                    // TvHeroInitialFocusMemory). The requester also lets
+                    // the first row's ▲ return straight to Watch.
                     HeroSlider(
                         items = heroItems,
                         onItem = onItem,
-                        requestInitialFocus = true,
+                        requestInitialFocus = isTv && !heroInitialFocusDone,
+                        tvWatchFocusRequester = heroWatchRequester,
+                        onTvWatchFocusLanded = {
+                            TvHeroInitialFocusMemory.landed = true
+                            heroInitialFocusDone = true
+                        },
                     )
                 }
-                Spacer(Modifier.height(if (isTv) 20.dp else 16.dp))
+                Spacer(Modifier.height(if (isTv) 28.dp else 16.dp))
             }
-            item { ContentRow("Trending Now", popular, onItem) }
+            item {
+                ContentRow(
+                    "Trending Now",
+                    popular,
+                    // ▲ from the first row always returns to the hero.
+                    tvUpFocusTarget = if (isTv) heroWatchRequester else null,
+                    onItem = onItem,
+                )
+            }
             item { ContentRow("Recently Added", recent, onItem) }
             item { ContentRow("Movies", movies, onItem) }
             item { ContentRow("TV Series", series, onItem) }
@@ -282,7 +312,7 @@ fun CatalogScreen(type: String, onItem: (ContentSummary) -> Unit) {
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
-                    start = if (isTv) 24.dp else 16.dp,
+                    start = if (isTv) TvContentPaddingH else 16.dp,
                     end = if (isTv) 16.dp else 8.dp,
                     top = if (isTv) 16.dp else 12.dp,
                 ),
@@ -322,7 +352,7 @@ fun CatalogScreen(type: String, onItem: (ContentSummary) -> Unit) {
         LazyRow(
             modifier = Modifier.tvFocusRestorer(),
             contentPadding = PaddingValues(
-                horizontal = if (isTv) 24.dp else 16.dp,
+                horizontal = if (isTv) TvContentPaddingH else 16.dp,
                 vertical = if (isTv) 12.dp else 10.dp,
             ),
             horizontalArrangement = Arrangement.spacedBy(
@@ -347,7 +377,7 @@ fun CatalogScreen(type: String, onItem: (ContentSummary) -> Unit) {
             // ▲▼ exits to the chips/grid.
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = if (isTv) 24.dp else 16.dp)
+                .padding(horizontal = if (isTv) TvContentPaddingH else 16.dp)
                 .tvFocusGroup(),
         ) {
             CatalogSort.entries.forEachIndexed { index, entry ->
@@ -395,11 +425,11 @@ fun CatalogScreen(type: String, onItem: (ContentSummary) -> Unit) {
             }
             else -> LazyVerticalGrid(
                 columns = GridCells.Adaptive(
-                    minSize = if (isTv) 152.dp else 110.dp,
+                    minSize = if (isTv) 148.dp else 110.dp,
                 ),
                 state = gridState,
                 contentPadding = if (isTv) {
-                    PaddingValues(horizontal = 24.dp, vertical = 16.dp)
+                    PaddingValues(horizontal = TvContentPaddingH, vertical = 16.dp)
                 } else {
                     PaddingValues(16.dp)
                 },
@@ -645,7 +675,7 @@ fun SearchScreen(onItem: (ContentSummary) -> Unit) {
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
-                    horizontal = if (isTv) 24.dp else 16.dp,
+                    horizontal = if (isTv) TvContentPaddingH else 16.dp,
                     vertical = 16.dp,
                 )
                 .tvFocusRing(cornerRadius = 12.dp, focusedScale = 1.01f)
@@ -660,10 +690,10 @@ fun SearchScreen(onItem: (ContentSummary) -> Unit) {
                 EmptyState("No matching titles.")
             query.trim().length >= 2 -> LazyVerticalGrid(
                 columns = GridCells.Adaptive(
-                    minSize = if (isTv) 152.dp else 110.dp,
+                    minSize = if (isTv) 148.dp else 110.dp,
                 ),
                 contentPadding = if (isTv) {
-                    PaddingValues(horizontal = 24.dp, vertical = 16.dp)
+                    PaddingValues(horizontal = TvContentPaddingH, vertical = 16.dp)
                 } else {
                     PaddingValues(16.dp)
                 },
