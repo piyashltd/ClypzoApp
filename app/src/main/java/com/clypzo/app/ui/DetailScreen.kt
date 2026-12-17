@@ -426,6 +426,11 @@ private fun DetailContent(
     var screenshotIndex by remember(item.id) { mutableStateOf<Int?>(null) }
     var seasonMenuOpen by remember { mutableStateOf(false) }
     var visibleEpisodes by remember(item.id) { mutableIntStateOf(20) }
+    var pendingEpisodeFocusKey by remember(item.id) {
+        mutableStateOf<String?>(null)
+    }
+    val moreFocus = remember(item.id) { FocusRequester() }
+    val lessFocus = remember(item.id) { FocusRequester() }
     // Returning from fullscreen: MainActivity disposed this screen while the
     // player was open, so the player handed the final position/episode back
     // through PlayerHandoff. Seed the inline player from it, then consume it.
@@ -475,6 +480,12 @@ private fun DetailContent(
     val seasonFocus = remember(item.id) { FocusRequester() }
     val downloadFocus = remember(item.id) { FocusRequester() }
     val episodeFocus = remember(item.id) { mutableMapOf<String, FocusRequester>() }
+    LaunchedEffect(pendingEpisodeFocusKey, visibleEpisodes) {
+        val key = pendingEpisodeFocusKey ?: return@LaunchedEffect
+        delay(90L)
+        runCatching { episodeFocus[key]?.requestFocus() }
+        pendingEpisodeFocusKey = null
+    }
     val seasonItemFocus = remember(item.id) { mutableMapOf<Int, FocusRequester>() }
     val screenshotFocus = remember(item.id) { mutableMapOf<Int, FocusRequester>() }
 
@@ -856,6 +867,12 @@ private fun DetailContent(
     }
     var backdropIndex by remember(item.id) { mutableIntStateOf(0) }
 
+    val detailScreenHeightDp = LocalConfiguration.current.screenHeightDp
+    // TV stage capped so backdrop + poster/meta + Play fit the first
+    // viewport: initial focus lands on Play, and a taller stage made
+    // focus relocation scroll the backdrop off the top (the reported
+    // "top picture does not show" bug).
+    val tvStageHeight = (detailScreenHeightDp * 0.38f).dp.coerceIn(200.dp, 340.dp)
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize().tvFocusRestorer()) {
         // ---- Embedded player stage (backdrop until play) ----
         // TV: a rounded panel capped at ~48% of viewport height (the
@@ -863,7 +880,6 @@ private fun DetailContent(
         // would fill the whole screen and push every action below the
         // fold). Phone: full-width 16:9 as before.
         item {
-            val screenHeightDp = LocalConfiguration.current.screenHeightDp
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -875,10 +891,7 @@ private fun DetailContent(
                                     end = TvContentPaddingH,
                                     top = 24.dp,
                                 )
-                                .height(
-                                    (screenHeightDp * 0.52f).dp
-                                        .coerceIn(240.dp, 460.dp)
-                                )
+                                .height(tvStageHeight)
                                 .clip(RoundedCornerShape(20.dp))
                         } else {
                             Modifier.aspectRatio(16f / 9f)
@@ -936,7 +949,7 @@ private fun DetailContent(
                 Row {
                     Box(
                         Modifier
-                            .width(if (isTv) 150.dp else 96.dp)
+                            .width(if (isTv) 110.dp else 96.dp)
                             .aspectRatio(2f / 3f)
                             .clip(RoundedCornerShape(12.dp))
                     ) {
@@ -1135,6 +1148,9 @@ private fun DetailContent(
                             .height(if (isTv) 60.dp else 52.dp)
                             .focusRequester(watchFocus)
                             .then(trackFocus("watch"))
+                            .tvBringIntoViewOnFocus(
+                                topInset = tvStageHeight + 260.dp
+                            )
                             .tvWhiteFocusBorder(
                                 cornerRadius = 28.dp,
                                 focusedScale = 1.03f,
@@ -1539,8 +1555,17 @@ private fun DetailContent(
                         }
                         if (visibleEpisodes > lessTarget) {
                             TextButton(
-                                onClick = { visibleEpisodes = lessTarget },
-                                modifier = Modifier.tvWhiteFocusBorder(
+                                onClick = {
+                                    visibleEpisodes = lessTarget
+                                    episodes.getOrNull(lessTarget - 1)?.let {
+                                        pendingEpisodeFocusKey =
+                                            "${it.season}-${it.number}"
+                                    }
+                                },
+                                modifier = Modifier
+                                    .focusRequester(lessFocus)
+                                    .then(trackFocus("less"))
+                                    .tvWhiteFocusBorder(
                                     cornerRadius = 28.dp,
                                     focusedScale = 1.06f,
                                 ),
@@ -1557,8 +1582,18 @@ private fun DetailContent(
                         }
                         if (visibleEpisodes < episodes.size) {
                             TextButton(
-                                onClick = { visibleEpisodes += 20 },
-                                modifier = Modifier.tvWhiteFocusBorder(
+                                onClick = {
+                                    val firstNewIndex = visibleEpisodes
+                                    visibleEpisodes += 20
+                                    episodes.getOrNull(firstNewIndex)?.let {
+                                        pendingEpisodeFocusKey =
+                                            "${it.season}-${it.number}"
+                                    }
+                                },
+                                modifier = Modifier
+                                    .focusRequester(moreFocus)
+                                    .then(trackFocus("more"))
+                                    .tvWhiteFocusBorder(
                                     cornerRadius = 28.dp,
                                     focusedScale = 1.06f,
                                 ),
@@ -1887,8 +1922,8 @@ private fun DetailLoadingShimmer(isMovie: Boolean) {
                                 top = 24.dp,
                             )
                             .height(
-                                (screenHeightDp * 0.48f).dp
-                                    .coerceIn(220.dp, 420.dp)
+                                (screenHeightDp * 0.38f).dp
+                                    .coerceIn(200.dp, 340.dp)
                             )
                             .clip(RoundedCornerShape(20.dp))
                     } else {
@@ -1903,7 +1938,7 @@ private fun DetailLoadingShimmer(isMovie: Boolean) {
                 ShimmerBox(
                     brush,
                     Modifier
-                        .width(if (isTv) 150.dp else 96.dp)
+                        .width(if (isTv) 110.dp else 96.dp)
                         .aspectRatio(2f / 3f),
                 )
                 Spacer(Modifier.width(14.dp))
