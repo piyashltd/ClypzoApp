@@ -48,14 +48,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.clypzo.app.data.ApiClient
 import com.clypzo.app.data.ContentSummary
+import com.clypzo.app.data.ContinueEntry
+import com.clypzo.app.data.ContinueWatchingStore
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -71,7 +78,10 @@ private object TvHeroInitialFocusMemory {
 }
 
 @Composable
-fun HomeScreen(onItem: (ContentSummary) -> Unit) {
+fun HomeScreen(
+    onItem: (ContentSummary) -> Unit,
+    onContinue: (ContinueEntry) -> Unit = { onItem(it.summary) },
+) {
     val isTv = LocalIsTv.current
     val heroWatchRequester = remember { FocusRequester() }
     var heroInitialFocusDone by remember {
@@ -87,6 +97,22 @@ fun HomeScreen(onItem: (ContentSummary) -> Unit) {
     var anime by remember { mutableStateOf<List<ContentSummary>>(emptyList()) }
     var drama by remember { mutableStateOf<List<ContentSummary>>(emptyList()) }
     var banglaDubbed by remember { mutableStateOf<List<ContentSummary>>(emptyList()) }
+    val context = LocalContext.current
+    var continueEntries by remember {
+        mutableStateOf(ContinueWatchingStore.load(context))
+    }
+    // Refresh when Home comes back to the foreground (returning from a
+    // title/player), so a just-watched title appears without a restart.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                continueEntries = ContinueWatchingStore.load(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(reloadKey) {
         loading = true
@@ -154,6 +180,13 @@ fun HomeScreen(onItem: (ContentSummary) -> Unit) {
                     )
                 }
                 Spacer(Modifier.height(if (isTv) 28.dp else 16.dp))
+            }
+            item {
+                ContinueWatchingRow(
+                    entries = continueEntries,
+                    onResume = onContinue,
+                    tvUpFocusTarget = if (isTv) heroWatchRequester else null,
+                )
             }
             item {
                 ContentRow(

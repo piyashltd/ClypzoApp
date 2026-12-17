@@ -15,7 +15,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -92,6 +91,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.clypzo.app.data.ContentSummary
+import com.clypzo.app.data.ContinueEntry
 import com.clypzo.app.download.DownloadsScreen
 import com.clypzo.app.player.PlayerScreen
 import com.clypzo.app.ui.CatalogScreen
@@ -100,7 +100,6 @@ import com.clypzo.app.ui.HomeScreen
 import com.clypzo.app.ui.LocalIsTv
 import com.clypzo.app.ui.TvCinematicBackground
 import com.clypzo.app.ui.TvRailCollapsedWidth
-import com.clypzo.app.ui.TvRailExpandedWidth
 import com.clypzo.app.ui.PlayRequest
 import com.clypzo.app.ui.SearchScreen
 import com.clypzo.app.ui.isTv
@@ -141,6 +140,7 @@ private data class ScreenState(
     val tab: Tab,
     val searching: Boolean,
     val detail: ContentSummary?,
+    val resume: ContinueEntry? = null,
 )
 
 /** Stable key for the page focus memory is stored under (TV only). */
@@ -178,6 +178,7 @@ private fun ClypzoApp() {
                 var tab by remember { mutableStateOf(Tab.HOME) }
                 var searching by remember { mutableStateOf(false) }
                 var detail by remember { mutableStateOf<ContentSummary?>(null) }
+                var detailResume by remember { mutableStateOf<ContinueEntry?>(null) }
                 var play by remember { mutableStateOf<PlayRequest?>(null) }
                 // TV rail initial focus is only for returning from the
                 // fullscreen player (which remounts the rail). On first
@@ -302,6 +303,7 @@ private fun ClypzoApp() {
                     // the detail (tab or search) before it recomposes.
                     pendingRestorePage = pageKey(tab, searching, null)
                     detail = null
+                    detailResume = null
                 }
 
                 // Back from detail: once the previous page is composed and
@@ -336,7 +338,12 @@ private fun ClypzoApp() {
 
                 BackHandler(enabled = play != null) { closePlayer() }
                 BackHandler(enabled = play == null && detail != null) {
-                    if (tv) leaveDetailToPreviousPage() else detail = null
+                    if (tv) {
+                        leaveDetailToPreviousPage()
+                    } else {
+                        detail = null
+                        detailResume = null
+                    }
                 }
                 BackHandler(enabled = play == null && detail == null && searching) {
                     searching = false
@@ -360,6 +367,7 @@ private fun ClypzoApp() {
                         season = currentPlay.season,
                         episode = currentPlay.episode,
                         isMovie = currentPlay.isMovie,
+                        continueSummary = currentPlay.summary,
                     )
                     return@Surface
                 }
@@ -408,11 +416,18 @@ private fun ClypzoApp() {
                                 }
                         ) {
                             PageContent(
-                                screen = ScreenState(tab, searching, detail),
+                                screen = ScreenState(tab, searching, detail, detailResume),
                                 onItem = {
                                     steerJob?.cancel()
                                     pendingRestorePage = null
+                                    detailResume = null
                                     detail = it
+                                },
+                                onContinue = { entry ->
+                                    steerJob?.cancel()
+                                    pendingRestorePage = null
+                                    detailResume = entry
+                                    detail = entry.summary
                                 },
                                 onDetailBack = { leaveDetailToPreviousPage() },
                                 onPlay = { hasOpenedPlayer = true; play = it },
@@ -519,8 +534,15 @@ private fun ClypzoApp() {
                                 .padding(padding)
                         ) {
                             PageContent(
-                                screen = ScreenState(tab, searching, detail),
-                                onItem = { detail = it },
+                                screen = ScreenState(tab, searching, detail, detailResume),
+                                onItem = {
+                                    detailResume = null
+                                    detail = it
+                                },
+                                onContinue = { entry ->
+                                    detailResume = entry
+                                    detail = entry.summary
+                                },
                                 onDetailBack = { detail = null },
                                 onPlay = { hasOpenedPlayer = true; play = it },
                                 onOpenDownloads = {
@@ -548,6 +570,7 @@ private fun ClypzoApp() {
 private fun PageContent(
     screen: ScreenState,
     onItem: (ContentSummary) -> Unit,
+    onContinue: (ContinueEntry) -> Unit = { onItem(it.summary) },
     onDetailBack: () -> Unit,
     onPlay: (PlayRequest) -> Unit,
     onOpenDownloads: () -> Unit,
@@ -582,13 +605,17 @@ private fun PageContent(
         when {
             currentDetail != null -> DetailScreen(
                 summary = currentDetail,
+                initialResume = current.resume?.takeIf {
+                    it.summary.type == currentDetail.type &&
+                        it.summary.id == currentDetail.id
+                },
                 onBack = onDetailBack,
                 onPlay = onPlay,
                 onItem = onItem,
                 onOpenDownloads = onOpenDownloads,
             )
             current.searching -> SearchScreen(onItem = onItem)
-            current.tab == Tab.HOME -> HomeScreen(onItem = onItem)
+            current.tab == Tab.HOME -> HomeScreen(onItem = onItem, onContinue = onContinue)
             current.tab == Tab.MOVIES -> CatalogScreen("movies", onItem = onItem)
             current.tab == Tab.SERIES -> CatalogScreen("series", onItem = onItem)
             current.tab == Tab.ANIME -> CatalogScreen("anime", onItem = onItem)
@@ -606,6 +633,20 @@ private fun PageContent(
                         season = entry.season,
                         episode = entry.episode,
                         isMovie = entry.type == "movies",
+                        summary = ContentSummary(
+                            title = entry.title,
+                            slug = entry.contentSlug.takeIf { it.isNotBlank() },
+                            token = null,
+                            type = entry.type,
+                            poster = entry.poster,
+                            backdrop = "",
+                            rating = 0.0,
+                            quality = entry.qualityLabel,
+                            releaseDate = "",
+                            genres = emptyList(),
+                            status = "",
+                            languages = emptyList(),
+                        ),
                     )
                 )
             }
@@ -617,16 +658,16 @@ private fun PageContent(
  * TV navigation rail: logo, the five tabs plus Search (the phone top-bar
  * search action), and the theme toggle pinned to the bottom.
  *
- * YouTube-style overlay rail: collapsed to a slim icon strip
- * ([TvRailCollapsedWidth], the fixed content inset), expanding over the
- * content to [TvRailExpandedWidth] with labels whenever any rail item
- * holds D-pad focus. Only the rail's own width/background/label alpha
- * animate (transform/alpha + overlay width); the content underneath
- * never moves, so expansion cannot jitter the page. No focus scale on
- * rail items either — background pill + white border only.
+ * Icon-only rail: a fixed slim strip ([TvRailCollapsedWidth], the
+ * fixed content inset) with no visible names anywhere — Home, Watch
+ * and every other page. Focus is shown by the icon growing slightly
+ * with an accent tint, a soft wash and a white border; the panel
+ * background fades in behind the strip while it holds focus. The
+ * content underneath never moves, so focus cannot jitter the page.
+ * Item labels remain as accessibility content descriptions only.
  *
  * Styling is independent of the app theme: a dark charcoal-teal panel,
- * the selected page as a solid teal pill with white text. Focus memory
+ * the selected page as a solid teal pill with a white icon. Focus memory
  * is exact: the rail is a focus group whose entry redirects to the last
  * focused rail item, so ◀ from the content returns to the item you
  * left, and ▶ is intercepted to re-enter the content at its remembered
@@ -653,19 +694,10 @@ private fun TvSideRail(
 ) {
     var railHasFocus by remember { mutableStateOf(false) }
     var logoFocused by remember { mutableStateOf(false) }
-    val railWidth by animateDpAsState(
-        targetValue = if (railHasFocus) TvRailExpandedWidth
-        else TvRailCollapsedWidth,
-        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-        label = "tvRailWidth",
-    )
-    val labelAlpha by animateFloatAsState(
-        targetValue = if (railHasFocus) 1f else 0f,
-        animationSpec = tween(
-            durationMillis = if (railHasFocus) 220 else 120,
-            easing = FastOutSlowInEasing,
-        ),
-        label = "tvRailLabelAlpha",
+    val logoScale by animateFloatAsState(
+        targetValue = if (logoFocused) 1.14f else 1f,
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        label = "tvRailLogoScale",
     )
     val panelAlpha by animateFloatAsState(
         targetValue = if (railHasFocus) 0.97f else 0f,
@@ -675,10 +707,8 @@ private fun TvSideRail(
     Row(modifier = modifier.fillMaxHeight()) {
         Column(
             modifier = Modifier
-                .width(railWidth)
+                .width(TvRailCollapsedWidth)
                 .fillMaxHeight()
-                // Clip labels while the panel width animates; text is
-                // single-line/no-wrap so it never reflows mid-animation.
                 .clip(RectangleShape)
                 .background(
                     Brush.verticalGradient(
@@ -757,6 +787,11 @@ private fun TvSideRail(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
+                        .graphicsLayer {
+                            scaleX = logoScale
+                            scaleY = logoScale
+                            shadowElevation = 0f
+                        }
                         .size(40.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(
@@ -770,19 +805,6 @@ private fun TvSideRail(
                         style = MaterialTheme.typography.titleLarge,
                     )
                 }
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    "Clypzo",
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.headlineSmall,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier.graphicsLayer {
-                        alpha = labelAlpha
-                        translationX = -12f * (1f - labelAlpha)
-                    },
-                )
             }
             Spacer(Modifier.height(28.dp))
             Tab.entries.forEach { entry ->
@@ -790,7 +812,6 @@ private fun TvSideRail(
                     label = entry.label,
                     icon = entry.icon,
                     selected = tab == entry && !searching,
-                    labelAlpha = labelAlpha,
                     initialFocus = initialFocusEnabled &&
                         entry.name == lastRailKey,
                     requester = requesterFor(entry.name),
@@ -803,7 +824,6 @@ private fun TvSideRail(
                 label = "Search",
                 icon = AppIcons.Search,
                 selected = searching,
-                labelAlpha = labelAlpha,
                 initialFocus = initialFocusEnabled && lastRailKey == "SEARCH",
                 requester = requesterFor("SEARCH"),
                 onFocused = { onRailFocused("SEARCH") },
@@ -822,14 +842,13 @@ private fun TvSideRail(
                     ThemeMode.SYSTEM -> AppIcons.SettingsBrightness
                 },
                 selected = false,
-                labelAlpha = labelAlpha,
                 initialFocus = initialFocusEnabled && lastRailKey == "THEME",
                 requester = requesterFor("THEME"),
                 onFocused = { onRailFocused("THEME") },
                 onClick = onToggleTheme,
             )
         }
-        // Hairline at the expanded panel's edge; invisible collapsed.
+        // Hairline at the panel edge; visible while the rail holds focus.
         Box(
             Modifier
                 .width(1.dp)
@@ -844,7 +863,6 @@ private fun TvRailItem(
     label: String,
     icon: ImageVector,
     selected: Boolean,
-    labelAlpha: Float,
     initialFocus: Boolean,
     requester: FocusRequester,
     onFocused: () -> Unit,
@@ -856,8 +874,14 @@ private fun TvRailItem(
         animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
         label = "tvRailBorderAlpha",
     )
+    val iconScale by animateFloatAsState(
+        targetValue = if (focused) 1.22f else 1f,
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        label = "tvRailIconScale",
+    )
     val contentColor = when {
-        selected || focused -> Color.White
+        selected -> Color.White
+        focused -> ClypzoAccent2
         else -> Color(0xFFB9CBD0)
     }
     Row(
@@ -899,29 +923,23 @@ private fun TvRailItem(
                 }
             }
             .tvInitialFocus(enabled = initialFocus)
-            // Icon centre stays at the collapsed rail's centre (38dp
-            // from the screen edge) whether expanded or not: column
-            // padding 10 + this 15 + half the 26dp icon = 38.
+            // Icon centre stays at the rail's centre (38dp from the
+            // screen edge): column padding 10 + this 15 + half the
+            // 26dp icon = 38. Icon only — [label] is the accessibility
+            // description, never drawn.
             .padding(start = 15.dp, end = 16.dp),
     ) {
         Icon(
             icon,
             contentDescription = label,
             tint = contentColor,
-            modifier = Modifier.size(26.dp),
-        )
-        Spacer(Modifier.width(14.dp))
-        Text(
-            label,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-            color = contentColor,
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.graphicsLayer {
-                alpha = labelAlpha
-                translationX = -12f * (1f - labelAlpha)
-            },
+            modifier = Modifier
+                .graphicsLayer {
+                    scaleX = iconScale
+                    scaleY = iconScale
+                    shadowElevation = 0f
+                }
+                .size(26.dp),
         )
     }
 }

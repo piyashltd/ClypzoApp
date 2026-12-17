@@ -102,6 +102,8 @@ import coil.compose.AsyncImage
 import com.clypzo.app.data.ApiClient
 import com.clypzo.app.data.ContentDetail
 import com.clypzo.app.data.ContentSummary
+import com.clypzo.app.data.ContinueEntry
+import com.clypzo.app.data.ContinueWatchingStore
 import com.clypzo.app.data.Episode
 import com.clypzo.app.download.DownloadRepository
 import com.clypzo.app.download.DownloadRequestData
@@ -142,6 +144,8 @@ data class PlayRequest(
     val season: Int? = null,
     val episode: Int? = null,
     val isMovie: Boolean = false,
+    /** Catalog summary, for Continue Watching progress saving. */
+    val summary: ContentSummary? = null,
 )
 
 /**
@@ -224,11 +228,12 @@ private fun Modifier.tvWhiteFocusBorder(
         .graphicsLayer {
             scaleX = scale
             scaleY = scale
+            shadowElevation = 0f
         }
         .drawWithContent {
             drawContent()
             if (borderAlpha > 0.01f) {
-                val strokePx = 3.dp.toPx()
+                val strokePx = 3.5.dp.toPx()
                 val inset = strokePx / 2f
                 drawRoundRect(
                     color = Color.White.copy(alpha = borderAlpha),
@@ -259,6 +264,7 @@ private data class PendingDownload(
 @Composable
 fun DetailScreen(
     summary: ContentSummary,
+    initialResume: ContinueEntry? = null,
     onBack: () -> Unit,
     onPlay: (PlayRequest) -> Unit,
     onItem: (ContentSummary) -> Unit,
@@ -327,6 +333,7 @@ fun DetailScreen(
             error != null && detail == null -> ErrorState(error!!) { reloadKey++ }
             detail != null -> DetailContent(
                 detail = detail!!,
+                initialResume = initialResume,
                 season = season,
                 onSeason = { season = it },
                 onBack = onBack,
@@ -402,6 +409,7 @@ fun DetailScreen(
 @Composable
 private fun DetailContent(
     detail: ContentDetail,
+    initialResume: ContinueEntry? = null,
     season: Int,
     onSeason: (Int) -> Unit,
     onBack: () -> Unit,
@@ -702,6 +710,7 @@ private fun DetailContent(
                 season = episode?.season,
                 episode = episode?.number,
                 isMovie = detail.isMovie,
+                summary = item,
             )
         )
     }
@@ -716,7 +725,7 @@ private fun DetailContent(
         launchFullscreen(url, inlineTitle, selectedEpisode, positionMs, wasPlaying)
     }
 
-    fun playEpisode(episode: Episode) {
+    fun playEpisode(episode: Episode, startPositionMs: Long = 0L) {
         selectedEpisode = episode
         inlineTitle = "${item.title} S%02d E%02d".format(
             Locale.US, episode.season, episode.number
@@ -726,12 +735,12 @@ private fun DetailContent(
             // player directly (whole screen, no side rail). Resumes the
             // inline position only when re-entering the same episode
             // after returning from fullscreen.
-            val resumeMs = if (inlineUrl == episode.m3u8Url &&
-                inlinePlayer.playbackState != Player.STATE_ENDED
-            ) {
-                inlinePlayer.currentPosition.coerceAtLeast(0L)
-            } else {
-                0L
+            val resumeMs = when {
+                startPositionMs > 0L -> startPositionMs
+                inlineUrl == episode.m3u8Url &&
+                    inlinePlayer.playbackState != Player.STATE_ENDED ->
+                    inlinePlayer.currentPosition.coerceAtLeast(0L)
+                else -> 0L
             }
             launchFullscreen(
                 url = episode.m3u8Url,
@@ -743,24 +752,27 @@ private fun DetailContent(
             return
         }
         if (inlineUrl == episode.m3u8Url) {
+            if (startPositionMs > 0L) inlinePlayer.seekTo(startPositionMs)
             inlinePlayer.play()
         } else {
+            pendingRestorePositionMs = startPositionMs
+            pendingRestorePlaying = true
             inlineUrl = episode.m3u8Url
         }
         scope.launch { listState.animateScrollToItem(0) }
     }
 
-    fun playMovie() {
+    fun playMovie(startPositionMs: Long = 0L) {
         inlineTitle = item.title
         if (isTv) {
             // TV: straight to fullscreen, like playEpisode.
             if (detail.movieM3u8Url.isBlank()) return
-            val resumeMs = if (inlineUrl == detail.movieM3u8Url &&
-                inlinePlayer.playbackState != Player.STATE_ENDED
-            ) {
-                inlinePlayer.currentPosition.coerceAtLeast(0L)
-            } else {
-                0L
+            val resumeMs = when {
+                startPositionMs > 0L -> startPositionMs
+                inlineUrl == detail.movieM3u8Url &&
+                    inlinePlayer.playbackState != Player.STATE_ENDED ->
+                    inlinePlayer.currentPosition.coerceAtLeast(0L)
+                else -> 0L
             }
             launchFullscreen(
                 url = detail.movieM3u8Url,
@@ -772,19 +784,81 @@ private fun DetailContent(
             return
         }
         if (inlineUrl == detail.movieM3u8Url) {
+            if (startPositionMs > 0L) inlinePlayer.seekTo(startPositionMs)
             inlinePlayer.play()
         } else {
+            pendingRestorePositionMs = startPositionMs
+            pendingRestorePlaying = true
             inlineUrl = detail.movieM3u8Url
         }
         scope.launch { listState.animateScrollToItem(0) }
     }
 
-    val firstPlayable = episodes.firstOrNull { it.m3u8Url.isNotBlank() }
-    val backdropUrl = item.backdrop.ifBlank {
-        detail.screenshots.firstOrNull() ?: item.poster
+    // Continue Watching: opening from the Home row resumes playback
+    // straight away (fullscreen on TV, inline on phone) at the saved
+    // position. Runs once per title; a normal visit never auto-plays.
+    var initialResumeApplied by remember(item.id) { mutableStateOf(false) }
+    LaunchedEffect(detail, initialResume) {
+        val resume = initialResume ?: return@LaunchedEffect
+        if (initialResumeApplied) return@LaunchedEffect
+        initialResumeApplied = true
+        if (detail.isMovie) {
+            if (detail.movieM3u8Url.isNotBlank()) {
+                playMovie(startPositionMs = resume.positionMs)
+            }
+        } else {
+            val episode = detail.episodes.firstOrNull {
+                it.season == resume.season && it.number == resume.episode &&
+                    it.m3u8Url.isNotBlank()
+            } ?: detail.episodes.firstOrNull { it.m3u8Url.isNotBlank() }
+            if (episode != null) {
+                if (season != episode.season) onSeason(episode.season)
+                playEpisode(episode, startPositionMs = resume.positionMs)
+            }
+        }
     }
 
-    LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+    // Inline playback progress -> Continue Watching (fullscreen saves
+    // from PlayerScreen). Every 5s is plenty for a resume point.
+    LaunchedEffect(inlineUrl, selectedEpisode) {
+        val url = inlineUrl ?: return@LaunchedEffect
+        while (true) {
+            delay(5_000L)
+            val position = runCatching {
+                inlinePlayer.currentPosition.coerceAtLeast(0L)
+            }.getOrDefault(0L)
+            val duration = runCatching { inlinePlayer.duration }.getOrDefault(0L)
+            if (position > 0L && duration > 0L) {
+                ContinueWatchingStore.save(
+                    context = context,
+                    summary = item,
+                    season = selectedEpisode?.season,
+                    episode = selectedEpisode?.number,
+                    positionMs = position,
+                    durationMs = duration,
+                )
+            }
+            if (inlineUrl != url) break
+        }
+    }
+
+    val firstPlayable = episodes.firstOrNull { it.m3u8Url.isNotBlank() }
+    // Backdrop fallback chain: the API backdrop, then the first
+    // screenshot (admin keeps the backdrop screenshot first), then the
+    // last screenshot, then the poster. A broken/expired backdrop URL
+    // used to leave a black panel because the single AsyncImage had no
+    // error fallback.
+    val backdropCandidates = remember(item.id, detail.screenshots) {
+        listOf(
+            item.backdrop,
+            detail.screenshots.firstOrNull().orEmpty(),
+            detail.screenshots.lastOrNull().orEmpty(),
+            item.poster,
+        ).filter { it.isNotBlank() }.distinct()
+    }
+    var backdropIndex by remember(item.id) { mutableIntStateOf(0) }
+
+    LazyColumn(state = listState, modifier = Modifier.fillMaxSize().tvFocusRestorer()) {
         // ---- Embedded player stage (backdrop until play) ----
         // TV: a rounded panel capped at ~48% of viewport height (the
         // content area is wide now the rail is collapsed; a 16:9 box
@@ -804,8 +878,8 @@ private fun DetailContent(
                                     top = 24.dp,
                                 )
                                 .height(
-                                    (screenHeightDp * 0.48f).dp
-                                        .coerceIn(220.dp, 420.dp)
+                                    (screenHeightDp * 0.52f).dp
+                                        .coerceIn(240.dp, 460.dp)
                                 )
                                 .clip(RoundedCornerShape(20.dp))
                         } else {
@@ -815,21 +889,32 @@ private fun DetailContent(
                     .background(Color.Black)
             ) {
                 if (inlineUrl == null) {
-                    AsyncImage(
-                        model = posterUrl(backdropUrl, "w780"),
-                        contentDescription = item.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                    ShimmerBox(shimmerBrush, Modifier.fillMaxSize())
+                    val backdropUrl = backdropCandidates
+                        .getOrNull(backdropIndex)
+                        ?: backdropCandidates.lastOrNull().orEmpty()
+                    if (backdropUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = posterUrl(backdropUrl, "w780"),
+                            contentDescription = item.title,
+                            contentScale = ContentScale.Crop,
+                            onError = {
+                                if (backdropIndex < backdropCandidates.lastIndex) {
+                                    backdropIndex++
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                     Box(
                         Modifier
                             .fillMaxSize()
                             .background(
                                 Brush.verticalGradient(
                                     listOf(
-                                        Color.Black.copy(alpha = 0.35f),
+                                        Color.Black.copy(alpha = 0.18f),
                                         Color.Transparent,
-                                        MaterialTheme.colorScheme.background.copy(alpha = 0.55f),
+                                        MaterialTheme.colorScheme.background.copy(alpha = 0.38f),
                                     )
                                 )
                             )
@@ -1156,7 +1241,7 @@ private fun DetailContent(
                         fontWeight = FontWeight.Bold,
                     )
                     Spacer(Modifier.height(8.dp))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.tvSkipFocus()) {
                         items(detail.cast) { member ->
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -1372,15 +1457,15 @@ private fun DetailContent(
                                     )
                                     .tvWhiteFocusBorder(
                                         cornerRadius = 10.dp,
-                                        focusedScale = 1.12f,
+                                        focusedScale = 1.08f,
                                     )
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(
                                         when {
                                             isSelected -> MaterialTheme.colorScheme.primary
                                             available ->
-                                                MaterialTheme.colorScheme.surfaceVariant
-                                            else -> MaterialTheme.colorScheme.surfaceVariant
+                                                MaterialTheme.colorScheme.surfaceContainerHigh
+                                            else -> MaterialTheme.colorScheme.surfaceContainer
                                                 .copy(alpha = 0.45f)
                                         }
                                     )
@@ -1500,6 +1585,7 @@ private fun DetailContent(
                     )
                     Spacer(Modifier.height(8.dp))
                     LazyRow(
+                        modifier = Modifier.tvFocusRestorer(),
                         contentPadding = PaddingValues(
                             vertical = if (isTv) 8.dp else 0.dp,
                         ),

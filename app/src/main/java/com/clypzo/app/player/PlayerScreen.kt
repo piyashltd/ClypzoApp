@@ -143,6 +143,8 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
+import com.clypzo.app.data.ContentSummary
+import com.clypzo.app.data.ContinueWatchingStore
 import com.clypzo.app.download.DownloadEngine
 import com.clypzo.app.download.DownloadRepository
 import com.clypzo.app.subtitle.AssDocument
@@ -476,6 +478,8 @@ fun PlayerScreen(
     season: Int? = null,
     episode: Int? = null,
     isMovie: Boolean = false,
+    /** Catalog summary; when present, progress feeds Continue Watching. */
+    continueSummary: ContentSummary? = null,
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
@@ -894,6 +898,30 @@ fun PlayerScreen(
         pokeControls()
     }
 
+    fun saveContinueWatching() {
+        val summary = continueSummary ?: return
+        val position = try {
+            player.currentPosition.coerceAtLeast(0L)
+        } catch (_: Exception) {
+            0L
+        }
+        val duration = try {
+            player.duration
+        } catch (_: Exception) {
+            0L
+        }
+        if (position > 0L && duration > 0L) {
+            ContinueWatchingStore.save(
+                context = context,
+                summary = summary,
+                season = session.season,
+                episode = session.number,
+                positionMs = position,
+                durationMs = duration,
+            )
+        }
+    }
+
     fun recordExitOnce() {
         if (exitRecorded) return
         exitRecorded = true
@@ -918,6 +946,7 @@ fun PlayerScreen(
             positionMs = position,
             wasPlaying = wasPlaying,
         )
+        saveContinueWatching()
         onExitPosition?.invoke(position, wasPlaying)
     }
 
@@ -1711,7 +1740,11 @@ fun PlayerScreen(
 
     // Position/duration polling for the seek bar and time labels.
     LaunchedEffect(player) {
+        var ticks = 0
         while (true) {
+            // Continue Watching resume point, refreshed ~every 5s so a
+            // crash/process death still leaves a recent stop point.
+            if (++ticks % 34 == 0) saveContinueWatching()
             try {
                 positionMs = player.currentPosition.coerceAtLeast(0L)
                 bufferedMs = player.bufferedPosition.coerceAtLeast(0L)

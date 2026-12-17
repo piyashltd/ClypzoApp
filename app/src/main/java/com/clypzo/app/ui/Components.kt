@@ -86,6 +86,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.clypzo.app.data.ContentSummary
+import com.clypzo.app.data.ContinueEntry
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -385,7 +386,7 @@ fun PosterCard(
     val scale by animateFloatAsState(
         targetValue = when {
             pressed -> 0.96f
-            tvFocused -> 1.05f
+            tvFocused -> 1.06f
             else -> 1f
         },
         animationSpec = if (isTv) {
@@ -404,6 +405,8 @@ fun PosterCard(
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
+                // Flat card: no corner shadow/elevation, focus is the ring.
+                shadowElevation = 0f
             }
             .tvBringIntoViewOnFocus()
             .tvFocusUpTo(tvUpFocusTarget)
@@ -435,7 +438,7 @@ fun PosterCard(
                 .tvFocusBorder(
                     focused = tvFocused,
                     cornerRadius = 14.dp,
-                    ringWidth = 3.dp,
+                    ringWidth = 3.5.dp,
                     emphasized = true,
                 ),
         ) {
@@ -581,6 +584,186 @@ fun ContentRow(
             }
         }
         Spacer(Modifier.height(if (isTv) 24.dp else 16.dp))
+    }
+}
+
+/**
+ * Continue Watching row (website-style): 16:9 artwork with a centred
+ * play icon, progress bar along the bottom edge, and episode + time
+ * left under the title. Flat card (no shadow/elevation); TV focus is
+ * the thick accent ring + slight scale. OK/tap resumes playback.
+ */
+@Composable
+fun ContinueWatchingRow(
+    entries: List<ContinueEntry>,
+    onResume: (ContinueEntry) -> Unit,
+    tvUpFocusTarget: FocusRequester? = null,
+) {
+    if (entries.isEmpty()) return
+    val isTv = LocalIsTv.current
+    Column {
+        Text(
+            "Continue Watching",
+            style = if (isTv) {
+                MaterialTheme.typography.headlineSmall
+            } else {
+                MaterialTheme.typography.titleMedium
+            },
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(
+                horizontal = if (isTv) TvContentPaddingH else 16.dp,
+                vertical = if (isTv) 4.dp else 8.dp,
+            ),
+        )
+        LazyRow(
+            modifier = Modifier.tvFocusRestorer(),
+            contentPadding = PaddingValues(
+                horizontal = if (isTv) TvContentPaddingH else 16.dp,
+                vertical = if (isTv) 16.dp else 0.dp,
+            ),
+            horizontalArrangement = Arrangement.spacedBy(if (isTv) 20.dp else 12.dp),
+        ) {
+            items(entries, key = { it.summary.type + "/" + it.summary.id }) { entry ->
+                ContinueWatchingCard(
+                    entry = entry,
+                    modifier = Modifier.width(if (isTv) 300.dp else 220.dp),
+                    tvUpFocusTarget = tvUpFocusTarget,
+                ) { onResume(entry) }
+            }
+        }
+        Spacer(Modifier.height(if (isTv) 24.dp else 16.dp))
+    }
+}
+
+@Composable
+private fun ContinueWatchingCard(
+    entry: ContinueEntry,
+    modifier: Modifier = Modifier,
+    tvUpFocusTarget: FocusRequester? = null,
+    onClick: () -> Unit,
+) {
+    val isTv = LocalIsTv.current
+    val item = entry.summary
+    var tvFocused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (tvFocused) 1.05f else 1f,
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        label = "continueWatchingScale",
+    )
+    Column(
+        modifier = modifier
+            .then(if (isTv) Modifier.zIndex(if (tvFocused) 1f else 0f) else Modifier)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                shadowElevation = 0f
+            }
+            .tvBringIntoViewOnFocus()
+            .tvFocusUpTo(tvUpFocusTarget)
+            .onFocusChanged { state ->
+                tvFocused = isTv && (state.isFocused || state.hasFocus)
+            }
+            .clickable(onClick = onClick),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(if (isTv) 14.dp else 12.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .tvFocusBorder(
+                    focused = tvFocused,
+                    cornerRadius = 14.dp,
+                    ringWidth = 3.5.dp,
+                    emphasized = true,
+                ),
+        ) {
+            AsyncImage(
+                model = posterUrl(item.backdrop.ifBlank { item.poster }, "w500"),
+                contentDescription = item.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.18f))
+            )
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(if (isTv) 58.dp else 46.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.55f)),
+            ) {
+                Icon(
+                    AppIcons.PlayArrow,
+                    contentDescription = "Resume",
+                    tint = Color.White,
+                    modifier = Modifier.size(if (isTv) 34.dp else 28.dp),
+                )
+            }
+            // Progress along the bottom edge, website-style.
+            Box(
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .height(if (isTv) 5.dp else 4.dp)
+                    .background(Color.White.copy(alpha = 0.28f))
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth(entry.fraction)
+                        .fillMaxHeight()
+                        .background(MaterialTheme.colorScheme.primary)
+                )
+            }
+        }
+        Spacer(Modifier.height(if (isTv) 8.dp else 6.dp))
+        Text(
+            item.title,
+            style = if (isTv) {
+                MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp, lineHeight = 24.sp)
+            } else {
+                MaterialTheme.typography.bodyMedium
+            },
+            fontWeight = FontWeight.SemiBold,
+            color = if (tvFocused) MaterialTheme.colorScheme.primary
+            else MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = if (isTv) Modifier.height(24.dp) else Modifier,
+        )
+        val episodeLabel = if (entry.season != null && entry.episode != null) {
+            "S${entry.season} E${entry.episode}"
+        } else {
+            ""
+        }
+        val remainingLabel = formatRemaining(entry.remainingMs)
+        Text(
+            listOf(episodeLabel, remainingLabel).filter { it.isNotBlank() }
+                .joinToString(" · "),
+            style = if (isTv) {
+                MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp)
+            } else {
+                MaterialTheme.typography.bodySmall
+            },
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = if (isTv) Modifier.height(20.dp) else Modifier,
+        )
+    }
+}
+
+private fun formatRemaining(remainingMs: Long): String {
+    if (remainingMs <= 0L) return ""
+    val totalMinutes = (remainingMs / 60_000L).toInt()
+    return when {
+        totalMinutes >= 60 -> "${totalMinutes / 60}h ${totalMinutes % 60}m left"
+        totalMinutes >= 1 -> "${totalMinutes}m left"
+        else -> "Less than a minute left"
     }
 }
 

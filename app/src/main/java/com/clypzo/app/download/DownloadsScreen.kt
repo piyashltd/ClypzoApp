@@ -37,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -457,6 +458,14 @@ private fun FolderCard(
     val isTv = LocalIsTv.current
     Card(
         onClick = onOpen,
+        // Flat card: no corner shadow/elevation in any state.
+        elevation = CardDefaults.cardElevation(
+            defaultElevation = 0.dp,
+            pressedElevation = 0.dp,
+            focusedElevation = 0.dp,
+            hoveredElevation = 0.dp,
+        ),
+        shape = RoundedCornerShape(14.dp),
         modifier = Modifier
             .fillMaxWidth()
             .tvFocusRing(cornerRadius = 14.dp, focusedScale = 1.015f),
@@ -522,6 +531,14 @@ private fun MovieCard(
     val isTv = LocalIsTv.current
     val completed = entry.state == Download.STATE_COMPLETED
     Card(
+        // Flat card: no corner shadow/elevation in any state.
+        elevation = CardDefaults.cardElevation(
+            defaultElevation = 0.dp,
+            pressedElevation = 0.dp,
+            focusedElevation = 0.dp,
+            hoveredElevation = 0.dp,
+        ),
+        shape = RoundedCornerShape(14.dp),
         modifier = Modifier
             .fillMaxWidth()
             .tvFocusRing(cornerRadius = 14.dp, focusedScale = 1.015f)

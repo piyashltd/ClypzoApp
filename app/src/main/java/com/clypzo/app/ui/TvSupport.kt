@@ -85,9 +85,6 @@ val LocalIsTv = compositionLocalOf { false }
 /** Collapsed overlay-rail width; content keeps this much fixed start inset. */
 val TvRailCollapsedWidth = 76.dp
 
-/** Expanded overlay-rail width (drawn over the content, never pushes it). */
-val TvRailExpandedWidth = 252.dp
-
 /** Horizontal content inset inside the TV content area (overscan-safe). */
 val TvContentPaddingH = 32.dp
 
@@ -144,7 +141,7 @@ private fun DrawScope.drawTvFocusBorder(
     alpha: Float,
 ) {
     if (alpha <= 0.01f) return
-    val outerWidth = (if (emphasized) 3.dp else 2.dp).toPx()
+    val outerWidth = (if (emphasized) 3.5.dp else 2.5.dp).toPx()
     val innerWidth = ringWidth.toPx()
     val radiusPx = cornerRadius.toPx()
     drawRoundRect(
