@@ -36,9 +36,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -61,6 +58,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -1417,33 +1415,38 @@ private fun DetailContent(
                     val episodeColumns = if (isTv) 8 else 5
                     val episodeCellHeight = if (isTv) 64.dp else 52.dp
                     val episodeSpacing = if (isTv) 12.dp else 8.dp
-                    val episodeRows = (minOf(visibleEpisodes, episodes.size) +
-                        episodeColumns - 1) / episodeColumns
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(episodeColumns),
-                        contentPadding = PaddingValues(
-                            horizontal = hPad,
-                            vertical = if (isTv) 8.dp else 0.dp,
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(episodeSpacing),
+                    // Plain Column/Rows, NOT a nested LazyVerticalGrid:
+                    // a same-direction scrollable grid inside the page
+                    // LazyColumn made both containers fight to reveal
+                    // the focused cell, so the page jumped up/down on
+                    // every D-pad move. With a static grid only the
+                    // page scrolls, and only as far as needed to keep
+                    // the focused cell visible.
+                    Column(
                         verticalArrangement = Arrangement.spacedBy(episodeSpacing),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(
-                                episodeCellHeight * episodeRows +
-                                    episodeSpacing * (episodeRows - 1).coerceAtLeast(0) +
-                                    if (isTv) 16.dp else 0.dp
+                            .padding(
+                                horizontal = hPad,
+                                vertical = if (isTv) 8.dp else 0.dp,
                             ),
                     ) {
-                        items(
-                            episodes.take(visibleEpisodes),
-                            key = { "${it.season}-${it.number}" },
-                        ) { episode ->
+                        episodes.take(visibleEpisodes)
+                            .chunked(episodeColumns)
+                            .forEach { rowEpisodes ->
+                                Row(
+                                    horizontalArrangement =
+                                        Arrangement.spacedBy(episodeSpacing),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    rowEpisodes.forEach { episode ->
+                                        key("${episode.season}-${episode.number}") {
                             val available = episode.m3u8Url.isNotBlank()
                             val isSelected = selectedEpisode?.season == episode.season &&
                                 selectedEpisode?.number == episode.number
                             Box(
                                 modifier = Modifier
+                                    .weight(1f)
                                     .height(episodeCellHeight)
                                     .focusRequester(
                                         episodeFocus.getOrPut(
@@ -1499,7 +1502,13 @@ private fun DetailContent(
                                     )
                                 }
                             }
-                        }
+                                        }
+                                    }
+                                    repeat(episodeColumns - rowEpisodes.size) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
+                                }
+                            }
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
