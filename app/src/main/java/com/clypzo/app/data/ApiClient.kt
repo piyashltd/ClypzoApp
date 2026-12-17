@@ -15,6 +15,12 @@ import java.util.concurrent.TimeUnit
  * Base + shapes mirror the web frontend (`frontend/src/config/api.js`,
  * `backend/routes/publicRoutes.js`):
  *  - GET /api/v1/contents?type=&page=&limit=&q=      -> { success, data[], pagination }
+ *    Dedicated filters via `filter=` (combined with `type=` when given):
+ *      filter=bangla-dubbed -> ONLY titles tagged `bangla-dub` or
+ *        `bangla-dubbed` (a Bangla audio/language track alone does NOT
+ *        qualify; the plain `tag=` param matches a single tag, so it
+ *        cannot cover both spellings).
+ *      filter=bangla-movies -> movies with Bangla (BN) audio/language.
  *  - GET /api/v1/contents/:type/:slugOrToken        -> { success, data, related[] }
  *  - GET /api/v1/search/suggest?q=&limit=           -> { success, data[], didYouMean }
  *  - GET /api/v1/search/trending?limit=             -> { success, popular[], recent[] }
@@ -34,6 +40,7 @@ object ApiClient {
         limit: Int = 24,
         query: String? = null,
         tag: String? = null,
+        filter: String? = null,
         status: String? = null,
         language: String? = null,
     ): List<ContentSummary> {
@@ -41,6 +48,7 @@ object ApiClient {
         if (!type.isNullOrBlank()) params += "type=${enc(type)}"
         if (!query.isNullOrBlank()) params += "q=${enc(query)}"
         if (!tag.isNullOrBlank()) params += "tag=${enc(tag)}"
+        if (!filter.isNullOrBlank()) params += "filter=${enc(filter)}"
         if (!status.isNullOrBlank()) params += "status=${enc(status)}"
         if (!language.isNullOrBlank()) params += "language=${enc(language)}"
         val json = getJson("/api/v1/contents?${params.joinToString("&")}")

@@ -86,6 +86,7 @@ fun HomeScreen(onItem: (ContentSummary) -> Unit) {
     var series by remember { mutableStateOf<List<ContentSummary>>(emptyList()) }
     var anime by remember { mutableStateOf<List<ContentSummary>>(emptyList()) }
     var drama by remember { mutableStateOf<List<ContentSummary>>(emptyList()) }
+    var banglaDubbed by remember { mutableStateOf<List<ContentSummary>>(emptyList()) }
 
     LaunchedEffect(reloadKey) {
         loading = true
@@ -98,6 +99,15 @@ fun HomeScreen(onItem: (ContentSummary) -> Unit) {
             series = ApiClient.contents(type = "series", limit = 14)
             anime = ApiClient.contents(type = "anime", limit = 14)
             drama = ApiClient.contents(type = "drama", limit = 14)
+            // Bangla Dubbed row: every category, ONLY the
+            // bangla-dub/bangla-dubbed tags (filter=bangla-dubbed) --
+            // not merely a Bangla audio track. Isolated with
+            // runCatching so a failure here hides just this row
+            // (ContentRow renders nothing when empty) instead of
+            // failing the whole Home screen.
+            banglaDubbed = runCatching {
+                ApiClient.contents(filter = "bangla-dubbed", limit = 14)
+            }.getOrDefault(emptyList())
         } catch (e: Exception) {
             error = e.message ?: "Could not load. Check your internet."
         }
@@ -155,6 +165,7 @@ fun HomeScreen(onItem: (ContentSummary) -> Unit) {
                 )
             }
             item { ContentRow("Recently Added", recent, onItem) }
+            item { ContentRow("Bangla Dubbed", banglaDubbed, onItem) }
             item { ContentRow("Movies", movies, onItem) }
             item { ContentRow("TV Series", series, onItem) }
             item { ContentRow("Anime", anime, onItem) }
@@ -164,28 +175,74 @@ fun HomeScreen(onItem: (ContentSummary) -> Unit) {
     }
 }
 
-/** Quick-filter sections, same tag ids as the website catalog. */
-private fun catalogSections(type: String): List<Pair<String, String>> = when (type) {
+/**
+ * One quick-filter chip. Most chips are a single server `tag=` (same tag
+ * ids as the website catalog); the Bangla chips use the dedicated
+ * `filter=` param instead, because neither rule is a single tag:
+ *  - Bangla Dubbed (every category): ONLY titles tagged `bangla-dub`
+ *    or `bangla-dubbed` -- a Bangla audio/language track alone does
+ *    not qualify.
+ *  - Bangla Movies (Movies only): movies with Bangla (BN)
+ *    audio/language, regardless of tag.
+ * `key` is the stable chip identity ("all" chip uses ""); exactly one
+ * of [tag]/[filter] is set, or neither for All.
+ */
+private data class CatalogSection(
+    val key: String,
+    val label: String,
+    val tag: String? = null,
+    val filter: String? = null,
+)
+
+private fun tagSection(id: String, label: String) =
+    CatalogSection(key = id, label = label, tag = id)
+
+private val banglaDubbedSection = CatalogSection(
+    key = "bangla-dubbed", label = "Bangla Dubbed", filter = "bangla-dubbed",
+)
+
+private fun catalogSections(type: String): List<CatalogSection> = when (type) {
     "movies" -> listOf(
-        "" to "All", "south-indian" to "South Indian", "bollywood" to "Bollywood",
-        "hollywood" to "Hollywood", "bangla" to "Bangla Movies",
-        "hindi-dubbed" to "Hindi Dubbed", "dual-audio" to "Dual Audio",
+        CatalogSection("", "All"),
+        tagSection("south-indian", "South Indian"),
+        tagSection("bollywood", "Bollywood"),
+        tagSection("hollywood", "Hollywood"),
+        CatalogSection(
+            key = "bangla-movies", label = "Bangla Movies",
+            filter = "bangla-movies",
+        ),
+        banglaDubbedSection,
+        tagSection("hindi-dubbed", "Hindi Dubbed"),
+        tagSection("dual-audio", "Dual Audio"),
     )
     "series" -> listOf(
-        "" to "All", "south-indian" to "South Indian Series", "k-drama" to "K-Drama",
-        "netflix" to "Netflix Originals", "hindi-dubbed" to "Hindi Dubbed",
-        "bangla" to "Bangla Series & Natok", "ongoing" to "Ongoing Series",
+        CatalogSection("", "All"),
+        tagSection("south-indian", "South Indian Series"),
+        tagSection("k-drama", "K-Drama"),
+        tagSection("netflix", "Netflix Originals"),
+        tagSection("hindi-dubbed", "Hindi Dubbed"),
+        banglaDubbedSection,
+        tagSection("bangla", "Bangla Series & Natok"),
+        tagSection("ongoing", "Ongoing Series"),
     )
     "anime" -> listOf(
-        "" to "All", "hindi-dubbed" to "Hindi Dubbed Anime", "sub" to "Subbed Anime",
-        "ongoing" to "Ongoing Anime", "action" to "Action & Shonen",
+        CatalogSection("", "All"),
+        tagSection("hindi-dubbed", "Hindi Dubbed Anime"),
+        banglaDubbedSection,
+        tagSection("sub", "Subbed Anime"),
+        tagSection("ongoing", "Ongoing Anime"),
+        tagSection("action", "Action & Shonen"),
     )
     "drama" -> listOf(
-        "" to "All", "k-drama" to "Korean Drama", "c-drama" to "Chinese Drama",
-        "turkish" to "Turkish Drama", "hindi-dubbed" to "Hindi Dubbed",
-        "bangla" to "Bangla Natok",
+        CatalogSection("", "All"),
+        tagSection("k-drama", "Korean Drama"),
+        tagSection("c-drama", "Chinese Drama"),
+        tagSection("turkish", "Turkish Drama"),
+        tagSection("hindi-dubbed", "Hindi Dubbed"),
+        banglaDubbedSection,
+        tagSection("bangla", "Bangla Natok"),
     )
-    else -> listOf("" to "All")
+    else -> listOf(CatalogSection("", "All"), banglaDubbedSection)
 }
 
 private enum class CatalogSort(val label: String) {
@@ -206,8 +263,11 @@ fun CatalogScreen(type: String, onItem: (ContentSummary) -> Unit) {
     var hasMore by remember(type) { mutableStateOf(true) }
     val gridState = rememberLazyGridState()
 
-    // Server-side filters (API params)
-    var tag by remember(type) { mutableStateOf("") }
+    // Server-side filters (API params). The selected chip carries
+    // either a tag= or a dedicated filter= (see CatalogSection).
+    val sections = remember(type) { catalogSections(type) }
+    var sectionKey by remember(type) { mutableStateOf("") }
+    val section = sections.firstOrNull { it.key == sectionKey } ?: sections.first()
     var status by remember(type) { mutableStateOf<String?>(null) }
     var language by remember(type) { mutableStateOf<String?>(null) }
     var query by remember(type) { mutableStateOf("") }
@@ -224,10 +284,10 @@ fun CatalogScreen(type: String, onItem: (ContentSummary) -> Unit) {
     var initialPosterFocusDone by remember(type) { mutableStateOf(false) }
 
     val activeCount = listOf(status, language, genre, year).count { it != null }
-    val anyFilter = tag.isNotEmpty() || activeCount > 0 || debouncedQuery.isNotBlank()
+    val anyFilter = sectionKey.isNotEmpty() || activeCount > 0 || debouncedQuery.isNotBlank()
 
     fun clearAll() {
-        tag = ""; status = null; language = null; genre = null; year = null
+        sectionKey = ""; status = null; language = null; genre = null; year = null
         query = ""; debouncedQuery = ""; sort = CatalogSort.LATEST
     }
 
@@ -239,10 +299,11 @@ fun CatalogScreen(type: String, onItem: (ContentSummary) -> Unit) {
     suspend fun fetchPage(p: Int): List<ContentSummary> = ApiClient.contents(
         type = type, page = p, limit = 24,
         query = debouncedQuery.ifBlank { null },
-        tag = tag.ifBlank { null }, status = status, language = language,
+        tag = section.tag, filter = section.filter,
+        status = status, language = language,
     )
 
-    LaunchedEffect(type, reloadKey, tag, status, language, debouncedQuery) {
+    LaunchedEffect(type, reloadKey, sectionKey, status, language, debouncedQuery) {
         loading = true
         error = null
         page = 1
@@ -359,11 +420,11 @@ fun CatalogScreen(type: String, onItem: (ContentSummary) -> Unit) {
                 if (isTv) 10.dp else 8.dp
             ),
         ) {
-            items(catalogSections(type), key = { it.first.ifEmpty { "all" } }) { (id, label) ->
+            items(sections, key = { it.key.ifEmpty { "all" } }) { chip ->
                 FilterChip(
-                    selected = tag == id,
-                    onClick = { tag = id },
-                    label = { Text(label) },
+                    selected = sectionKey == chip.key,
+                    onClick = { sectionKey = chip.key },
+                    label = { Text(chip.label) },
                     modifier = Modifier.tvFocusRing(
                         cornerRadius = 10.dp,
                         focusedScale = 1.06f,
