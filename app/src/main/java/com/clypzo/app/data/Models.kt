@@ -15,6 +15,11 @@ data class ContentSummary(
     val status: String,
     val languages: List<String>,
     val views: Long = 0,
+    /**
+     * Admin-bound subtitles.json key (`subtitle_key` in the API), "" when
+     * unbound. When set it wins over the title-derived manifest key.
+     */
+    val subtitleKey: String = "",
 ) {
     /** Permanent slug when present, otherwise the rotating token. */
     val id: String get() = slug?.takeIf { it.isNotBlank() } ?: token.orEmpty()
@@ -41,6 +46,8 @@ data class ContentDetail(
     val screenshots: List<String>,
     val cast: List<CastMember>,
     val movieM3u8Url: String,
+    /** Admin-bound subtitles.json key from the detail payload ("" = unbound). */
+    val subtitleKey: String = "",
     val episodes: List<Episode>,
     val related: List<ContentSummary>,
 ) {

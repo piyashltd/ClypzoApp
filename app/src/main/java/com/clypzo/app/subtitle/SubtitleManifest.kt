@@ -49,6 +49,11 @@ object SubtitleManifest {
     /**
      * Look up external subtitle tracks for [title].
      *
+     * When the admin bound this title to a manifest entry, [subtitleKey]
+     * (the API's `subtitle_key`) is tried first; if it is unset — or yields
+     * no tracks for this movie/episode — the old title-derived keys are the
+     * fallback, so unbound titles behave exactly as before.
+     *
      * Movies use `entry.movie`, falling back to `entry.s1e1`; episodes use
      * `entry["s{season}e{episode}"]`. An entry that is a plain array is used
      * as the track list directly. The first candidate key that yields a
@@ -60,11 +65,12 @@ object SubtitleManifest {
         isMovie: Boolean,
         season: Int,
         episode: Int,
+        subtitleKey: String? = null,
     ): List<ExternalSubtitle> {
         val manifest = fetchManifest() ?: return emptyList()
         val seasonNum = if (season > 0) season else 1
 
-        for (key in candidateKeys(title)) {
+        for (key in candidateKeys(title, subtitleKey)) {
             val entry = manifest.opt(key) ?: continue
 
             val matchedTracks: JSONArray? = when (entry) {
@@ -94,23 +100,36 @@ object SubtitleManifest {
             .trim('-')
 
     /**
-     * Candidate manifest keys for [title]: the full normalized key first,
-     * then the key with any year removed (`(2024)` and bare `19xx`/`20xx`),
-     * de-duplicated, blanks dropped.
+     * Candidate manifest keys, in lookup order: the admin-bound
+     * [subtitleKey] first (exact, then normalized, in case it was stored
+     * with spaces/case), then the title-derived keys — the full normalized
+     * key, then the key with any year removed (`(2024)` and bare
+     * `19xx`/`20xx`). De-duplicated, blanks dropped. With no bound key
+     * this is exactly the old title rule.
      */
-    fun candidateKeys(title: String): List<String> {
-        val raw = title.trim()
-        if (raw.isEmpty()) return emptyList()
-
+    fun candidateKeys(title: String, subtitleKey: String? = null): List<String> {
         val keys = mutableListOf<String>()
-        val fullKey = normalizeShowKey(raw)
-        if (fullKey.isNotEmpty()) keys += fullKey
 
-        val strippedYear = normalizeShowKey(
-            raw.replace(Regex("""\(\d{4}\)"""), "")
-                .replace(Regex("""\b(19|20)\d{2}\b"""), "")
-        )
-        if (strippedYear.isNotEmpty() && strippedYear !in keys) keys += strippedYear
+        val bound = subtitleKey?.trim().orEmpty()
+        if (bound.isNotEmpty()) {
+            keys += bound
+            val normalizedBound = normalizeShowKey(bound)
+            if (normalizedBound.isNotEmpty() && normalizedBound !in keys) {
+                keys += normalizedBound
+            }
+        }
+
+        val raw = title.trim()
+        if (raw.isNotEmpty()) {
+            val fullKey = normalizeShowKey(raw)
+            if (fullKey.isNotEmpty() && fullKey !in keys) keys += fullKey
+
+            val strippedYear = normalizeShowKey(
+                raw.replace(Regex("""\(\d{4}\)"""), "")
+                    .replace(Regex("""\b(19|20)\d{2}\b"""), "")
+            )
+            if (strippedYear.isNotEmpty() && strippedYear !in keys) keys += strippedYear
+        }
 
         return keys
     }

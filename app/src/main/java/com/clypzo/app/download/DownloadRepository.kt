@@ -697,6 +697,7 @@ class DownloadRepository private constructor(context: Context) {
                 contentLength = download?.contentLength ?: -1L,
                 audioLanguages = meta?.audioLanguages ?: emptyList(),
                 subtitleLanguages = meta?.subtitleLanguages ?: emptyList(),
+                subtitleKey = meta?.subtitleKey ?: "",
             )
         }.sortedWith(
             compareBy<DownloadEntry> { it.title.lowercase() }
@@ -739,6 +740,7 @@ class DownloadRepository private constructor(context: Context) {
                     downloadedViaMaster = obj.optBoolean("downloadedViaMaster", false),
                     audioChoice = if (obj.has("audioChoice")) obj.optString("audioChoice") else null,
                     subtitleChoice = if (obj.has("subtitleChoice")) obj.optString("subtitleChoice") else null,
+                    subtitleKey = obj.optString("subtitleKey"),
                 )
             }
         } catch (e: Exception) {
@@ -784,6 +786,7 @@ class DownloadRepository private constructor(context: Context) {
                 if (request.downloadedViaMaster) obj.put("downloadedViaMaster", true)
                 if (request.audioChoice != null) obj.put("audioChoice", request.audioChoice)
                 if (request.subtitleChoice != null) obj.put("subtitleChoice", request.subtitleChoice)
+                if (request.subtitleKey.isNotBlank()) obj.put("subtitleKey", request.subtitleKey)
                 root.put(id, obj)
             }
             prefs.edit().putString(KEY_METADATA, root.toString()).apply()

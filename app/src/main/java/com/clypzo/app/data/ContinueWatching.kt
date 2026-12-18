@@ -118,6 +118,7 @@ object ContinueWatchingStore {
         put("status", summary.status)
         put("languages", JSONArray(summary.languages))
         put("views", summary.views)
+        put("subtitleKey", summary.subtitleKey)
         put("season", season ?: JSONObject.NULL)
         put("episode", episode ?: JSONObject.NULL)
         put("positionMs", positionMs)
@@ -146,6 +147,7 @@ object ContinueWatchingStore {
             status = obj.optString("status"),
             languages = strings("languages"),
             views = obj.optLong("views", 0L),
+            subtitleKey = obj.optString("subtitleKey"),
         )
         if (summary.title.isBlank() || summary.id.isBlank()) return null
         return ContinueEntry(

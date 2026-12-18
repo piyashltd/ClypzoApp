@@ -71,7 +71,10 @@ object ApiClient {
         val json = getJson("/api/v1/contents/${enc(type)}/${enc(id)}")
         val data = json.optJSONObject("data")
             ?: throw IOException(json.optString("message", "Title not found"))
-        return parseDetail(data, json.optJSONArray("related").toSummaries())
+        // subtitle_key normally rides inside `data` (it is a Content
+        // field); accept it at the envelope level too, just in case.
+        val envelopeKey = json.str("subtitle_key").ifBlank { json.str("subtitleKey") }
+        return parseDetail(data, json.optJSONArray("related").toSummaries(), envelopeKey)
     }
 
     // ---- parsing helpers (org.json, tolerant of missing fields) ----
@@ -146,9 +149,14 @@ object ApiClient {
         status = obj.str("status"),
         languages = obj.stringList("languages"),
         views = obj.optLong("views", 0),
+        subtitleKey = obj.str("subtitle_key").ifBlank { obj.str("subtitleKey") }.trim(),
     )
 
-    private fun parseDetail(obj: JSONObject, related: List<ContentSummary>): ContentDetail {
+    private fun parseDetail(
+        obj: JSONObject,
+        related: List<ContentSummary>,
+        envelopeSubtitleKey: String = "",
+    ): ContentDetail {
         val episodesArr = obj.optJSONArray("episodes")
         val episodes = if (episodesArr == null) emptyList() else
             (0 until episodesArr.length()).mapNotNull { i ->
@@ -178,6 +186,8 @@ object ApiClient {
             screenshots = obj.stringList("screenshots"),
             cast = cast,
             movieM3u8Url = obj.str("movie_m3u8_url"),
+            subtitleKey = obj.str("subtitle_key").ifBlank { obj.str("subtitleKey") }
+                .ifBlank { envelopeSubtitleKey }.trim(),
             episodes = episodes,
             related = related,
         )

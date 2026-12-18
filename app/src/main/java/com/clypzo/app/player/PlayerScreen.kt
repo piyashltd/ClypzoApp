@@ -450,9 +450,10 @@ private class PlaybackSession(
  * exit position explicitly; when they are not supplied, [PlayerHandoff]
  * carries the same information between DetailScreen and here.
  *
- * External ASS subtitles (manifest lookup by clean [subtitleTitle] +
- * [season]/[episode]/[isMovie], or saved files for [downloadId]) are the
- * primary CC source; embedded stream text tracks remain secondary.
+ * External ASS subtitles (manifest lookup by admin-bound [subtitleKey]
+ * first, else clean [subtitleTitle], + [season]/[episode]/[isMovie]; or
+ * saved files for [downloadId]) are the primary CC source; embedded
+ * stream text tracks remain secondary.
  *
  * When [downloadId] is non-null the stream is read through a
  * [CacheDataSource] over the download engine's shared cache, so a completed
@@ -475,6 +476,8 @@ fun PlayerScreen(
     onExitPosition: ((positionMs: Long, wasPlaying: Boolean) -> Unit)? = null,
     /** Clean content title for subtitle lookup; defaults to [title] minus SxxExx. */
     subtitleTitle: String? = null,
+    /** Admin-bound subtitles.json key; wins over the title-derived key. */
+    subtitleKey: String? = null,
     season: Int? = null,
     episode: Int? = null,
     isMovie: Boolean = false,
@@ -659,6 +662,7 @@ fun PlayerScreen(
         context = context,
         prefs = prefs,
         title = subtitleBaseTitle,
+        subtitleKey = subtitleKey,
         isMovie = resolvedIsMovie,
         season = currentEpisodeKey.first,
         episode = currentEpisodeKey.second,
@@ -3329,6 +3333,8 @@ fun InlineWatchPlayer(
     modifier: Modifier = Modifier,
     /** Clean content title for subtitle manifest lookup. */
     subtitleTitle: String? = null,
+    /** Admin-bound subtitles.json key; wins over the title-derived key. */
+    subtitleKey: String? = null,
     season: Int? = null,
     episode: Int? = null,
     isMovie: Boolean = false,
@@ -3436,6 +3442,7 @@ fun InlineWatchPlayer(
         context = context,
         prefs = prefs,
         title = subtitleTitle?.takeIf { it.isNotBlank() }.orEmpty(),
+        subtitleKey = subtitleKey,
         isMovie = isMovie,
         season = season,
         episode = episode,
@@ -4777,16 +4784,22 @@ private fun rememberExternalSubtitles(
     context: Context,
     prefs: SharedPreferences,
     title: String,
+    subtitleKey: String? = null,
     isMovie: Boolean,
     season: Int?,
     episode: Int?,
     downloadId: String?,
 ): ExternalSubtitleController {
+    // A bound key alone is enough identity to look up, even with no title.
+    val boundKey = subtitleKey?.trim().orEmpty()
+    val hasIdentity = title.isNotBlank() || boundKey.isNotEmpty()
     // Online controllers are cached in SharedPlayerHolder so the parsed
     // ASS document and language/Off choice survive inline <-> fullscreen
     // with no refetch/flicker. Downloads keep a per-composition controller.
+    // The bound key is part of the identity: binding/unbinding a title in
+    // admin must not serve the previous lookup from cache.
     val cacheKey = if (downloadId == null) {
-        "$title|$isMovie|$season|$episode"
+        "$title|$boundKey|$isMovie|$season|$episode"
     } else {
         null
     }
@@ -4800,7 +4813,7 @@ private fun rememberExternalSubtitles(
         }
     }
 
-    LaunchedEffect(title, isMovie, season, episode, downloadId) {
+    LaunchedEffect(title, boundKey, isMovie, season, episode, downloadId) {
         // Already resolved for this title/episode (returning from
         // fullscreen or back to a previous episode): keep the document
         // and selection exactly as they are.
@@ -4831,19 +4844,22 @@ private fun rememberExternalSubtitles(
         }
         val found = when {
             offline.isNotEmpty() -> offline
-            title.isBlank() -> emptyList()
+            !hasIdentity -> emptyList()
             // A series episode must be known before the manifest can match.
             !isMovie && episode == null -> emptyList()
             else -> runCatching {
                 withContext(Dispatchers.IO) {
-                    SubtitleManifest.lookup(title, isMovie, season ?: 1, episode ?: 1)
+                    SubtitleManifest.lookup(
+                        title, isMovie, season ?: 1, episode ?: 1,
+                        subtitleKey = boundKey,
+                    )
                 }
             }.getOrDefault(emptyList())
         }
         controller.options = found
         // Only a lookup that actually ran counts as loaded; an unknown
         // episode/title retry must still fetch once identity is known.
-        if (title.isNotBlank() && (isMovie || episode != null)) {
+        if (hasIdentity && (isMovie || episode != null)) {
             controller.loadedKey = cacheKey
         }
         controller.loading = false
@@ -4860,7 +4876,7 @@ private fun rememberExternalSubtitles(
 
     // Fetch + parse the selected .ass (cached on disk for online files).
     LaunchedEffect(
-        title, isMovie, season, episode, downloadId,
+        title, boundKey, isMovie, season, episode, downloadId,
         controller.selectedLang, controller.options,
     ) {
         val option = controller.options.firstOrNull {

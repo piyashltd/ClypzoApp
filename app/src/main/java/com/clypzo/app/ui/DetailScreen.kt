@@ -133,6 +133,8 @@ data class PlayRequest(
     val nextEpisodeTitle: String? = null,
     /** Clean content title (no SxxExx suffix) for subtitle manifest lookup. */
     val contentTitle: String? = null,
+    /** Admin-bound subtitles.json key; wins over the title-derived key. */
+    val subtitleKey: String? = null,
     val season: Int? = null,
     val episode: Int? = null,
     val isMovie: Boolean = false,
@@ -413,6 +415,8 @@ private fun DetailContent(
 ) {
     val isTv = LocalIsTv.current
     val item = detail.summary
+    // Admin-bound manifest key: detail payload first, summary as backup.
+    val boundSubtitleKey = detail.subtitleKey.ifBlank { item.subtitleKey }
     val episodes = detail.episodesOf(season)
     // Screenshots shown in reverse order (last first) in both the row and
     // the fullscreen viewer, so indexes/counter match the reversed order.
@@ -648,6 +652,7 @@ private fun DetailContent(
         variantUrl = null,
         episodeTitle = episode?.title ?: "",
         duration = episode?.duration ?: "",
+        subtitleKey = boundSubtitleKey,
     )
 
     /**
@@ -712,6 +717,7 @@ private fun DetailContent(
                 startPlaying = wasPlaying,
                 nextEpisodeTitle = nextEpisode?.title,
                 contentTitle = item.title,
+                subtitleKey = boundSubtitleKey,
                 season = episode?.season,
                 episode = episode?.number,
                 isMovie = detail.isMovie,
@@ -932,6 +938,7 @@ private fun DetailContent(
                         onFullscreen = { openFullscreen() },
                         modifier = Modifier.fillMaxSize(),
                         subtitleTitle = item.title,
+                        subtitleKey = boundSubtitleKey,
                         season = selectedEpisode?.season,
                         episode = selectedEpisode?.number,
                         isMovie = detail.isMovie,

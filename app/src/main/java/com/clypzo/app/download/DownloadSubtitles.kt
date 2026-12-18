@@ -82,6 +82,7 @@ internal object DownloadSubtitles {
                 isMovie(request),
                 request.season ?: 0,
                 request.episode ?: 0,
+                subtitleKey = request.subtitleKey,
             )
         } catch (e: CancellationException) {
             throw e

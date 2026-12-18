@@ -352,10 +352,12 @@ fun DownloadSheet(
     val subtitleLookupTargets = selected.ifEmpty { templates }
     val subtitleLookupKey = subtitleLookupTargets
         .joinToString(",") { "${it.season ?: 0}-${it.episode ?: 0}" }
-    var externalSubtitleLanguages by remember(title, isMovie, season) {
+    // Admin-bound manifest key, carried on every template of this title.
+    val boundSubtitleKey = templates.firstOrNull()?.subtitleKey.orEmpty()
+    var externalSubtitleLanguages by remember(title, isMovie, season, boundSubtitleKey) {
         mutableStateOf<List<String>>(emptyList())
     }
-    LaunchedEffect(title, isMovie, season, subtitleLookupKey) {
+    LaunchedEffect(title, isMovie, season, subtitleLookupKey, boundSubtitleKey) {
         val languages = mutableListOf<String>()
         for (template in subtitleLookupTargets) {
             val found = try {
@@ -364,6 +366,7 @@ fun DownloadSheet(
                     isMovie,
                     if (isMovie) 0 else template.season ?: season,
                     template.episode ?: 0,
+                    subtitleKey = template.subtitleKey.ifBlank { boundSubtitleKey },
                 )
             } catch (e: CancellationException) {
                 throw e

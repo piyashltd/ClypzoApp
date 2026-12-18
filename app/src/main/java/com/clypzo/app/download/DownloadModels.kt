@@ -28,6 +28,8 @@ data class DownloadEntry(
     val contentLength: Long,
     val audioLanguages: List<String> = emptyList(),
     val subtitleLanguages: List<String> = emptyList(),
+    /** Admin-bound subtitles.json key ("" = unbound, title rule applies). */
+    val subtitleKey: String = "",
 )
 
 /**
@@ -72,6 +74,8 @@ data class DownloadRequestData(
     val audioChoice: String? = null,
     /** Chosen subtitle language; null=legacy all, ""=none. */
     val subtitleChoice: String? = null,
+    /** Admin-bound subtitles.json key ("" = unbound, title rule applies). */
+    val subtitleKey: String = "",
 )
 
 /**

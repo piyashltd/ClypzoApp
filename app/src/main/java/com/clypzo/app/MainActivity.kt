@@ -364,6 +364,7 @@ private fun ClypzoApp() {
                         startPositionMs = currentPlay.startPositionMs,
                         startPlaying = currentPlay.startPlaying,
                         subtitleTitle = currentPlay.contentTitle,
+                        subtitleKey = currentPlay.subtitleKey,
                         season = currentPlay.season,
                         episode = currentPlay.episode,
                         isMovie = currentPlay.isMovie,
@@ -630,6 +631,7 @@ private fun PageContent(
                         m3u8Url = "",
                         downloadId = entry.id,
                         contentTitle = entry.title,
+                        subtitleKey = entry.subtitleKey,
                         season = entry.season,
                         episode = entry.episode,
                         isMovie = entry.type == "movies",
@@ -646,6 +648,7 @@ private fun PageContent(
                             genres = emptyList(),
                             status = "",
                             languages = emptyList(),
+                            subtitleKey = entry.subtitleKey,
                         ),
                     )
                 )
