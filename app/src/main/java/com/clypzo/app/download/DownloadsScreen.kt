@@ -7,9 +7,13 @@ import com.clypzo.app.ui.LocalIsTv
 import com.clypzo.app.ui.TvContentPaddingH
 import com.clypzo.app.ui.tvFocusRing
 
+import android.net.Uri
 import android.os.StatFs
+import android.provider.DocumentsContract
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -37,7 +41,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -52,6 +59,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,7 +77,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.media3.exoplayer.offline.Download
 import coil.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
@@ -155,10 +166,105 @@ fun DownloadsScreen(onPlay: (DownloadEntry) -> Unit) {
             selectedKey = null
         }
     }
-    BackHandler(enabled = selectedKey != null) { selectedKey = null }
-
     var pendingDeleteEntry by remember { mutableStateOf<DownloadEntry?>(null) }
     var pendingDeleteFolder by remember { mutableStateOf<DownloadFolder?>(null) }
+
+    // ---- Save to Gallery (MP4 export to a user-picked folder) ----
+    val exportScope = rememberCoroutineScope()
+    var pendingExport by remember { mutableStateOf<List<DownloadEntry>>(emptyList()) }
+    var exportState by remember { mutableStateOf<ExportUiState?>(null) }
+    var selectMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    BackHandler(enabled = selectMode) {
+        selectMode = false
+        selectedIds = emptySet()
+    }
+    BackHandler(enabled = selectedKey != null && !selectMode) { selectedKey = null }
+
+
+    fun startExport(list: List<DownloadEntry>, treeUri: Uri) {
+        if (list.isEmpty()) return
+        selectMode = false
+        selectedIds = emptySet()
+        exportState = ExportUiState(
+            title = if (list.size == 1) {
+                "Saving ${entryTitle(list.first())}"
+            } else {
+                "Saving ${list.size} downloads"
+            },
+            label = "Preparing…",
+            fraction = 0f,
+            finishedMessage = null,
+        )
+        exportScope.launch {
+            val failures = mutableListOf<String>()
+            var saved = 0
+            withContext(Dispatchers.IO) {
+                for ((index, entry) in list.withIndex()) {
+                    try {
+                        val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(
+                            treeUri,
+                            DocumentsContract.getTreeDocumentId(treeUri),
+                        )
+                        val fileUri = DocumentsContract.createDocument(
+                            context.contentResolver,
+                            parentDocUri,
+                            "video/mp4",
+                            ExportEngine.fileNameFor(entry),
+                        ) ?: throw java.io.IOException("Could not create the file in that folder.")
+                        val stream = context.contentResolver.openOutputStream(fileUri)
+                            ?: throw java.io.IOException("Could not open the file for writing.")
+                        stream.use { output ->
+                            ExportEngine.export(context, repository, entry, output) { progress ->
+                                val overall = (index + progress.fraction) / list.size
+                                exportState = exportState?.copy(
+                                    label = if (list.size > 1) {
+                                        "${index + 1} of ${list.size} · ${progress.label}"
+                                    } else {
+                                        progress.label
+                                    },
+                                    fraction = overall.coerceIn(0f, 1f),
+                                )
+                            }
+                        }
+                        saved++
+                    } catch (e: Exception) {
+                        failures.add(
+                            "${entryTitle(entry)}: ${e.message ?: "export failed"}"
+                        )
+                    }
+                }
+            }
+            exportState = exportState?.copy(
+                label = when {
+                    failures.isEmpty() && saved == 1 -> "Saved to your folder as MP4."
+                    failures.isEmpty() -> "Saved $saved files to your folder as MP4."
+                    saved > 0 -> "Saved $saved, failed ${failures.size}:\n" +
+                        failures.joinToString("\n")
+                    else -> "Could not save:\n" + failures.joinToString("\n")
+                },
+                fraction = 1f,
+                finishedMessage = "done",
+            )
+        }
+    }
+
+    val folderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        val list = pendingExport
+        pendingExport = emptyList()
+        if (uri != null && list.isNotEmpty()) startExport(list, uri)
+    }
+
+    fun requestExport(list: List<DownloadEntry>) {
+        val completed = list.filter { it.state == Download.STATE_COMPLETED }
+        val exportRunning = exportState != null && exportState?.finishedMessage == null
+        if (completed.isEmpty() || exportRunning) return
+        pendingExport = completed
+        folderPicker.launch(null)
+    }
 
     fun pauseAll(list: List<DownloadEntry>) =
         list.filter { it.isPausable }.forEach { repository.pause(it.id) }
@@ -181,6 +287,29 @@ fun DownloadsScreen(onPlay: (DownloadEntry) -> Unit) {
             onPauseAll = { pauseAll(selectedFolder.entries) },
             onResumeAll = { resumeAll(selectedFolder.entries) },
             onDeleteFolder = { pendingDeleteFolder = selectedFolder },
+            onSaveEntry = { requestExport(listOf(it)) },
+            onSaveFolder = { requestExport(it.entries) },
+            selectMode = selectMode,
+            selectedIds = selectedIds,
+            onSelectModeChange = { enabled ->
+                selectMode = enabled
+                if (!enabled) selectedIds = emptySet()
+            },
+            onToggleSelected = { entry ->
+                selectedIds = if (entry.id in selectedIds) {
+                    selectedIds - entry.id
+                } else {
+                    selectedIds + entry.id
+                }
+            },
+            onSelectAllCompleted = {
+                selectedIds = selectedFolder.entries
+                    .filter { it.state == Download.STATE_COMPLETED }
+                    .map { it.id }.toSet()
+            },
+            onSaveSelected = {
+                requestExport(selectedFolder.entries.filter { it.id in selectedIds })
+            },
         )
         else -> FolderList(
             folders = folders,
@@ -196,6 +325,45 @@ fun DownloadsScreen(onPlay: (DownloadEntry) -> Unit) {
             onDeleteFolder = { pendingDeleteFolder = it },
             onPauseAll = { pauseAll(entries) },
             onResumeAll = { resumeAll(entries) },
+            onSaveEntry = { requestExport(listOf(it)) },
+            onSaveFolder = { requestExport(it.entries) },
+        )
+    }
+
+    val currentExport = exportState
+    if (currentExport != null) {
+        AlertDialog(
+            onDismissRequest = {
+                if (currentExport.finishedMessage != null) exportState = null
+            },
+            title = { Text(currentExport.title) },
+            text = {
+                Column {
+                    Text(currentExport.label)
+                    Spacer(modifier = Modifier.height(12.dp))
+                    ProgressBar(
+                        fraction = currentExport.fraction,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        "${(currentExport.fraction * 100).toInt()}%",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                if (currentExport.finishedMessage != null) {
+                    TextButton(
+                        onClick = { exportState = null },
+                        modifier = Modifier.tvFocusRing(
+                            cornerRadius = 28.dp,
+                            focusedScale = 1.06f,
+                        ),
+                    ) { Text("OK") }
+                }
+            },
         )
     }
 
@@ -304,6 +472,8 @@ private fun FolderList(
     onDeleteFolder: (DownloadFolder) -> Unit,
     onPauseAll: () -> Unit,
     onResumeAll: () -> Unit,
+    onSaveEntry: (DownloadEntry) -> Unit,
+    onSaveFolder: (DownloadFolder) -> Unit,
 ) {
     val isTv = LocalIsTv.current
     val totalSpeed = speeds.values.sum()
@@ -371,6 +541,7 @@ private fun FolderList(
                     onPause = { onPause(entry) },
                     onResume = { onResume(entry) },
                     onDelete = { onDeleteEntry(entry) },
+                    onSave = { onSaveEntry(entry) },
                 )
             } else {
                 FolderCard(
@@ -380,6 +551,7 @@ private fun FolderList(
                     onPauseAll = { onPauseFolder(folder) },
                     onResumeAll = { onResumeFolder(folder) },
                     onDelete = { onDeleteFolder(folder) },
+                    onSave = { onSaveFolder(folder) },
                 )
             }
         }
@@ -454,6 +626,7 @@ private fun FolderCard(
     onPauseAll: () -> Unit,
     onResumeAll: () -> Unit,
     onDelete: () -> Unit,
+    onSave: () -> Unit,
 ) {
     val isTv = LocalIsTv.current
     Card(
@@ -507,6 +680,7 @@ private fun FolderCard(
                     onPauseAll = onPauseAll,
                     onResumeAll = onResumeAll,
                     onDelete = onDelete,
+                    onSave = onSave,
                 )
             }
             Spacer(modifier = Modifier.height(10.dp))
@@ -527,6 +701,7 @@ private fun MovieCard(
     onPause: () -> Unit,
     onResume: () -> Unit,
     onDelete: () -> Unit,
+    onSave: () -> Unit,
 ) {
     val isTv = LocalIsTv.current
     val completed = entry.state == Download.STATE_COMPLETED
@@ -584,6 +759,7 @@ private fun MovieCard(
                     onPause = onPause,
                     onResume = onResume,
                     onDelete = onDelete,
+                    onSave = onSave,
                 )
             }
             Spacer(modifier = Modifier.height(10.dp))
@@ -595,13 +771,14 @@ private fun MovieCard(
     }
 }
 
-/** Icon-only pause all / resume all / delete for one folder. */
+/** Pause all / resume all icons plus a ⋮ menu (Save to Gallery, Delete). */
 @Composable
 private fun FolderActionIcons(
     folder: DownloadFolder,
     onPauseAll: () -> Unit,
     onResumeAll: () -> Unit,
     onDelete: () -> Unit,
+    onSave: () -> Unit,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (folder.entries.any { it.isPausable }) {
@@ -618,12 +795,31 @@ private fun FolderActionIcons(
                 onClick = onResumeAll,
             )
         }
-        SmallIconButton(
-            icon = AppIcons.Delete,
-            contentDescription = "Delete ${folder.title} folder",
-            tint = MaterialTheme.colorScheme.error,
-            onClick = onDelete,
-        )
+        var menuOpen by remember { mutableStateOf(false) }
+        Box {
+            SmallIconButton(
+                icon = AppIcons.MoreVert,
+                contentDescription = "More options for ${folder.title}",
+                onClick = { menuOpen = true },
+            )
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(
+                    text = { Text("Save to Gallery") },
+                    enabled = folder.completedCount > 0,
+                    onClick = {
+                        menuOpen = false
+                        onSave()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Delete folder") },
+                    onClick = {
+                        menuOpen = false
+                        onDelete()
+                    },
+                )
+            }
+        }
     }
 }
 
@@ -643,6 +839,14 @@ private fun FolderDetail(
     onPauseAll: () -> Unit,
     onResumeAll: () -> Unit,
     onDeleteFolder: () -> Unit,
+    onSaveEntry: (DownloadEntry) -> Unit,
+    onSaveFolder: (DownloadFolder) -> Unit,
+    selectMode: Boolean,
+    selectedIds: Set<String>,
+    onSelectModeChange: (Boolean) -> Unit,
+    onToggleSelected: (DownloadEntry) -> Unit,
+    onSelectAllCompleted: () -> Unit,
+    onSaveSelected: () -> Unit,
 ) {
     val isTv = LocalIsTv.current
     val folderSpeed = folder.entries.sumOf { speeds[it.id] ?: 0.0 }
@@ -704,6 +908,7 @@ private fun FolderDetail(
                         onPauseAll = onPauseAll,
                         onResumeAll = onResumeAll,
                         onDelete = onDeleteFolder,
+                        onSave = { onSaveFolder(folder) },
                     )
                 }
                 Spacer(modifier = Modifier.height(10.dp))
@@ -711,6 +916,42 @@ private fun FolderDetail(
                     fraction = folder.progressFraction(),
                     color = folder.statusColor(),
                 )
+                Spacer(modifier = Modifier.height(10.dp))
+                if (folder.completedCount > 0) {
+                    if (!selectMode) {
+                        TextButton(
+                            onClick = { onSelectModeChange(true) },
+                            modifier = Modifier.tvFocusRing(
+                                cornerRadius = 28.dp,
+                                focusedScale = 1.04f,
+                            ),
+                        ) { Text("Select to save to Gallery") }
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "${selectedIds.size} selected",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = onSelectAllCompleted) {
+                                Text("Select all")
+                            }
+                            TextButton(onClick = { onSelectModeChange(false) }) {
+                                Text("Cancel")
+                            }
+                        }
+                        Button(
+                            onClick = onSaveSelected,
+                            enabled = selectedIds.isNotEmpty(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .tvFocusRing(cornerRadius = 28.dp, focusedScale = 1.02f),
+                        ) {
+                            Text("Save Selected (${selectedIds.size}) to Gallery")
+                        }
+                    }
+                }
                 Spacer(modifier = Modifier.height(6.dp))
             }
         }
@@ -735,6 +976,7 @@ private fun FolderDetail(
                     onPause = { onPause(entry) },
                     onResume = { onResume(entry) },
                     onDelete = { onDeleteEntry(entry) },
+                    onSave = { onSaveEntry(entry) },
                 )
             }
         }
@@ -753,6 +995,10 @@ private fun EpisodeRow(
     onPause: () -> Unit,
     onResume: () -> Unit,
     onDelete: () -> Unit,
+    onSave: () -> Unit,
+    selectMode: Boolean = false,
+    selected: Boolean = false,
+    onToggleSelected: () -> Unit = {},
 ) {
     val isTv = LocalIsTv.current
     val completed = entry.state == Download.STATE_COMPLETED
@@ -760,13 +1006,24 @@ private fun EpisodeRow(
         modifier = Modifier
             .fillMaxWidth()
             .tvFocusRing(cornerRadius = 12.dp, focusedScale = 1.01f)
-            .then(if (completed) Modifier.clickable { onPlay() } else Modifier)
+            .then(
+                when {
+                    selectMode && completed ->
+                        Modifier.clickable { onToggleSelected() }
+                    completed && !selectMode -> Modifier.clickable { onPlay() }
+                    else -> Modifier
+                }
+            )
             .padding(
                 horizontal = if (isTv) 12.dp else 0.dp,
                 vertical = if (isTv) 12.dp else 8.dp,
             ),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (selectMode) {
+                SelectTick(selected = selected, enabled = completed)
+                Spacer(modifier = Modifier.width(12.dp))
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = episodeLabel(entry),
@@ -790,13 +1047,16 @@ private fun EpisodeRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            EntryActionIcons(
-                entry = entry,
-                onPlay = onPlay,
-                onPause = onPause,
-                onResume = onResume,
-                onDelete = onDelete,
-            )
+            if (!selectMode) {
+                EntryActionIcons(
+                    entry = entry,
+                    onPlay = onPlay,
+                    onPause = onPause,
+                    onResume = onResume,
+                    onDelete = onDelete,
+                    onSave = onSave,
+                )
+            }
         }
         if (!completed) {
             Spacer(modifier = Modifier.height(8.dp))
@@ -811,9 +1071,8 @@ private fun EpisodeRow(
 }
 
 /**
- * Icon-only per-entry actions: play (completed), pause (active), resume
- * (paused), retry (failed), delete (always). Labels live in the
- * content descriptions for accessibility.
+ * Per-entry actions: play/pause/resume/retry icon plus a ⋮ menu with
+ * Save to Gallery (completed only) and Delete.
  */
 @Composable
 private fun EntryActionIcons(
@@ -822,6 +1081,7 @@ private fun EntryActionIcons(
     onPause: () -> Unit,
     onResume: () -> Unit,
     onDelete: () -> Unit,
+    onSave: () -> Unit,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         when (entry.state) {
@@ -852,12 +1112,58 @@ private fun EntryActionIcons(
                 // REMOVING etc.: no action while it settles.
             }
         }
-        SmallIconButton(
-            icon = AppIcons.Delete,
-            contentDescription = "Delete ${entryTitle(entry)}",
-            tint = MaterialTheme.colorScheme.error,
-            onClick = onDelete,
-        )
+        var menuOpen by remember { mutableStateOf(false) }
+        Box {
+            SmallIconButton(
+                icon = AppIcons.MoreVert,
+                contentDescription = "More options for ${entryTitle(entry)}",
+                onClick = { menuOpen = true },
+            )
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(
+                    text = { Text("Save to Gallery") },
+                    enabled = entry.state == Download.STATE_COMPLETED,
+                    onClick = {
+                        menuOpen = false
+                        onSave()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Delete") },
+                    onClick = {
+                        menuOpen = false
+                        onDelete()
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** Round tick for select-to-save mode. */
+@Composable
+private fun SelectTick(selected: Boolean, enabled: Boolean) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(26.dp)
+            .clip(CircleShape)
+            .background(
+                when {
+                    selected -> MaterialTheme.colorScheme.primary
+                    enabled -> MaterialTheme.colorScheme.surfaceVariant
+                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                }
+            ),
+    ) {
+        if (selected) {
+            Icon(
+                AppIcons.Check,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.size(16.dp),
+            )
+        }
     }
 }
 
@@ -1052,6 +1358,14 @@ private fun posterThumbUrl(url: String): String {
 // ---------------------------------------------------------------------------
 // Folder model + labels
 // ---------------------------------------------------------------------------
+
+private data class ExportUiState(
+    val title: String,
+    val label: String,
+    val fraction: Float,
+    /** Non-null once finished; dialog can then be dismissed. */
+    val finishedMessage: String?,
+)
 
 private data class SpeedSample(val bytes: Long, val atMs: Long, val bytesPerSecond: Double)
 

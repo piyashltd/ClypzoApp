@@ -231,6 +231,84 @@ class DownloadRepository private constructor(context: Context) {
         requests.forEach { enqueue(it) }
     }
 
+    /** Stored request metadata for [id] (export uses it), or null. */
+    internal fun requestFor(id: String): DownloadRequestData? =
+        synchronized(metadata) { metadata[id] }
+
+    /**
+     * Resolve each request's fallback variant URL in the background, on a
+     * repository-owned scope. This must NOT run in a screen's composition
+     * scope: the old flow resolved variants (after awaiting a snackbar)
+     * before enqueueing, so leaving the detail page — e.g. tapping
+     * Downloads right after selecting several episodes — cancelled the
+     * coroutine and nothing was ever enqueued. Now the caller enqueues
+     * immediately (entries show as queued) and this only fills in the
+     * fallback variant URL in metadata; the master prepare is the normal
+     * path and does not need it.
+     */
+    fun resolveVariantUrlsAsync(requests: List<DownloadRequestData>) {
+        val pending = requests.filter { it.variantUrl.isNullOrBlank() }
+        if (pending.isEmpty()) return
+        subtitleScope.launch {
+            for (request in pending) {
+                val variant = resolveVariantUrl(request.m3u8Url, request.qualityLabel)
+                    ?: continue
+                val id = DownloadEngine.stableId(request)
+                updateMetadata(id) { current ->
+                    if (current.variantUrl.isNullOrBlank()) {
+                        current.copy(variantUrl = variant)
+                    } else {
+                        current
+                    }
+                }
+            }
+        }
+    }
+
+    /** Variant playlist URL nearest the height in [qualityLabel], or null. */
+    private fun resolveVariantUrl(masterUrl: String, qualityLabel: String): String? {
+        val wantedHeight = Regex("""^(\d+)p""").find(qualityLabel)
+            ?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        return try {
+            val client = okhttp3.OkHttpClient.Builder()
+                .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+            val httpRequest = okhttp3.Request.Builder().url(masterUrl)
+                .header("User-Agent", CLYPZO_USER_AGENT)
+                .build()
+            val body = client.newCall(httpRequest).execute().use { response ->
+                if (!response.isSuccessful) return null
+                response.body?.string() ?: return null
+            }
+            var best: Pair<Int, String>? = null
+            var pendingHeight: Int? = null
+            for (rawLine in body.lineSequence()) {
+                val line = rawLine.trim()
+                if (line.startsWith("#EXT-X-STREAM-INF")) {
+                    pendingHeight = Regex("""RESOLUTION=\d+x(\d+)""")
+                        .find(line)?.groupValues?.get(1)?.toIntOrNull()
+                } else if (line.isNotEmpty() && !line.startsWith("#")) {
+                    val height = pendingHeight
+                    pendingHeight = null
+                    if (height != null) {
+                        val resolved = java.net.URI(masterUrl).resolve(line).toString()
+                        val current = best
+                        if (current == null ||
+                            kotlin.math.abs(height - wantedHeight) <
+                            kotlin.math.abs(current.first - wantedHeight)
+                        ) {
+                            best = height to resolved
+                        }
+                    }
+                }
+            }
+            best?.second
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     /**
      * Fetch external `.ass` subtitles for [id] in the background (see
      * [DownloadSubtitles.downloadFor]). One fetch per id at a time — a
@@ -338,7 +416,10 @@ class DownloadRepository private constructor(context: Context) {
                         downloadedViaMaster = false,
                     )
                 }
-                val uri = request.variantUrl ?: request.m3u8Url
+                // Variant URL may have been resolved into metadata after
+                // enqueue (see resolveVariantUrlsAsync); prefer the latest.
+                val uri = synchronized(metadata) { metadata[id]?.variantUrl }
+                    ?: request.variantUrl ?: request.m3u8Url
                 sendAddDownload(
                     DownloadRequest.Builder(id, Uri.parse(uri))
                         .setMimeType(MimeTypes.APPLICATION_M3U8)

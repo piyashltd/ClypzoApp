@@ -116,15 +116,9 @@ import com.clypzo.app.player.InlineWatchPlayer
 import com.clypzo.app.player.SharedPlayerHolder
 import com.clypzo.app.player.PlayerEpisodeRef
 import com.clypzo.app.player.PlayerHandoff
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import java.net.URI
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 
 /** What the caller should open in PlayerScreen. */
 data class PlayRequest(
@@ -367,27 +361,29 @@ fun DetailScreen(
                 pending = null
                 val repository = DownloadRepository.get(context)
                 repository.setWifiOnly(wifiOnly)
+                // Enqueue IMMEDIATELY, synchronously. The old flow awaited a
+                // "Preparing download…" snackbar and resolved every variant
+                // URL inside this composition scope before enqueueing, so
+                // tapping Downloads (or Back) right after a multi-select
+                // cancelled the coroutine and nothing downloaded. Probe
+                // variant belongs to the probed episode only; the rest are
+                // resolved in the background by the repository (fallback
+                // only — the master prepare does not need them).
+                val resolved = selected.map { template ->
+                    template.copy(
+                        audioChoice = audioChoice,
+                        subtitleChoice = subtitleChoice,
+                        qualityLabel = qualityLabel,
+                        variantUrl = if (template.m3u8Url == probeUrl) {
+                            probeVariantUrl
+                        } else {
+                            null
+                        },
+                    )
+                }
+                repository.enqueueSeason(resolved)
+                repository.resolveVariantUrlsAsync(resolved)
                 scope.launch {
-                    if (selected.size > 1) {
-                        snackbar.showSnackbar("Preparing download…")
-                    }
-                    // Probe variant belongs to the probed episode only; resolve
-                    // the same quality for every other selected episode.
-                    val resolved = withContext(Dispatchers.IO) {
-                        selected.map { template ->
-                            template.copy(
-                                audioChoice = audioChoice,
-                                subtitleChoice = subtitleChoice,
-                                qualityLabel = qualityLabel,
-                                variantUrl = if (template.m3u8Url == probeUrl) {
-                                    probeVariantUrl
-                                } else {
-                                    resolveVariant(template.m3u8Url, qualityLabel)
-                                },
-                            )
-                        }
-                    }
-                    repository.enqueueSeason(resolved)
                     val result = snackbar.showSnackbar(
                         message = when {
                             current.isMovie -> "Downloading movie"
@@ -1796,53 +1792,6 @@ private fun ScreenshotViewer(
                 )
             }
         }
-    }
-}
-
-private val variantHttpClient: OkHttpClient = OkHttpClient.Builder()
-    .connectTimeout(15, TimeUnit.SECONDS)
-    .readTimeout(20, TimeUnit.SECONDS)
-    .build()
-
-/**
- * Finds the variant playlist in [masterUrl] whose height matches a label
- * like "720p". Returns null for "Original"/unknown or on any failure, in
- * which case the master playlist itself is downloaded.
- */
-private fun resolveVariant(masterUrl: String, qualityLabel: String): String? {
-    val wantedHeight = Regex("^(\\d+)p").find(qualityLabel)
-        ?.groupValues?.get(1)?.toIntOrNull() ?: return null
-    return try {
-        val request = Request.Builder().url(masterUrl).build()
-        val body = variantHttpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return null
-            response.body?.string() ?: return null
-        }
-        var best: Pair<Int, String>? = null // height -> resolved url
-        var pendingHeight: Int? = null
-        for (rawLine in body.lineSequence()) {
-            val line = rawLine.trim()
-            if (line.startsWith("#EXT-X-STREAM-INF")) {
-                pendingHeight = Regex("RESOLUTION=\\d+x(\\d+)")
-                    .find(line)?.groupValues?.get(1)?.toIntOrNull()
-            } else if (line.isNotEmpty() && !line.startsWith("#")) {
-                val height = pendingHeight
-                pendingHeight = null
-                if (height != null) {
-                    val resolved = URI(masterUrl).resolve(line).toString()
-                    val current = best
-                    if (current == null ||
-                        kotlin.math.abs(height - wantedHeight) <
-                        kotlin.math.abs(current.first - wantedHeight)
-                    ) {
-                        best = height to resolved
-                    }
-                }
-            }
-        }
-        best?.second
-    } catch (_: Exception) {
-        null
     }
 }
 
