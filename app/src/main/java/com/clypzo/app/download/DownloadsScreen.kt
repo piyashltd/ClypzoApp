@@ -215,8 +215,28 @@ fun DownloadsScreen(onPlay: (DownloadEntry) -> Unit) {
                         ) ?: throw java.io.IOException("Could not create the file in that folder.")
                         val stream = context.contentResolver.openOutputStream(fileUri)
                             ?: throw java.io.IOException("Could not open the file for writing.")
+                        // Same base name .ass sidecar when a subtitle exists;
+                        // it is also embedded into the MP4 as a text track.
+                        val subtitleStream = if (
+                            ExportEngine.hasSubtitle(context, repository, entry)
+                        ) {
+                            val subtitleUri = DocumentsContract.createDocument(
+                                context.contentResolver,
+                                parentDocUri,
+                                "text/plain",
+                                ExportEngine.subtitleFileNameFor(entry),
+                            )
+                            subtitleUri?.let {
+                                context.contentResolver.openOutputStream(it)
+                            }
+                        } else {
+                            null
+                        }
                         stream.use { output ->
-                            ExportEngine.export(context, repository, entry, output) { progress ->
+                            subtitleStream.use { subtitleOutput ->
+                            ExportEngine.export(
+                                context, repository, entry, output, subtitleOutput,
+                            ) { progress ->
                                 val overall = (index + progress.fraction) / list.size
                                 exportState = exportState?.copy(
                                     label = if (list.size > 1) {
@@ -226,6 +246,7 @@ fun DownloadsScreen(onPlay: (DownloadEntry) -> Unit) {
                                     },
                                     fraction = overall.coerceIn(0f, 1f),
                                 )
+                            }
                             }
                         }
                         saved++
@@ -238,7 +259,7 @@ fun DownloadsScreen(onPlay: (DownloadEntry) -> Unit) {
             }
             exportState = exportState?.copy(
                 label = when {
-                    failures.isEmpty() && saved == 1 -> "Saved to your folder as MP4."
+                    failures.isEmpty() && saved == 1 -> "Saved to your folder as MP4 (subtitle embedded + .ass when available)."
                     failures.isEmpty() -> "Saved $saved files to your folder as MP4."
                     saved > 0 -> "Saved $saved, failed ${failures.size}:\n" +
                         failures.joinToString("\n")

@@ -48,7 +48,11 @@ internal object ExportEngine {
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    /** Suggested file name for [entry], e.g. "Show S01 E05 - Clypzo.mp4". */
+    /**
+     * Suggested file name for [entry], with the downloaded quality:
+     * series "Showname S01 E01 720p — Clypzo.mp4",
+     * movie "MovieName (yyyy) 720p — Clypzo.mp4" (year already in title).
+     */
     fun fileNameFor(entry: DownloadEntry): String {
         val clean = entry.title.replace(Regex("""[\\/:*?"<>|]"""), " ")
             .replace(Regex("""\s+"""), " ").trim().ifBlank { "Clypzo" }
@@ -57,7 +61,30 @@ internal object ExportEngine {
         } else {
             ""
         }
-        return "$clean$episodePart - Clypzo.mp4"
+        val quality = Regex("""(\d{3,4}p)""").find(entry.qualityLabel)
+            ?.groupValues?.get(1)
+            ?: entry.qualityLabel.trim().takeIf { it.isNotBlank() }
+        val qualityPart = if (quality != null) " $quality" else ""
+        return "$clean$episodePart$qualityPart — Clypzo.mp4"
+    }
+
+    /** Sidecar subtitle name: same base name, .ass extension. */
+    fun subtitleFileNameFor(entry: DownloadEntry): String =
+        fileNameFor(entry).removeSuffix(".mp4") + ".ass"
+
+    /** True when this download has a subtitle to embed + save as .ass. */
+    fun hasSubtitle(
+        context: Context,
+        repository: DownloadRepository,
+        entry: DownloadEntry,
+    ): Boolean {
+        if (DownloadSubtitles.localSubtitleFiles(context, entry.id).isNotEmpty()) {
+            return true
+        }
+        val request = repository.requestFor(entry.id) ?: return false
+        return request.downloadedViaMaster &&
+            request.subtitleChoice != "" &&
+            entry.subtitleLanguages.isNotEmpty()
     }
 
     /**
@@ -70,6 +97,7 @@ internal object ExportEngine {
         repository: DownloadRepository,
         entry: DownloadEntry,
         destination: OutputStream,
+        subtitleDestination: OutputStream? = null,
         onProgress: (ExportProgress) -> Unit,
     ) {
         val request = repository.requestFor(entry.id)
@@ -81,6 +109,11 @@ internal object ExportEngine {
         try {
             onProgress(ExportProgress("Preparing ${fileNameFor(entry)}", 0.02f))
             val playlists = resolvePlaylists(cache, request)
+            val subtitle = loadSubtitle(context, cache, entry, request)
+            if (subtitle != null && subtitleDestination != null) {
+                subtitleDestination.write(subtitle.assText.toByteArray(Charsets.UTF_8))
+                subtitleDestination.flush()
+            }
             val videoFile = File(workDir, "video.ts").also { tempFiles.add(it) }
             writeSegments(cache, playlists.videoUrl, videoFile) { fraction ->
                 onProgress(
@@ -103,7 +136,7 @@ internal object ExportEngine {
                 }
             }
             val mp4File = File(workDir, "out.mp4").also { tempFiles.add(it) }
-            transmux(videoFile, audioFile, mp4File) { fraction ->
+            transmux(videoFile, audioFile, mp4File, subtitle?.cues ?: emptyList()) { fraction ->
                 onProgress(
                     ExportProgress(
                         "Converting to MP4",
@@ -390,6 +423,232 @@ internal object ExportEngine {
         }
     }
 
+
+    private data class Cue(val startUs: Long, val endUs: Long, val text: String)
+
+    private class SubtitleData(val assText: String, val cues: List<Cue>)
+
+    /**
+     * Subtitle for this download: the bundled external .ass file when
+     * present (chosen language first), else the HLS subtitle rendition
+     * segments from the cache converted to .ass. Null when none.
+     */
+    private fun loadSubtitle(
+        context: Context,
+        cache: androidx.media3.datasource.cache.SimpleCache,
+        entry: DownloadEntry,
+        request: DownloadRequestData,
+    ): SubtitleData? {
+        val localFiles = DownloadSubtitles.localSubtitleFiles(context, entry.id)
+        val chosenFile = localFiles.firstOrNull { file ->
+            request.subtitleChoice.isNullOrBlank() ||
+                file.nameWithoutExtension.equals(request.subtitleChoice, ignoreCase = true)
+        } ?: localFiles.firstOrNull()
+        if (chosenFile != null) {
+            val text = runCatching { chosenFile.readText(Charsets.UTF_8) }.getOrNull()
+            if (!text.isNullOrBlank()) {
+                return SubtitleData(text, parseAssCues(text))
+            }
+        }
+        if (!request.downloadedViaMaster || request.subtitleChoice == "") return null
+        return try {
+            val masterText = readPlaylistText(cache, request.m3u8Url)
+            val renditions = parseSubtitleRenditions(masterText, request.m3u8Url)
+            val picked = renditions.firstOrNull {
+                request.subtitleChoice.isNullOrBlank() ||
+                    renditionDisplayName(it.name, it.language)
+                        .equals(request.subtitleChoice, ignoreCase = true)
+            } ?: renditions.firstOrNull() ?: return null
+            val segmentText = readSegmentText(cache, picked.url) ?: return null
+            val cues = when {
+                segmentText.contains("[Events]") -> parseAssCues(segmentText)
+                else -> parseTimedTextCues(segmentText)
+            }
+            if (cues.isEmpty()) return null
+            val assText = if (segmentText.contains("[Events]")) {
+                segmentText
+            } else {
+                cuesToAss(cues, entry.title)
+            }
+            SubtitleData(assText, cues)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private data class SubtitleRendition(
+        val url: String,
+        val name: String?,
+        val language: String?,
+    )
+
+    private fun parseSubtitleRenditions(
+        masterText: String,
+        masterUrl: String,
+    ): List<SubtitleRendition> {
+        val result = mutableListOf<SubtitleRendition>()
+        for (rawLine in masterText.lineSequence()) {
+            val line = rawLine.trim()
+            if (!line.startsWith("#EXT-X-MEDIA:") || !line.contains("TYPE=SUBTITLES")) continue
+            val uri = Regex("URI=\"([^\"]+)\"").find(line)?.groupValues?.get(1) ?: continue
+            result.add(
+                SubtitleRendition(
+                    url = resolve(masterUrl, uri),
+                    name = Regex("NAME=\"([^\"]+)\"").find(line)?.groupValues?.get(1),
+                    language = Regex("LANGUAGE=\"([^\"]+)\"").find(line)?.groupValues?.get(1),
+                )
+            )
+        }
+        return result
+    }
+
+    /** Concatenated text of a subtitle rendition's cached segments. */
+    private fun readSegmentText(
+        cache: androidx.media3.datasource.cache.SimpleCache,
+        playlistUrl: String,
+    ): String? {
+        val text = readPlaylistText(cache, playlistUrl)
+        val builder = StringBuilder()
+        for (rawLine in text.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) continue
+            val bytes = readCachedBytes(cache, resolve(playlistUrl, line)) ?: continue
+            builder.append(String(bytes, Charsets.UTF_8)).append('\n')
+        }
+        return builder.toString().takeIf { it.isNotBlank() }
+    }
+
+    private fun parseAssTime(value: String): Long? {
+        val parts = value.trim().split(":")
+        if (parts.size != 3) return null
+        val hours = parts[0].toLongOrNull() ?: return null
+        val minutes = parts[1].toLongOrNull() ?: return null
+        val seconds = parts[2].toDoubleOrNull() ?: return null
+        return ((hours * 3600 + minutes * 60) * 1_000_000L) +
+            (seconds * 1_000_000).toLong()
+    }
+
+    private fun parseAssCues(assText: String): List<Cue> {
+        val cues = mutableListOf<Cue>()
+        var format: List<String>? = null
+        for (rawLine in assText.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.startsWith("Format:", ignoreCase = true) && format == null) {
+                format = line.substringAfter(':').split(',')
+                    .map { it.trim().lowercase(Locale.US) }
+                continue
+            }
+            if (!line.startsWith("Dialogue:", ignoreCase = true)) continue
+            val fields = format ?: listOf(
+                "layer", "start", "end", "style", "name",
+                "marginl", "marginr", "marginv", "effect", "text",
+            )
+            val body = line.substringAfter(':').trimStart()
+            val parts = body.split(",", limit = fields.size)
+            if (parts.size < fields.size) continue
+            val startIndex = fields.indexOf("start")
+            val endIndex = fields.indexOf("end")
+            val textIndex = fields.indexOf("text")
+            if (startIndex < 0 || endIndex < 0 || textIndex < 0) continue
+            val startUs = parseAssTime(parts[startIndex]) ?: continue
+            val endUs = parseAssTime(parts[endIndex]) ?: continue
+            val text = cleanCueText(parts[textIndex])
+            if (text.isNotBlank() && endUs > startUs) {
+                cues.add(Cue(startUs, endUs, text))
+            }
+        }
+        return cues.sortedBy { it.startUs }
+    }
+
+    /** WebVTT / SRT cues from concatenated segment text. */
+    private fun parseTimedTextCues(text: String): List<Cue> {
+        val cues = mutableListOf<Cue>()
+        val timing = Regex(
+            """(?:(\d+):)?(\d{1,2}):(\d{2})[.,](\d{3})\s*-->\s*(?:(\d+):)?(\d{1,2}):(\d{2})[.,](\d{3})"""
+        )
+        var pending: Pair<Long, Long>? = null
+        val textLines = mutableListOf<String>()
+        fun flush() {
+            val range = pending
+            if (range != null) {
+                val cueText = cleanCueText(textLines.joinToString("\n"))
+                if (cueText.isNotBlank() && range.second > range.first) {
+                    cues.add(Cue(range.first, range.second, cueText))
+                }
+            }
+            pending = null
+            textLines.clear()
+        }
+        for (rawLine in text.lineSequence()) {
+            val line = rawLine.trim()
+            val match = timing.find(line)
+            when {
+                match != null -> {
+                    flush()
+                    val g = match.groupValues
+                    fun toUs(h: String, m: String, sec: String, ms: String): Long =
+                        (((h.toLongOrNull() ?: 0L) * 3600 +
+                            (m.toLongOrNull() ?: 0L) * 60 +
+                            (sec.toLongOrNull() ?: 0L)) * 1_000_000L) +
+                            (ms.toLongOrNull() ?: 0L) * 1_000L
+                    pending = toUs(g[1], g[2], g[3], g[4]) to toUs(g[5], g[6], g[7], g[8])
+                }
+                line.isEmpty() -> flush()
+                line == "WEBVTT" || line.startsWith("NOTE") ||
+                    line.all { it.isDigit() } -> Unit
+                pending != null -> textLines.add(line)
+            }
+        }
+        flush()
+        return cues.sortedBy { it.startUs }
+    }
+
+    private fun cleanCueText(raw: String): String = raw
+        .replace(Regex("""\{[^}]*\}"""), "")
+        .replace(Regex("""<[^>]+>"""), "")
+        .replace("\\N", "\n")
+        .replace("\\n", "\n")
+        .replace("\\h", " ")
+        .trim()
+
+    private fun assTime(us: Long): String {
+        val totalSeconds = us / 1_000_000.0
+        val hours = (totalSeconds / 3600).toInt()
+        val minutes = ((totalSeconds % 3600) / 60).toInt()
+        val seconds = totalSeconds % 60
+        return String.format(Locale.US, "%d:%02d:%05.2f", hours, minutes, seconds)
+    }
+
+    private fun cuesToAss(cues: List<Cue>, title: String): String = buildString {
+        appendLine("[Script Info]")
+        appendLine("Title: $title")
+        appendLine("ScriptType: v4.00+")
+        appendLine()
+        appendLine("[V4+ Styles]")
+        appendLine(
+            "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, " +
+                "OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, " +
+                "ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, " +
+                "Alignment, MarginL, MarginR, MarginV, Encoding"
+        )
+        appendLine(
+            "Style: Default,Arial,20,&H00FFFFFF,&H0000FFFF,&H00000000,&H00000000," +
+                "0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1"
+        )
+        appendLine()
+        appendLine("[Events]")
+        appendLine(
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
+        )
+        for (cue in cues) {
+            val text = cue.text.replace("\n", "\\N")
+            appendLine(
+                "Dialogue: 0,${assTime(cue.startUs)},${assTime(cue.endUs)}," +
+                    "Default,,0,0,0,,$text"
+            )
+        }
+    }
+
     private class TrackSource(
         val extractor: MediaExtractor,
         val extractorTrack: Int,
@@ -409,6 +668,7 @@ internal object ExportEngine {
         videoFile: File,
         audioFile: File?,
         outFile: File,
+        cues: List<Cue> = emptyList(),
         onFraction: (Float) -> Unit,
     ) {
         val sources = mutableListOf<TrackSource>()
@@ -457,6 +717,31 @@ internal object ExportEngine {
                 }
                 source.nextPtsUs = source.extractor.sampleTime
             }
+            // Embedded subtitle track (tx3g). If this device's muxer
+            // rejects it, export continues without embed — the .ass
+            // sidecar is still saved next to the MP4.
+            var subtitleTrack = -1
+            if (cues.isNotEmpty()) {
+                subtitleTrack = try {
+                    val format = MediaFormat.createSubtitleFormat("text/3gpp", "und")
+                    muxer.addTrack(format)
+                } catch (e: Exception) {
+                    -1
+                }
+            }
+            // tx3g samples: cue text at start, empty sample at end.
+            val subtitleSamples = if (subtitleTrack >= 0) {
+                buildList {
+                    for (cue in cues) {
+                        add(cue.startUs to cue.text)
+                        add(cue.endUs to "")
+                    }
+                }.sortedBy { it.first }
+            } else {
+                emptyList()
+            }
+            var subtitleIndex = 0
+
             muxer.start()
 
             val durationUs = sources.maxOfOrNull { source ->
@@ -475,6 +760,32 @@ internal object ExportEngine {
             // (muxed video+audio) serves them in file order — so track the
             // sample's owning source by extractor + track index.
             while (true) {
+                // Embedded subtitle sample due before the next A/V sample?
+                if (subtitleIndex < subtitleSamples.size) {
+                    val nextAvPts = sources
+                        .filter {
+                            !it.finished &&
+                                it.extractor.sampleTrackIndex == it.extractorTrack
+                        }
+                        .minOfOrNull { it.extractor.sampleTime }
+                    val (cuePts, cueText) = subtitleSamples[subtitleIndex]
+                    if (nextAvPts == null || cuePts <= nextAvPts) {
+                        val textBytes = cueText.toByteArray(Charsets.UTF_8)
+                        val sample = ByteBuffer.allocate(2 + textBytes.size)
+                        sample.putShort(textBytes.size.toShort())
+                        sample.put(textBytes)
+                        sample.flip()
+                        info.offset = 0
+                        info.size = sample.remaining()
+                        info.presentationTimeUs = cuePts.coerceAtLeast(0L)
+                        info.flags = 0
+                        runCatching {
+                            muxer.writeSampleData(subtitleTrack, sample, info)
+                        }
+                        subtitleIndex++
+                        continue
+                    }
+                }
                 // Pick the source whose next sample is earliest. Sources
                 // sharing one extractor share its next sample, so only
                 // the one matching the extractor's current track can go.
