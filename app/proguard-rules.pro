@@ -5,6 +5,12 @@
 # ---- App entry points referenced from the manifest / by name ----
 -keep class com.clypzo.app.MainActivity { *; }
 -keep class com.clypzo.app.download.ClypzoDownloadService { *; }
+-keep class com.clypzo.app.notifications.ClypzoMessagingService { *; }
+
+# ---- Firebase Cloud Messaging (consumer rules ship with the library;
+# these are belt-and-braces for the service entry point) ----
+-keep class com.google.firebase.messaging.** { *; }
+-dontwarn com.google.firebase.**
 
 # ---- Subtitle / ASS parsing ----
 -keep class com.clypzo.app.subtitle.** { *; }

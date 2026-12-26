@@ -8,6 +8,7 @@ package com.clypzo.app
 import com.clypzo.app.ui.AppIcons
 
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -54,6 +55,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -90,8 +92,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.clypzo.app.data.ApiClient
 import com.clypzo.app.data.ContentSummary
 import com.clypzo.app.data.ContinueEntry
+import com.clypzo.app.notifications.NotificationPermissionEffect
+import com.clypzo.app.notifications.PushDeepLinks
+import com.clypzo.app.notifications.parsePushDeepLink
 import com.clypzo.app.download.DownloadsScreen
 import com.clypzo.app.player.PlayerScreen
 import com.clypzo.app.ui.CatalogScreen
@@ -119,7 +125,16 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Notification tap (cold start): hand the target to Compose.
+        parsePushDeepLink(intent)?.let { PushDeepLinks.offer(it) }
         setContent { ClypzoApp() }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        // Notification tap while already running (singleTop).
+        parsePushDeepLink(intent)?.let { PushDeepLinks.offer(it) }
     }
 }
 
@@ -167,6 +182,9 @@ private fun ClypzoApp() {
     }
 
     AppPingEffect()
+    // Android 13+ notification permission + FCM token registration.
+    // No-op until google-services.json is in the build.
+    NotificationPermissionEffect()
 
     CompositionLocalProvider(LocalIsTv provides tv) {
         ClypzoTheme(mode = themeMode, isTv = tv) {
@@ -180,6 +198,50 @@ private fun ClypzoApp() {
                 var detail by remember { mutableStateOf<ContentSummary?>(null) }
                 var detailResume by remember { mutableStateOf<ContinueEntry?>(null) }
                 var play by remember { mutableStateOf<PlayRequest?>(null) }
+
+                // Notification tap deep link: open the title's watch
+                // page; with an episode (or a movie) start playing it
+                // through the same resume path Continue Watching uses.
+                val pushLink by PushDeepLinks.pending.collectAsState()
+                LaunchedEffect(pushLink) {
+                    val link = pushLink ?: return@LaunchedEffect
+                    PushDeepLinks.consume(link)
+                    val summary = runCatching {
+                        ApiClient.detail(link.type, link.slug).summary
+                    }.getOrElse {
+                        // Offline / unknown slug: DetailScreen loads
+                        // (and shows its own retry) from type + slug.
+                        ContentSummary(
+                            title = link.title,
+                            slug = link.slug,
+                            token = null,
+                            type = link.type,
+                            poster = "",
+                            backdrop = "",
+                            rating = 0.0,
+                            quality = "",
+                            releaseDate = "",
+                            genres = emptyList(),
+                            status = "",
+                            languages = emptyList(),
+                        )
+                    }
+                    play = null
+                    searching = false
+                    detailResume = if (link.episode != null || link.type == "movies") {
+                        ContinueEntry(
+                            summary = summary,
+                            season = link.season,
+                            episode = link.episode,
+                            positionMs = 0L,
+                            durationMs = 0L,
+                            updatedAtMs = System.currentTimeMillis(),
+                        )
+                    } else {
+                        null
+                    }
+                    detail = summary
+                }
                 // TV rail initial focus is only for returning from the
                 // fullscreen player (which remounts the rail). On first
                 // launch the hero Watch button owns initial focus

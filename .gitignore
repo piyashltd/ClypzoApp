@@ -37,6 +37,10 @@ key.properties
 keystore.properties
 signing.properties
 
+# NOTE: app/google-services.json is NOT a secret and MUST be committed
+# once Md. creates the Firebase project, or Actions builds without FCM.
+# See FIREBASE_SETUP.md. Never commit the service-account private key.
+
 # --- Environment / secrets ---
 .env
 .env.*

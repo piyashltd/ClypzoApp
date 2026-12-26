@@ -4,6 +4,14 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Firebase activates only once Md. drops the real google-services.json
+// into app/ (see FIREBASE_SETUP.md). Without the file the plugin is not
+// applied and the build is exactly as before; the FCM code checks at
+// runtime and stays inert. With the file, this line is all it takes.
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+}
+
 android {
     namespace = "com.clypzo.app"
     compileSdk = 35
@@ -12,8 +20,8 @@ android {
         applicationId = "com.clypzo.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 16
-        versionName = "3.4"
+        versionCode = 17
+        versionName = "3.5"
     }
 
     signingConfigs {
@@ -76,6 +84,12 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     // No material-icons-extended: icons live in ui/AppIcons.kt (smaller APK/AAB).
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.4")
+
+    // Firebase Cloud Messaging (push notifications). Versions come
+    // from the Firebase BOM; the code stays inert until
+    // app/google-services.json exists (see FIREBASE_SETUP.md).
+    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+    implementation("com.google.firebase:firebase-messaging")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

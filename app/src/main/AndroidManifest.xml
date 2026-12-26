@@ -33,11 +33,14 @@
         android:usesCleartextTraffic="false"
         tools:targetApi="35">
 
+        <!-- singleTop so a notification tap while the app is running
+             arrives in onNewIntent instead of stacking a second copy. -->
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
             android:exported="true"
             android:label="@string/app_name"
+            android:launchMode="singleTop"
             android:theme="@style/Theme.Clypzo"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
@@ -45,7 +48,35 @@
                 <category android:name="android.intent.category.LAUNCHER" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
+            <!-- Push deep link: clypzo://watch?type=series&slug=x&season=1&episode=5 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="watch"
+                    android:scheme="clypzo" />
+            </intent-filter>
         </activity>
+
+        <!-- Firebase Cloud Messaging. Inert until app/google-services.json
+             is committed (see FIREBASE_SETUP.md). -->
+        <service
+            android:name=".notifications.ClypzoMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="new_releases" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_notification" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_color"
+            android:resource="@color/clypzo_accent_2" />
 
         <!-- FileProvider for the in-app update APK install. -->
         <provider
