@@ -39,9 +39,9 @@ import org.json.JSONObject
  * fetch, no crash. Once the file is in, the next build activates all
  * of it with no further code change.
  *
- * Token contract with the backend (assumed; align the backend slice
- * to this or change [TOKEN_URL]/the body keys here):
- *   POST /api/v1/notifications/fcm-token
+ * Token contract with the backend (live endpoint; body keys
+ * must stay token/deviceId/platform):
+ *   POST /api/v1/notifications/fcm/register
  *   { "token": "...", "deviceId": "...", "platform": "android" }
  * `deviceId` is the same anonymous id the app ping already sends
  * (`clypzo_app` prefs / `device_id`), so the backend can join a token
@@ -64,7 +64,7 @@ object PushNotifications {
     private const val CHANNEL_NAME = "New episodes & movies"
 
     private const val TOKEN_URL =
-        "https://api-backend1.up.railway.app/api/v1/notifications/fcm-token"
+        "https://api-backend1.up.railway.app/api/v1/notifications/fcm/register"
     private const val PREFS = "clypzo_app"
     private const val KEY_DEVICE_ID = "device_id"
     private const val KEY_FCM_TOKEN = "fcm_token"

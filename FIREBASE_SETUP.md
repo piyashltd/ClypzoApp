@@ -39,7 +39,7 @@ Backend থেকে push পাঠাতে Firebase **service account private 
 
 ## অ্যাপ যা করে (contract)
 
-- Token register: `POST /api/v1/notifications/fcm-token`
+- Token register: `POST /api/v1/notifications/fcm/register`
   body: `{ "token": "...", "deviceId": "...", "platform": "android" }`
   (`deviceId` app ping-এর একই anonymous id। Backend 2xx না দেওয়া পর্যন্ত
   প্রতি launch-এ আবার পাঠায়, তাই endpoint পরে live হলেও চলবে।)
