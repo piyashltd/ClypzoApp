@@ -199,10 +199,14 @@ private val ClypzoShapes = Shapes(
 )
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
+enum class ThemePalette(val label: String) {
+    EMERALD("Emerald"), PURPLE("Purple"), OCEAN("Ocean"), SUNSET("Sunset")
+}
 
 @Composable
 fun ClypzoTheme(
     mode: ThemeMode = ThemeMode.DARK,
+    palette: ThemePalette = ThemePalette.EMERALD,
     isTv: Boolean = false,
     content: @Composable () -> Unit,
 ) {
@@ -211,10 +215,37 @@ fun ClypzoTheme(
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
     }
-    val colors = when {
+    val baseColors = when {
         isTv && dark -> TvDarkColors
         dark -> DarkColors
         else -> LightColors
+    }
+    val colors = when (palette) {
+        ThemePalette.EMERALD -> baseColors
+        ThemePalette.PURPLE -> baseColors.copy(
+            primary = Color(0xFFB388FF), onPrimary = Color(0xFF2A0052),
+            primaryContainer = Color(0xFF4A148C), onPrimaryContainer = Color(0xFFEDE7F6),
+            background = if (dark) Color(0xFF120A1F) else baseColors.background,
+            surface = if (dark) Color(0xFF1B1230) else baseColors.surface,
+            surfaceContainer = if (dark) Color(0xFF251A3F) else baseColors.surfaceContainer,
+            surfaceContainerHigh = if (dark) Color(0xFF30224F) else baseColors.surfaceContainerHigh,
+        )
+        ThemePalette.OCEAN -> baseColors.copy(
+            primary = Color(0xFF40C4FF), onPrimary = Color(0xFF00344D),
+            primaryContainer = Color(0xFF01579B), onPrimaryContainer = Color(0xFFE1F5FE),
+            background = if (dark) Color(0xFF06121C) else baseColors.background,
+            surface = if (dark) Color(0xFF0B1D2B) else baseColors.surface,
+            surfaceContainer = if (dark) Color(0xFF102A3D) else baseColors.surfaceContainer,
+            surfaceContainerHigh = if (dark) Color(0xFF17364D) else baseColors.surfaceContainerHigh,
+        )
+        ThemePalette.SUNSET -> baseColors.copy(
+            primary = Color(0xFFFFAB40), onPrimary = Color(0xFF4A2400),
+            primaryContainer = Color(0xFF7A3B00), onPrimaryContainer = Color(0xFFFFF3E0),
+            background = if (dark) Color(0xFF1A1008) else baseColors.background,
+            surface = if (dark) Color(0xFF271A10) else baseColors.surface,
+            surfaceContainer = if (dark) Color(0xFF342416) else baseColors.surfaceContainer,
+            surfaceContainerHigh = if (dark) Color(0xFF42301E) else baseColors.surfaceContainerHigh,
+        )
     }
     // Status/navigation bars follow the app theme (not just the system
     // Day/Night), with readable icons: dark icons on light, light on dark.

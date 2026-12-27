@@ -2379,7 +2379,7 @@ fun PlayerScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(96.dp)
+                    .height(64.dp)
                     .background(
                         Brush.verticalGradient(
                             listOf(Color.Black.copy(alpha = 0.65f), Color.Transparent)
@@ -2407,14 +2407,14 @@ fun PlayerScreen(
                     Text(
                         text = currentTitle,
                         color = Color.White,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !isTv) {
-                        TextButton(
+                        IconButton(
                             onClick = {
                                 pokeControls()
                                 runCatching {
@@ -2425,8 +2425,9 @@ fun PlayerScreen(
                                     )
                                 }
                             },
+                            modifier = Modifier.tvFocusRing(CircleShape, scale = 1.08f),
                         ) {
-                            Text("PiP", color = Color.White, fontWeight = FontWeight.Bold)
+                            Icon(AppIcons.PictureInPicture, contentDescription = "Picture in picture", tint = Color.White)
                         }
                     }
                     IconButton(
@@ -2491,11 +2492,6 @@ fun PlayerScreen(
                             .size(72.dp)
                             .clip(CircleShape)
                             .background(Color.Black.copy(alpha = 0.45f))
-                            .border(
-                                width = 1.dp,
-                                color = Color.White.copy(alpha = 0.25f),
-                                shape = CircleShape,
-                            )
                             .tvFocusRing(CircleShape, scale = 1.08f),
                     ) {
                         Icon(
@@ -2556,11 +2552,6 @@ fun PlayerScreen(
                     .padding(bottom = 148.dp)
                     .clip(RoundedCornerShape(50))
                     .background(Color.Black.copy(alpha = 0.65f))
-                    .border(
-                        width = 1.dp,
-                        color = TvFocusRingColor.copy(alpha = 0.7f),
-                        shape = RoundedCornerShape(50),
-                    )
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2735,11 +2726,6 @@ fun PlayerScreen(
                                 .size(40.dp)
                                 .clip(CircleShape)
                                 .background(Color.Black.copy(alpha = 0.45f))
-                                .border(
-                                    width = 1.dp,
-                                    color = Color.White.copy(alpha = 0.2f),
-                                    shape = CircleShape,
-                                )
                                 .tvFocusRing(CircleShape, scale = 1.08f),
                         ) {
                             Icon(
@@ -2910,11 +2896,6 @@ fun PlayerScreen(
                                 .size(40.dp)
                                 .clip(CircleShape)
                                 .background(Color.Black.copy(alpha = 0.45f))
-                                .border(
-                                    width = 1.dp,
-                                    color = Color.White.copy(alpha = 0.2f),
-                                    shape = CircleShape,
-                                )
                                 .tvFocusRing(CircleShape, scale = 1.08f),
                         ) {
                             Icon(
@@ -3069,11 +3050,6 @@ fun PlayerScreen(
                     .size(52.dp)
                     .clip(CircleShape)
                     .background(Color.Black.copy(alpha = 0.45f))
-                    .border(
-                        width = 1.dp,
-                        color = Color.White.copy(alpha = 0.25f),
-                        shape = CircleShape,
-                    )
                     .tvFocusRing(CircleShape, scale = 1.08f),
             ) {
                 Icon(
@@ -3349,6 +3325,7 @@ fun InlineWatchPlayer(
     player: ExoPlayer,
     onFullscreen: () -> Unit,
     modifier: Modifier = Modifier,
+    displayTitle: String? = null,
     /** Clean content title for subtitle manifest lookup. */
     subtitleTitle: String? = null,
     /** Admin-bound subtitles.json key; wins over the title-derived key. */
@@ -3920,6 +3897,17 @@ fun InlineWatchPlayer(
 
         val showControls = controlsVisible && errorMessage == null
 
+        if (showControls && !displayTitle.isNullOrBlank()) {
+            Box(
+                Modifier.align(Alignment.TopStart).fillMaxWidth().height(48.dp)
+                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha=0.55f), Color.Transparent)))
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Text(displayTitle, color = Color.White, style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+
         // Center play/pause (with buffering ring), shown with controls or
         // whenever playback is paused/ended so the state is obvious.
         if (showControls || !isPlaying) {
@@ -3946,11 +3934,6 @@ fun InlineWatchPlayer(
                         .size(60.dp)
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.45f))
-                        .border(
-                            width = 1.dp,
-                            color = Color.White.copy(alpha = 0.25f),
-                            shape = CircleShape,
-                        )
                         .tvFocusRing(CircleShape, scale = 1.08f),
                 ) {
                     Icon(
@@ -4630,11 +4613,6 @@ private fun ValueChip(
             )
             .clip(RoundedCornerShape(50))
             .background(Color.Black.copy(alpha = 0.45f))
-            .border(
-                width = 1.dp,
-                color = Color.White.copy(alpha = 0.2f),
-                shape = RoundedCornerShape(50),
-            )
             .tvFocusRing(RoundedCornerShape(50), scale = 1.05f)
             .clickable { onClick() }
             .padding(horizontal = 11.dp, vertical = 7.dp),
@@ -5128,10 +5106,12 @@ private fun createMediaSource(
         // Offline: same SimpleCache the DownloadManager wrote to.
         streamUrl = DownloadRepository.get(context).downloadedUriFor(downloadId)
             ?: m3u8Url
+        // Cache-only offline playback: upstream HTTP made completed
+        // downloads fail/stall when network was weak or playlist URL
+        // rotated, even though every segment was already cached.
         dataSourceFactory = CacheDataSource.Factory()
             .setCache(DownloadEngine.downloadCache(context))
-            .setUpstreamDataSourceFactory(httpFactory)
-            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+            .setCacheWriteDataSinkFactory(null)
     } else {
         streamUrl = m3u8Url
         dataSourceFactory = httpFactory

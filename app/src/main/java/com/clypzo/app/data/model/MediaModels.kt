@@ -71,8 +71,6 @@ data class EpisodeDto(
     @SerializedName("runtime_minutes") val runtimeMinutes: Double? = null,
     @SerializedName("runtime") val runtime: Double? = null,
     @SerializedName("m3u8_url") val m3u8Url: String? = null,
-    @SerializedName("embed_url") val embedUrl: String? = null,
-    @SerializedName("embedUrl") val embedUrlCamel: String? = null,
     @SerializedName("is_new") val isNew: Boolean? = null,
 ) {
     fun toEpisode(): Episode? {
@@ -89,7 +87,6 @@ data class EpisodeDto(
             title = title.orEmpty(),
             duration = durationText,
             m3u8Url = m3u8Url.orEmpty(),
-            embedUrl = embedUrl?.takeIf { it.isNotBlank() } ?: embedUrlCamel.orEmpty(),
             isNew = isNew ?: false,
         )
     }
@@ -131,9 +128,6 @@ data class ContentDto(
     @SerializedName("screenshots") val screenshots: List<String>? = null,
     @SerializedName("cast") val cast: List<CastDto>? = null,
     @SerializedName("movie_m3u8_url") val movieM3u8Url: String? = null,
-    @SerializedName("movie_embed_url") val movieEmbedUrl: String? = null,
-    @SerializedName("embed_url") val embedUrl: String? = null,
-    @SerializedName("movieEmbedUrl") val movieEmbedUrlCamel: String? = null,
     @SerializedName("episodes") val episodes: List<EpisodeDto>? = null,
 ) {
     private fun clean(value: String?): String =
@@ -172,8 +166,6 @@ data class ContentDto(
             screenshots = cleanList(screenshots),
             cast = cast.orEmpty().mapNotNull { it.toCastMember() },
             movieM3u8Url = clean(movieM3u8Url),
-            movieEmbedUrl = clean(movieEmbedUrl).ifBlank { clean(embedUrl) }
-                .ifBlank { clean(movieEmbedUrlCamel) },
             subtitleKey = resolvedSubtitleKey,
             episodes = episodes.orEmpty().mapNotNull { it.toEpisode() },
             related = related,

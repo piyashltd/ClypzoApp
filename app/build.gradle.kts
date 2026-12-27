@@ -21,8 +21,8 @@ android {
         applicationId = "com.clypzo.app"
         minSdk = 21
         targetSdk = 35
-        versionCode = 18
-        versionName = "3.6"
+        versionCode = 19
+        versionName = "3.7"
     }
 
     signingConfigs {

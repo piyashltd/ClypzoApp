@@ -42,7 +42,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -494,12 +494,6 @@ fun DownloadSheet(
                     if (checked) MaterialTheme.colorScheme.primary
                     else MaterialTheme.colorScheme.surfaceVariant
                 )
-                .border(
-                    1.5.dp,
-                    if (checked) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.outline,
-                    CircleShape,
-                )
                 .alpha(if (enabled) 1f else 0.5f),
         ) {
             if (checked) {
@@ -549,12 +543,6 @@ fun DownloadSheet(
                     .background(
                         if (selectedRow) MaterialTheme.colorScheme.primary
                         else MaterialTheme.colorScheme.surfaceVariant
-                    )
-                    .border(
-                        1.5.dp,
-                        if (selectedRow) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.outline,
-                        CircleShape,
                     ),
             ) {
                 if (selectedRow) {
@@ -612,7 +600,7 @@ fun DownloadSheet(
                     )
                     if (seasons.size > 1) {
                         Box {
-                            OutlinedButton(
+                            FilledTonalButton(
                                 onClick = { seasonMenuOpen = true },
                                 modifier = Modifier.tvFocusRing(cornerRadius = 28.dp, focusedScale = 1.05f),
                             ) {
@@ -693,16 +681,15 @@ fun DownloadSheet(
                         ) {
                             CircleTick(checked || entry?.state == STATE_COMPLETED, !locked)
                             Spacer(Modifier.width(14.dp))
-                            AsyncImage(
-                                model = thumb.ifBlank { null },
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .width(if (isTv) 160.dp else 112.dp)
-                                    .aspectRatio(16f / 9f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.width(if (isTv) 72.dp else 56.dp).height(if (isTv) 56.dp else 44.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh)
+                            ) {
+                                Text("E${template.episode ?: 0}", fontWeight = FontWeight.Bold,
+                                    color = if (checked) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
+                            }
                             Spacer(Modifier.width(14.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(
@@ -809,16 +796,6 @@ fun DownloadSheet(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    AsyncImage(
-                        model = thumb.ifBlank { null },
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .width(if (isTv) 96.dp else 72.dp)
-                            .aspectRatio(16f / 9f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant),
-                    )
                 }
 
                 if (isMovie && movieLocked) {

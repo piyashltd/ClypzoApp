@@ -615,6 +615,10 @@ class DownloadRepository private constructor(context: Context) {
      * not downloaded.
      */
     internal fun downloadedUriFor(id: String): String? {
+        // Media3 persisted request is authoritative (exact downloaded URI),
+        // metadata is fallback for legacy entries.
+        runCatching { manager.downloadIndex.getDownload(id)?.request?.uri?.toString() }
+            .getOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
         val request = synchronized(metadata) { metadata[id] } ?: return null
         return if (request.downloadedViaMaster) {
             request.m3u8Url

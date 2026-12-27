@@ -51,7 +51,6 @@ object SampleCatalog {
             screenshots = listOf(backdrop),
             cast = emptyList(),
             movieM3u8Url = streamUrl,
-            movieEmbedUrl = "",
             subtitleKey = "",
             episodes = emptyList(),
             related = items.filter { it.id != id }.map { it.toSummary() },

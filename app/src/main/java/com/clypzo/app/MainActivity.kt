@@ -49,7 +49,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Scaffold
@@ -117,6 +118,7 @@ import com.clypzo.app.ui.theme.ClypzoAccent
 import com.clypzo.app.ui.theme.ClypzoAccent2
 import com.clypzo.app.ui.theme.ClypzoTheme
 import com.clypzo.app.ui.theme.ThemeMode
+import com.clypzo.app.ui.theme.ThemePalette
 import com.clypzo.app.ui.tvInitialFocus
 import com.clypzo.app.update.AppPingEffect
 import com.clypzo.app.update.UpdateGate
@@ -185,14 +187,17 @@ private fun ClypzoApp() {
         )
     }
 
-    ApiClient.baseUrl = prefs.getString("api_base_url", ApiClient.DEFAULT_BASE_URL) ?: ApiClient.DEFAULT_BASE_URL
+    ApiClient.baseUrl = ApiClient.DEFAULT_BASE_URL
+    var themePalette by remember {
+        mutableStateOf(runCatching { ThemePalette.valueOf(prefs.getString("theme_palette", "EMERALD") ?: "EMERALD") }.getOrDefault(ThemePalette.EMERALD))
+    }
     AppPingEffect()
     // Android 13+ notification permission + FCM token registration.
     // No-op until google-services.json is in the build.
     NotificationPermissionEffect()
 
     CompositionLocalProvider(LocalIsTv provides tv) {
-        ClypzoTheme(mode = themeMode, isTv = tv) {
+        ClypzoTheme(mode = themeMode, palette = themePalette, isTv = tv) {
             Surface(
                 modifier = Modifier.fillMaxSize(),
                 color = MaterialTheme.colorScheme.background,
@@ -204,7 +209,13 @@ private fun ClypzoApp() {
                 var detailResume by remember { mutableStateOf<ContinueEntry?>(null) }
                 var play by remember { mutableStateOf<PlayRequest?>(null) }
                 var showSettings by remember { mutableStateOf(false) }
-                if (showSettings) SettingsDialog(onDismiss = { showSettings = false })
+                if (showSettings) SettingsDialog(
+                    themeMode = themeMode,
+                    themePalette = themePalette,
+                    onThemeMode = { themeMode = it; prefs.edit().putString("theme_mode", it.name).apply() },
+                    onThemePalette = { themePalette = it; prefs.edit().putString("theme_palette", it.name).apply() },
+                    onDismiss = { showSettings = false },
+                )
 
                 // Notification tap deep link: open the title's watch
                 // page; with an episode (or a movie) start playing it
@@ -631,31 +642,58 @@ private fun ClypzoApp() {
 }
 
 @Composable
-private fun SettingsDialog(onDismiss: () -> Unit) {
+private fun SettingsDialog(
+    themeMode: ThemeMode,
+    themePalette: ThemePalette,
+    onThemeMode: (ThemeMode) -> Unit,
+    onThemePalette: (ThemePalette) -> Unit,
+    onDismiss: () -> Unit,
+) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("clypzo_app", Context.MODE_PRIVATE) }
-    var apiUrl by remember { mutableStateOf(prefs.getString("api_base_url", ApiClient.DEFAULT_BASE_URL) ?: ApiClient.DEFAULT_BASE_URL) }
     var quality by remember { mutableStateOf(prefs.getString("default_quality", "Auto") ?: "Auto") }
     var wifiOnly by remember { mutableStateOf(prefs.getBoolean("wifi_only_download", false)) }
     var autoPlayNext by remember { mutableStateOf(prefs.getBoolean("auto_play_next", true)) }
+    val playerPrefs = remember { context.getSharedPreferences("clypzo_player", Context.MODE_PRIVATE) }
+    var subtitleSize by remember { mutableStateOf(playerPrefs.getString("subtitle_size", "MEDIUM") ?: "MEDIUM") }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Settings") },
         text = {
-            Column {
-                OutlinedTextField(
-                    value = apiUrl,
-                    onValueChange = { apiUrl = it },
-                    label = { Text("API base URL") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("Theme layout", fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
+                    ThemePalette.entries.forEach { option ->
+                        TextButton(onClick = { onThemePalette(option) }) {
+                            Text(option.label, fontWeight = if (themePalette == option) FontWeight.Black else FontWeight.Normal)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("Appearance", fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
+                    listOf(ThemeMode.DARK to "Dark", ThemeMode.LIGHT to "Light", ThemeMode.SYSTEM to "System").forEach { (mode, label) ->
+                        TextButton(onClick = { onThemeMode(mode) }) {
+                            Text(label, fontWeight = if (themeMode == mode) FontWeight.Black else FontWeight.Normal)
+                        }
+                    }
+                }
                 Spacer(Modifier.height(12.dp))
                 Text("Default quality", fontWeight = FontWeight.Bold)
                 Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
                     listOf("Auto", "360p", "480p", "720p", "1080p").forEach { option ->
                         TextButton(onClick = { quality = option }) {
                             Text(option, fontWeight = if (quality == option) FontWeight.Black else FontWeight.Normal)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("Subtitle size", fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
+                    listOf("SMALL" to "Small", "MEDIUM" to "Medium", "LARGE" to "Large").forEach { (value, label) ->
+                        TextButton(onClick = { subtitleSize = value }) {
+                            Text(label, fontWeight = if (subtitleSize == value) FontWeight.Black else FontWeight.Normal)
                         }
                     }
                 }
@@ -671,13 +709,12 @@ private fun SettingsDialog(onDismiss: () -> Unit) {
         },
         confirmButton = {
             TextButton(onClick = {
-                ApiClient.baseUrl = apiUrl
                 prefs.edit()
-                    .putString("api_base_url", ApiClient.baseUrl)
                     .putString("default_quality", quality)
                     .putBoolean("wifi_only_download", wifiOnly)
                     .putBoolean("auto_play_next", autoPlayNext)
                     .apply()
+                playerPrefs.edit().putString("subtitle_size", subtitleSize).apply()
                 onDismiss()
             }) { Text("Save") }
         },

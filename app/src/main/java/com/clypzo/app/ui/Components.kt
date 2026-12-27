@@ -144,11 +144,14 @@ fun ShimmerBox(
     } else if (isTv) {
         base = lerp(scheme.surfaceContainerHigh, scheme.primary, 0.04f)
         highlight = lerp(scheme.surfaceContainerLow, scheme.primary, 0.03f)
+    } else if (darkTheme) {
+        base = scheme.surfaceContainerHigh
+        highlight = scheme.surfaceContainerHighest
     } else {
         base = scheme.surfaceVariant
-        highlight = scheme.surfaceContainerHighest
+        highlight = scheme.surfaceContainerLow
     }
-    val width = size.width.toFloat().coerceAtLeast(1f)
+    val width = size.width.toFloat().takeIf { it > 0f } ?: 600f
     val startX = -width + progress * 2f * width
     val brush = if (isTv) {
         // Narrow highlight band: most of the box stays at the dark base

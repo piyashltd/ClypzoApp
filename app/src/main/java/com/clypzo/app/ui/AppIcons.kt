@@ -112,6 +112,16 @@ object AppIcons {
             close()
         }.also { _ArrowBack = it }
 
+    private var _PictureInPicture: ImageVector? = null
+    val PictureInPicture: ImageVector
+        get() = _PictureInPicture ?: icon("PictureInPicture", evenOdd = true) {
+            moveTo(19.0f, 7.0f); horizontalLineTo(5.0f); curveToRelative(-1.1f,0f,-2f,0.9f,-2f,2f)
+            verticalLineToRelative(6f); curveToRelative(0f,1.1f,0.9f,2f,2f,2f); horizontalLineToRelative(14f)
+            curveToRelative(1.1f,0f,2f,-0.9f,2f,-2f); verticalLineTo(9f); curveToRelative(0f,-1.1f,-0.9f,-2f,-2f,-2f)
+            close(); moveTo(19.0f,15.0f); horizontalLineTo(13.0f); verticalLineTo(11.0f)
+            horizontalLineToRelative(6f); verticalLineToRelative(4f); close()
+        }.also { _PictureInPicture = it }
+
     private var _Tv: ImageVector? = null
     val Tv: ImageVector
         get() = _Tv ?: icon("Tv", evenOdd = true) {

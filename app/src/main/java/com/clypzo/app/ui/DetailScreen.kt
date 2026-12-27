@@ -6,9 +6,6 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
-import android.webkit.WebChromeClient
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -52,7 +49,7 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SnackbarHostState
@@ -99,7 +96,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.clypzo.app.data.ApiClient
@@ -287,7 +283,7 @@ fun DetailScreen(
         mutableStateOf(cachedDetail)
     }
     var season by remember(summary.type, summary.id) {
-        mutableIntStateOf(cachedDetail?.seasons?.firstOrNull() ?: 1)
+        mutableIntStateOf(cachedDetail?.defaultEpisode?.season ?: cachedDetail?.seasons?.firstOrNull() ?: 1)
     }
     var pending by remember { mutableStateOf<PendingDownload?>(null) }
 
@@ -314,9 +310,12 @@ fun DetailScreen(
             val loaded = ApiClient.detail(summary.type, summary.id)
             DetailCache.put(loaded)
             detail = loaded
-            // Do not clobber the season restored from fullscreen playback.
-            if (season !in loaded.seasons) {
-                season = loaded.seasons.firstOrNull() ?: 1
+            // Fresh load opens ongoing titles at the latest season;
+            // cached/restore/resume season is preserved by DetailContent.
+            if (cachedDetail == null && initialResume == null) {
+                season = loaded.defaultEpisode?.season ?: loaded.seasons.firstOrNull() ?: 1
+            } else if (season !in loaded.seasons) {
+                season = loaded.defaultEpisode?.season ?: loaded.seasons.firstOrNull() ?: 1
             }
         } catch (e: Exception) {
             if (detail == null) {
@@ -442,8 +441,6 @@ private fun DetailContent(
     // through PlayerHandoff. Seed the inline player from it, then consume it.
     val restore = remember(item.id) { PlayerHandoff.peekReturn(item.id) }
     var selectedEpisode by remember(item.id) { mutableStateOf<Episode?>(null) }
-    var server2 by remember(item.id) { mutableStateOf(false) }
-    var embedUrl by remember(item.id) { mutableStateOf("") }
     var infoSection by remember(item.id) { mutableStateOf<String?>(null) }
     var watchlisted by remember(item.id) { mutableStateOf(false) }
 
@@ -820,29 +817,6 @@ private fun DetailContent(
         scope.launch { listState.animateScrollToItem(0) }
     }
 
-    fun playEmbed(episode: Episode?) {
-        val url = episode?.embedUrl?.takeIf { it.isNotBlank() }
-            ?: if (detail.isMovie) detail.movieEmbedUrl else ""
-        if (url.isBlank()) return
-        selectedEpisode = episode
-        inlineTitle = if (episode == null) item.title else
-            "${item.title} S%02d E%02d".format(Locale.US, episode.season, episode.number)
-        inlinePlayer.pause()
-        embedUrl = url
-        server2 = true
-        scope.launch { listState.animateScrollToItem(0) }
-    }
-
-    fun selectServer(useEmbed: Boolean) {
-        server2 = useEmbed
-        if (useEmbed) {
-            val target = selectedEpisode?.takeIf { it.embedUrl.isNotBlank() }
-                ?: detail.episodes.firstOrNull { it.season == season && it.embedUrl.isNotBlank() }
-            playEmbed(if (detail.isMovie) null else target)
-        } else {
-            embedUrl = ""
-        }
-    }
 
     // Continue Watching: opening from the Home row resumes playback
     // straight away (fullscreen on TV, inline on phone) at the saved
@@ -860,7 +834,7 @@ private fun DetailContent(
             val episode = detail.episodes.firstOrNull {
                 it.season == resume.season && it.number == resume.episode &&
                     it.m3u8Url.isNotBlank()
-            } ?: detail.episodes.firstOrNull { it.m3u8Url.isNotBlank() }
+            } ?: detail.defaultEpisode
             if (episode != null) {
                 if (season != episode.season) onSeason(episode.season)
                 playEpisode(episode, startPositionMs = resume.positionMs)
@@ -892,7 +866,7 @@ private fun DetailContent(
         }
     }
 
-    val firstPlayable = episodes.firstOrNull { it.m3u8Url.isNotBlank() }
+    val firstPlayable = detail.defaultEpisode
     // Backdrop fallback chain: the API backdrop, then the first
     // screenshot (admin keeps the backdrop screenshot first), then the
     // last screenshot, then the poster. A broken/expired backdrop URL
@@ -940,9 +914,7 @@ private fun DetailContent(
                     )
                     .background(Color.Black)
             ) {
-                if (server2 && embedUrl.isNotBlank()) {
-                    EmbedWebPlayer(url = embedUrl, modifier = Modifier.fillMaxSize())
-                } else if (inlineUrl == null) {
+                if (inlineUrl == null) {
                     ShimmerBox(shimmerBrush, Modifier.fillMaxSize())
                     val backdropUrl = backdropCandidates
                         .getOrNull(backdropIndex)
@@ -978,12 +950,218 @@ private fun DetailContent(
                         player = inlinePlayer,
                         onFullscreen = { openFullscreen() },
                         modifier = Modifier.fillMaxSize(),
+                        displayTitle = inlineTitle,
                         subtitleTitle = item.title,
                         subtitleKey = boundSubtitleKey,
                         season = selectedEpisode?.season,
                         episode = selectedEpisode?.number,
                         isMovie = detail.isMovie,
                     )
+                }
+            }
+        }
+        // ---- Episodes: grid only, no duplicate list ----
+        if (!detail.isMovie) {
+            item {
+                Column(Modifier.padding(horizontal = hPad)) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            "Episodes",
+                            style = if (isTv) {
+                                MaterialTheme.typography.titleLarge
+                            } else {
+                                MaterialTheme.typography.titleMedium
+                            },
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (detail.seasons.isNotEmpty()) {
+                            Box {
+                                FilledTonalButton(
+                                    onClick = { seasonMenuOpen = true },
+                                    modifier = Modifier
+                                        .then(
+                                            if (isTv) Modifier.height(56.dp)
+                                            else Modifier
+                                        )
+                                        .focusRequester(seasonFocus)
+                                        .then(trackFocus("season"))
+                                        .tvWhiteFocusBorder(
+                                            cornerRadius = 28.dp,
+                                            focusedScale = 1.05f,
+                                        ),
+                                ) {
+                                    Text(
+                                        "Season $season",
+                                        style = if (isTv) {
+                                            MaterialTheme.typography.titleMedium
+                                        } else {
+                                            MaterialTheme.typography.labelLarge
+                                        },
+                                    )
+                                    Icon(
+                                        AppIcons.ArrowDropDown,
+                                        contentDescription = "Select season",
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = seasonMenuOpen,
+                                    onDismissRequest = { seasonMenuOpen = false },
+                                    modifier = if (isTv) {
+                                        Modifier
+                                            .width(280.dp)
+                                            .background(Color(0xFF142326))
+                                    } else {
+                                        Modifier
+                                    },
+                                ) {
+                                    detail.seasons.forEach { s ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    "Season $s",
+                                                    style = if (isTv) {
+                                                        MaterialTheme.typography.titleMedium
+                                                    } else {
+                                                        MaterialTheme.typography.bodyLarge
+                                                    },
+                                                    color = if (isTv) {
+                                                        Color.White
+                                                    } else {
+                                                        Color.Unspecified
+                                                    },
+                                                )
+                                            },
+                                            leadingIcon = if (s == season) {
+                                                {
+                                                    Icon(
+                                                        AppIcons.Check,
+                                                        contentDescription = null,
+                                                    )
+                                                }
+                                            } else {
+                                                null
+                                            },
+                                            onClick = {
+                                                onSeason(s)
+                                                seasonMenuOpen = false
+                                            },
+                                            modifier = Modifier
+                                                .then(
+                                                    if (isTv) Modifier.height(56.dp)
+                                                    else Modifier
+                                                )
+                                                .focusRequester(
+                                                    seasonItemFocus.getOrPut(s) {
+                                                        FocusRequester()
+                                                    }
+                                                )
+                                                .tvWhiteFocusBorder(
+                                                    cornerRadius = 8.dp,
+                                                    focusedScale = 1.02f,
+                                                ),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
+            if (episodes.isEmpty()) {
+                item {
+                    Text(
+                        "No episodes yet.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = hPad, vertical = 12.dp),
+                    )
+                }
+            } else {
+                item {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(if (isTv) 12.dp else 8.dp),
+                        contentPadding = PaddingValues(horizontal = hPad, vertical = if (isTv) 10.dp else 4.dp),
+                        modifier = Modifier.fillMaxWidth().tvFocusRestorer(),
+                    ) {
+                        items(if (detail.isOngoing) episodes.asReversed() else episodes, key = { "${it.season}-${it.number}" }) { episode ->
+                            val available = episode.m3u8Url.isNotBlank()
+                            val isSelected = selectedEpisode?.season == episode.season &&
+                                selectedEpisode?.number == episode.number
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .width(if (isTv) 92.dp else 64.dp)
+                                    .height(if (isTv) 64.dp else 52.dp)
+                                    .focusRequester(
+                                        episodeFocus.getOrPut("${episode.season}-${episode.number}") {
+                                            FocusRequester()
+                                        }
+                                    )
+                                    .then(trackFocus("episode:${episode.season}:${episode.number}"))
+                                    .tvWhiteFocusBorder(cornerRadius = 14.dp, focusedScale = 1.06f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(
+                                        when {
+                                            isSelected -> MaterialTheme.colorScheme.primary
+                                            available -> MaterialTheme.colorScheme.surfaceContainerHigh
+                                            else -> MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.45f)
+                                        }
+                                    )
+                                    .clickable(enabled = available) {
+                                        playEpisode(episode)
+                                    },
+                            ) {
+                                Text(
+                                    "E${episode.number}",
+                                    style = if (isTv) MaterialTheme.typography.titleLarge
+                                    else MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = when {
+                                        isSelected -> MaterialTheme.colorScheme.onPrimary
+                                        available -> MaterialTheme.colorScheme.onSurface
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                                if (episode.isNew) {
+                                    Box(
+                                        Modifier
+                                            .align(Alignment.TopStart)
+                                            .padding(5.dp)
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primary)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                item {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = hPad, vertical = 4.dp),
+                    ) {
+                        Text(
+                            if (isTv) {
+                                "Select an episode to play"
+                            } else {
+                                "Tap an episode to play"
+                            },
+                            style = if (isTv) {
+                                MaterialTheme.typography.bodyMedium
+                            } else {
+                                MaterialTheme.typography.bodySmall
+                            },
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
         }
@@ -1133,12 +1311,6 @@ private fun DetailContent(
                                         MaterialTheme.colorScheme.primary
                                             .copy(alpha = 0.14f)
                                     )
-                                    .border(
-                                        width = 1.dp,
-                                        color = MaterialTheme.colorScheme.primary
-                                            .copy(alpha = 0.28f),
-                                        shape = CircleShape,
-                                    )
                                     .padding(
                                         horizontal = if (isTv) 16.dp else 12.dp,
                                         vertical = if (isTv) 9.dp else 7.dp,
@@ -1172,24 +1344,16 @@ private fun DetailContent(
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Button(
                         onClick = {
-                            if (server2) {
-                                val target = selectedEpisode?.takeIf {
-                                    it.season == season && it.embedUrl.isNotBlank()
-                                } ?: episodes.firstOrNull { it.embedUrl.isNotBlank() }
-                                playEmbed(if (detail.isMovie) null else target)
-                            } else if (detail.isMovie) {
+                            if (detail.isMovie) {
                                 playMovie()
                             } else {
                                 val target = selectedEpisode?.takeIf {
-                                    it.season == season && it.m3u8Url.isNotBlank()
+                                    it.m3u8Url.isNotBlank()
                                 } ?: firstPlayable
                                 if (target != null) playEpisode(target)
                             }
                         },
-                        enabled = if (server2) {
-                            if (detail.isMovie) detail.movieEmbedUrl.isNotBlank()
-                            else episodes.any { it.embedUrl.isNotBlank() }
-                        } else if (detail.isMovie) {
+                        enabled = if (detail.isMovie) {
                             detail.movieM3u8Url.isNotBlank()
                         } else {
                             firstPlayable != null
@@ -1214,8 +1378,7 @@ private fun DetailContent(
                             modifier = Modifier.size(if (isTv) 28.dp else 24.dp),
                         )
                         Spacer(Modifier.width(8.dp))
-                        val watchTarget = selectedEpisode?.takeIf { it.season == season }
-                            ?: firstPlayable
+                        val watchTarget = selectedEpisode ?: firstPlayable
                         Text(
                             if (detail.isMovie || watchTarget == null) {
                                 "Play"
@@ -1265,46 +1428,6 @@ private fun DetailContent(
                         }
                     }
                 }
-                Spacer(Modifier.height(14.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    listOf(false to "Server 1", true to "Server 2 Embed").forEach { (embed, label) ->
-                        val selected = server2 == embed
-                        val hasSource = if (!embed) {
-                            if (detail.isMovie) detail.movieM3u8Url.isNotBlank()
-                            else episodes.any { it.m3u8Url.isNotBlank() }
-                        } else {
-                            if (detail.isMovie) detail.movieEmbedUrl.isNotBlank()
-                            else episodes.any { it.embedUrl.isNotBlank() }
-                        }
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(if (isTv) 52.dp else 44.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(
-                                    if (selected) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.surfaceContainerHigh
-                                )
-                                .clickable(enabled = hasSource) { selectServer(embed) }
-                                .tvWhiteFocusBorder(cornerRadius = 999.dp, focusedScale = 1.03f),
-                        ) {
-                            Text(
-                                label,
-                                color = when {
-                                    selected -> MaterialTheme.colorScheme.onPrimary
-                                    hasSource -> MaterialTheme.colorScheme.onSurface
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                fontWeight = FontWeight.Bold,
-                                style = MaterialTheme.typography.labelLarge,
-                            )
-                        }
-                    }
-                }
                 Spacer(Modifier.height(10.dp))
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1348,7 +1471,7 @@ private fun DetailContent(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    OutlinedButton(
+                    FilledTonalButton(
                         onClick = {
                             scope.launch {
                                 watchlisted = runCatching {
@@ -1359,10 +1482,8 @@ private fun DetailContent(
                         modifier = Modifier.weight(1f).tvWhiteFocusBorder(cornerRadius = 12.dp),
                     ) { Text(if (watchlisted) "✓ My List" else "+ My List") }
                     if (detail.trailerUrl.isNotBlank()) {
-                        OutlinedButton(
+                        FilledTonalButton(
                             onClick = {
-                                server2 = false
-                                embedUrl = ""
                                 inlineTitle = "${item.title} Trailer"
                                 inlineUrl = detail.trailerUrl
                                 scope.launch { listState.animateScrollToItem(0) }
@@ -1370,7 +1491,7 @@ private fun DetailContent(
                             modifier = Modifier.weight(1f).tvWhiteFocusBorder(cornerRadius = 12.dp),
                         ) { Text("Trailer") }
                     }
-                    OutlinedButton(
+                    FilledTonalButton(
                         onClick = {
                             val share = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
@@ -1387,7 +1508,7 @@ private fun DetailContent(
                         modifier = Modifier.weight(1f).tvWhiteFocusBorder(cornerRadius = 12.dp),
                     ) { Text("Share") }
                 }
-                if (detail.isMovie && detail.movieM3u8Url.isBlank() && detail.movieEmbedUrl.isBlank()) {
+                if (detail.isMovie && detail.movieM3u8Url.isBlank()) {
                     Spacer(Modifier.height(8.dp))
                     Text(
                         "Stream not available yet.",
@@ -1474,217 +1595,6 @@ private fun DetailContent(
                                 }
                             }
                         }
-                    }
-                }
-            }
-        }
-        // ---- Episodes: grid only, no duplicate list ----
-        if (!detail.isMovie) {
-            item {
-                Column(Modifier.padding(horizontal = hPad)) {
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            "Episodes",
-                            style = if (isTv) {
-                                MaterialTheme.typography.titleLarge
-                            } else {
-                                MaterialTheme.typography.titleMedium
-                            },
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (detail.seasons.isNotEmpty()) {
-                            Box {
-                                OutlinedButton(
-                                    onClick = { seasonMenuOpen = true },
-                                    modifier = Modifier
-                                        .then(
-                                            if (isTv) Modifier.height(56.dp)
-                                            else Modifier
-                                        )
-                                        .focusRequester(seasonFocus)
-                                        .then(trackFocus("season"))
-                                        .tvWhiteFocusBorder(
-                                            cornerRadius = 28.dp,
-                                            focusedScale = 1.05f,
-                                        ),
-                                ) {
-                                    Text(
-                                        "Season $season",
-                                        style = if (isTv) {
-                                            MaterialTheme.typography.titleMedium
-                                        } else {
-                                            MaterialTheme.typography.labelLarge
-                                        },
-                                    )
-                                    Icon(
-                                        AppIcons.ArrowDropDown,
-                                        contentDescription = "Select season",
-                                    )
-                                }
-                                DropdownMenu(
-                                    expanded = seasonMenuOpen,
-                                    onDismissRequest = { seasonMenuOpen = false },
-                                    modifier = if (isTv) {
-                                        Modifier
-                                            .width(280.dp)
-                                            .background(Color(0xFF142326))
-                                    } else {
-                                        Modifier
-                                    },
-                                ) {
-                                    detail.seasons.forEach { s ->
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    "Season $s",
-                                                    style = if (isTv) {
-                                                        MaterialTheme.typography.titleMedium
-                                                    } else {
-                                                        MaterialTheme.typography.bodyLarge
-                                                    },
-                                                    color = if (isTv) {
-                                                        Color.White
-                                                    } else {
-                                                        Color.Unspecified
-                                                    },
-                                                )
-                                            },
-                                            leadingIcon = if (s == season) {
-                                                {
-                                                    Icon(
-                                                        AppIcons.Check,
-                                                        contentDescription = null,
-                                                    )
-                                                }
-                                            } else {
-                                                null
-                                            },
-                                            onClick = {
-                                                onSeason(s)
-                                                seasonMenuOpen = false
-                                            },
-                                            modifier = Modifier
-                                                .then(
-                                                    if (isTv) Modifier.height(56.dp)
-                                                    else Modifier
-                                                )
-                                                .focusRequester(
-                                                    seasonItemFocus.getOrPut(s) {
-                                                        FocusRequester()
-                                                    }
-                                                )
-                                                .tvWhiteFocusBorder(
-                                                    cornerRadius = 8.dp,
-                                                    focusedScale = 1.02f,
-                                                ),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                }
-            }
-            if (episodes.isEmpty()) {
-                item {
-                    Text(
-                        "No episodes yet.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = hPad, vertical = 12.dp),
-                    )
-                }
-            } else {
-                item {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(if (isTv) 12.dp else 8.dp),
-                        contentPadding = PaddingValues(horizontal = hPad, vertical = if (isTv) 10.dp else 4.dp),
-                        modifier = Modifier.fillMaxWidth().tvFocusRestorer(),
-                    ) {
-                        items(episodes, key = { "${it.season}-${it.number}" }) { episode ->
-                            val available = episode.m3u8Url.isNotBlank() || episode.embedUrl.isNotBlank()
-                            val isSelected = selectedEpisode?.season == episode.season &&
-                                selectedEpisode?.number == episode.number
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .width(if (isTv) 92.dp else 64.dp)
-                                    .height(if (isTv) 64.dp else 52.dp)
-                                    .focusRequester(
-                                        episodeFocus.getOrPut("${episode.season}-${episode.number}") {
-                                            FocusRequester()
-                                        }
-                                    )
-                                    .then(trackFocus("episode:${episode.season}:${episode.number}"))
-                                    .tvWhiteFocusBorder(cornerRadius = 14.dp, focusedScale = 1.06f)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(
-                                        when {
-                                            isSelected -> MaterialTheme.colorScheme.primary
-                                            available -> MaterialTheme.colorScheme.surfaceContainerHigh
-                                            else -> MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.45f)
-                                        }
-                                    )
-                                    .clickable(enabled = available) {
-                                        if (server2 && episode.embedUrl.isNotBlank()) {
-                                            playEmbed(episode)
-                                        } else {
-                                            server2 = false
-                                            embedUrl = ""
-                                            playEpisode(episode)
-                                        }
-                                    },
-                            ) {
-                                Text(
-                                    "E${episode.number}",
-                                    style = if (isTv) MaterialTheme.typography.titleLarge
-                                    else MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = when {
-                                        isSelected -> MaterialTheme.colorScheme.onPrimary
-                                        available -> MaterialTheme.colorScheme.onSurface
-                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                )
-                                if (episode.isNew) {
-                                    Box(
-                                        Modifier
-                                            .align(Alignment.TopStart)
-                                            .padding(5.dp)
-                                            .size(7.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.primary)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                item {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = hPad, vertical = 4.dp),
-                    ) {
-                        Text(
-                            if (isTv) {
-                                "Select an episode to play"
-                            } else {
-                                "Tap an episode to play"
-                            },
-                            style = if (isTv) {
-                                MaterialTheme.typography.bodyMedium
-                            } else {
-                                MaterialTheme.typography.bodySmall
-                            },
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
-                        )
                     }
                 }
             }
@@ -1777,33 +1687,6 @@ private fun DetailContent(
             },
         )
     }
-}
-
-@Composable
-private fun EmbedWebPlayer(url: String, modifier: Modifier = Modifier) {
-    AndroidView(
-        modifier = modifier.background(Color.Black),
-        factory = { context ->
-            WebView(context).apply {
-                setBackgroundColor(android.graphics.Color.BLACK)
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                settings.mediaPlaybackRequiresUserGesture = false
-                settings.loadWithOverviewMode = true
-                settings.useWideViewPort = true
-                webViewClient = WebViewClient()
-                webChromeClient = WebChromeClient()
-                loadUrl(url)
-            }
-        },
-        update = { webView ->
-            if (webView.url != url) webView.loadUrl(url)
-        },
-        onRelease = { webView ->
-            webView.stopLoading()
-            webView.destroy()
-        },
-    )
 }
 
 @Composable

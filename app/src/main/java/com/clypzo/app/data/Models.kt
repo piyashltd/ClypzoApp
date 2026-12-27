@@ -32,7 +32,6 @@ data class Episode(
     val title: String,
     val duration: String,
     val m3u8Url: String,
-    val embedUrl: String = "",
     val isNew: Boolean,
 )
 
@@ -47,7 +46,6 @@ data class ContentDetail(
     val screenshots: List<String>,
     val cast: List<CastMember>,
     val movieM3u8Url: String,
-    val movieEmbedUrl: String = "",
     val trailerUrl: String = "",
     /** Admin-bound subtitles.json key from the detail payload ("" = unbound). */
     val subtitleKey: String = "",
@@ -58,4 +56,10 @@ data class ContentDetail(
     val seasons: List<Int> get() = episodes.map { it.season }.distinct().sorted()
     fun episodesOf(season: Int): List<Episode> =
         episodes.filter { it.season == season }.sortedBy { it.number }
+    val isOngoing: Boolean get() = summary.status.equals("Ongoing", ignoreCase = true)
+    val latestPlayableEpisode: Episode? get() = episodes.filter { it.m3u8Url.isNotBlank() }
+        .maxWithOrNull(compareBy({ it.season }, { it.number }))
+    val defaultEpisode: Episode? get() = if (isOngoing) latestPlayableEpisode
+        else episodes.filter { it.m3u8Url.isNotBlank() }
+            .minWithOrNull(compareBy({ it.season }, { it.number }))
 }
