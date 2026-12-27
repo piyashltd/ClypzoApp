@@ -3,8 +3,12 @@
 package com.clypzo.app.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -95,6 +99,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.clypzo.app.data.ApiClient
@@ -103,6 +108,7 @@ import com.clypzo.app.data.ContentSummary
 import com.clypzo.app.data.ContinueEntry
 import com.clypzo.app.data.ContinueWatchingStore
 import com.clypzo.app.data.Episode
+import com.clypzo.app.di.AppContainer
 import com.clypzo.app.download.DownloadRepository
 import com.clypzo.app.download.DownloadRequestData
 import androidx.lifecycle.Lifecycle
@@ -436,6 +442,11 @@ private fun DetailContent(
     // through PlayerHandoff. Seed the inline player from it, then consume it.
     val restore = remember(item.id) { PlayerHandoff.peekReturn(item.id) }
     var selectedEpisode by remember(item.id) { mutableStateOf<Episode?>(null) }
+    var server2 by remember(item.id) { mutableStateOf(false) }
+    var embedUrl by remember(item.id) { mutableStateOf("") }
+    var infoSection by remember(item.id) { mutableStateOf<String?>(null) }
+    var watchlisted by remember(item.id) { mutableStateOf(false) }
+
     var inlineUrl by remember(item.id) {
         mutableStateOf(restore?.url?.takeIf { it.isNotBlank() })
     }
@@ -468,6 +479,10 @@ private fun DetailContent(
     }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val mediaRepository = remember(context) { AppContainer(context).mediaRepository }
+    LaunchedEffect(item.id) {
+        watchlisted = runCatching { mediaRepository.isWatchlisted(item) }.getOrDefault(false)
+    }
 
     // TV focus memory: requesters for this page's own controls, so entry
     // (fresh, or Back from fullscreen) can restore the exact control that
@@ -805,6 +820,30 @@ private fun DetailContent(
         scope.launch { listState.animateScrollToItem(0) }
     }
 
+    fun playEmbed(episode: Episode?) {
+        val url = episode?.embedUrl?.takeIf { it.isNotBlank() }
+            ?: if (detail.isMovie) detail.movieEmbedUrl else ""
+        if (url.isBlank()) return
+        selectedEpisode = episode
+        inlineTitle = if (episode == null) item.title else
+            "${item.title} S%02d E%02d".format(Locale.US, episode.season, episode.number)
+        inlinePlayer.pause()
+        embedUrl = url
+        server2 = true
+        scope.launch { listState.animateScrollToItem(0) }
+    }
+
+    fun selectServer(useEmbed: Boolean) {
+        server2 = useEmbed
+        if (useEmbed) {
+            val target = selectedEpisode?.takeIf { it.embedUrl.isNotBlank() }
+                ?: detail.episodes.firstOrNull { it.season == season && it.embedUrl.isNotBlank() }
+            playEmbed(if (detail.isMovie) null else target)
+        } else {
+            embedUrl = ""
+        }
+    }
+
     // Continue Watching: opening from the Home row resumes playback
     // straight away (fullscreen on TV, inline on phone) at the saved
     // position. Runs once per title; a normal visit never auto-plays.
@@ -901,7 +940,9 @@ private fun DetailContent(
                     )
                     .background(Color.Black)
             ) {
-                if (inlineUrl == null) {
+                if (server2 && embedUrl.isNotBlank()) {
+                    EmbedWebPlayer(url = embedUrl, modifier = Modifier.fillMaxSize())
+                } else if (inlineUrl == null) {
                     ShimmerBox(shimmerBrush, Modifier.fillMaxSize())
                     val backdropUrl = backdropCandidates
                         .getOrNull(backdropIndex)
@@ -1131,7 +1172,12 @@ private fun DetailContent(
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Button(
                         onClick = {
-                            if (detail.isMovie) {
+                            if (server2) {
+                                val target = selectedEpisode?.takeIf {
+                                    it.season == season && it.embedUrl.isNotBlank()
+                                } ?: episodes.firstOrNull { it.embedUrl.isNotBlank() }
+                                playEmbed(if (detail.isMovie) null else target)
+                            } else if (detail.isMovie) {
                                 playMovie()
                             } else {
                                 val target = selectedEpisode?.takeIf {
@@ -1140,7 +1186,10 @@ private fun DetailContent(
                                 if (target != null) playEpisode(target)
                             }
                         },
-                        enabled = if (detail.isMovie) {
+                        enabled = if (server2) {
+                            if (detail.isMovie) detail.movieEmbedUrl.isNotBlank()
+                            else episodes.any { it.embedUrl.isNotBlank() }
+                        } else if (detail.isMovie) {
                             detail.movieM3u8Url.isNotBlank()
                         } else {
                             firstPlayable != null
@@ -1216,7 +1265,129 @@ private fun DetailContent(
                         }
                     }
                 }
-                if (detail.isMovie && detail.movieM3u8Url.isBlank()) {
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    listOf(false to "Server 1", true to "Server 2 Embed").forEach { (embed, label) ->
+                        val selected = server2 == embed
+                        val hasSource = if (!embed) {
+                            if (detail.isMovie) detail.movieM3u8Url.isNotBlank()
+                            else episodes.any { it.m3u8Url.isNotBlank() }
+                        } else {
+                            if (detail.isMovie) detail.movieEmbedUrl.isNotBlank()
+                            else episodes.any { it.embedUrl.isNotBlank() }
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(if (isTv) 52.dp else 44.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    if (selected) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.surfaceContainerHigh
+                                )
+                                .clickable(enabled = hasSource) { selectServer(embed) }
+                                .tvWhiteFocusBorder(cornerRadius = 999.dp, focusedScale = 1.03f),
+                        ) {
+                            Text(
+                                label,
+                                color = when {
+                                    selected -> MaterialTheme.colorScheme.onPrimary
+                                    hasSource -> MaterialTheme.colorScheme.onSurface
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    listOf("Cast", "Storyline", "More Like This").forEach { label ->
+                        val selected = infoSection == label
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(if (isTv) 52.dp else 42.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (selected) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surfaceContainer
+                                )
+                                .clickable {
+                                    infoSection = if (selected) null else label
+                                    if (label == "More Like This" && !selected) {
+                                        scope.launch {
+                                            listState.animateScrollToItem(
+                                                listState.layoutInfo.totalItemsCount - 2
+                                            )
+                                        }
+                                    }
+                                }
+                                .tvWhiteFocusBorder(cornerRadius = 12.dp, focusedScale = 1.03f),
+                        ) {
+                            Text(
+                                label,
+                                fontWeight = FontWeight.SemiBold,
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                watchlisted = runCatching {
+                                    mediaRepository.toggleWatchlist(item)
+                                }.getOrDefault(watchlisted)
+                            }
+                        },
+                        modifier = Modifier.weight(1f).tvWhiteFocusBorder(cornerRadius = 12.dp),
+                    ) { Text(if (watchlisted) "✓ My List" else "+ My List") }
+                    if (detail.trailerUrl.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                server2 = false
+                                embedUrl = ""
+                                inlineTitle = "${item.title} Trailer"
+                                inlineUrl = detail.trailerUrl
+                                scope.launch { listState.animateScrollToItem(0) }
+                            },
+                            modifier = Modifier.weight(1f).tvWhiteFocusBorder(cornerRadius = 12.dp),
+                        ) { Text("Trailer") }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val share = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, item.title)
+                                putExtra(
+                                    Intent.EXTRA_TEXT,
+                                    "${item.title}\nhttps://btspro.bond/${item.type}/${item.id}",
+                                )
+                            }
+                            runCatching {
+                                context.startActivity(Intent.createChooser(share, "Share"))
+                            }
+                        },
+                        modifier = Modifier.weight(1f).tvWhiteFocusBorder(cornerRadius = 12.dp),
+                    ) { Text("Share") }
+                }
+                if (detail.isMovie && detail.movieM3u8Url.isBlank() && detail.movieEmbedUrl.isBlank()) {
                     Spacer(Modifier.height(8.dp))
                     Text(
                         "Stream not available yet.",
@@ -1224,7 +1395,7 @@ private fun DetailContent(
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                if (detail.storyline.isNotBlank()) {
+                if (infoSection == "Storyline" && detail.storyline.isNotBlank()) {
                     Spacer(Modifier.height(18.dp))
                     Text(
                         "Storyline",
@@ -1246,7 +1417,7 @@ private fun DetailContent(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                if (detail.cast.isNotEmpty()) {
+                if (infoSection == "Cast" && detail.cast.isNotEmpty()) {
                     Spacer(Modifier.height(18.dp))
                     Text(
                         "Cast",
@@ -1327,7 +1498,7 @@ private fun DetailContent(
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.weight(1f),
                         )
-                        if (detail.seasons.size > 1) {
+                        if (detail.seasons.isNotEmpty()) {
                             Box {
                                 OutlinedButton(
                                     onClick = { seasonMenuOpen = true },
@@ -1431,84 +1602,55 @@ private fun DetailContent(
                 }
             } else {
                 item {
-                    val episodeColumns = if (isTv) 8 else 5
-                    val episodeCellHeight = if (isTv) 64.dp else 52.dp
-                    val episodeSpacing = if (isTv) 12.dp else 8.dp
-                    // Plain Column/Rows, NOT a nested LazyVerticalGrid:
-                    // a same-direction scrollable grid inside the page
-                    // LazyColumn made both containers fight to reveal
-                    // the focused cell, so the page jumped up/down on
-                    // every D-pad move. With a static grid only the
-                    // page scrolls, and only as far as needed to keep
-                    // the focused cell visible.
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(episodeSpacing),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(
-                                horizontal = hPad,
-                                vertical = if (isTv) 8.dp else 0.dp,
-                            ),
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(if (isTv) 12.dp else 8.dp),
+                        contentPadding = PaddingValues(horizontal = hPad, vertical = if (isTv) 10.dp else 4.dp),
+                        modifier = Modifier.fillMaxWidth().tvFocusRestorer(),
                     ) {
-                        episodes.take(visibleEpisodes)
-                            .chunked(episodeColumns)
-                            .forEach { rowEpisodes ->
-                                Row(
-                                    horizontalArrangement =
-                                        Arrangement.spacedBy(episodeSpacing),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    rowEpisodes.forEach { episode ->
-                                        key("${episode.season}-${episode.number}") {
-                            val available = episode.m3u8Url.isNotBlank()
+                        items(episodes, key = { "${it.season}-${it.number}" }) { episode ->
+                            val available = episode.m3u8Url.isNotBlank() || episode.embedUrl.isNotBlank()
                             val isSelected = selectedEpisode?.season == episode.season &&
                                 selectedEpisode?.number == episode.number
                             Box(
+                                contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .height(episodeCellHeight)
+                                    .width(if (isTv) 92.dp else 64.dp)
+                                    .height(if (isTv) 64.dp else 52.dp)
                                     .focusRequester(
-                                        episodeFocus.getOrPut(
-                                            "${episode.season}-${episode.number}"
-                                        ) { FocusRequester() }
+                                        episodeFocus.getOrPut("${episode.season}-${episode.number}") {
+                                            FocusRequester()
+                                        }
                                     )
-                                    .then(
-                                        trackFocus(
-                                            "episode:${episode.season}:${episode.number}"
-                                        )
-                                    )
-                                    .tvWhiteFocusBorder(
-                                        cornerRadius = 10.dp,
-                                        focusedScale = 1.08f,
-                                    )
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .then(trackFocus("episode:${episode.season}:${episode.number}"))
+                                    .tvWhiteFocusBorder(cornerRadius = 14.dp, focusedScale = 1.06f)
+                                    .clip(RoundedCornerShape(14.dp))
                                     .background(
                                         when {
                                             isSelected -> MaterialTheme.colorScheme.primary
-                                            available ->
-                                                MaterialTheme.colorScheme.surfaceContainerHigh
-                                            else -> MaterialTheme.colorScheme.surfaceContainer
-                                                .copy(alpha = 0.45f)
+                                            available -> MaterialTheme.colorScheme.surfaceContainerHigh
+                                            else -> MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.45f)
                                         }
                                     )
                                     .clickable(enabled = available) {
-                                        playEpisode(episode)
+                                        if (server2 && episode.embedUrl.isNotBlank()) {
+                                            playEmbed(episode)
+                                        } else {
+                                            server2 = false
+                                            embedUrl = ""
+                                            playEpisode(episode)
+                                        }
                                     },
                             ) {
                                 Text(
-                                    episode.number.toString(),
-                                    style = if (isTv) {
-                                        MaterialTheme.typography.titleLarge
-                                    } else {
-                                        MaterialTheme.typography.bodyLarge
-                                    },
-                                    fontWeight = FontWeight.SemiBold,
+                                    "E${episode.number}",
+                                    style = if (isTv) MaterialTheme.typography.titleLarge
+                                    else MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Bold,
                                     color = when {
                                         isSelected -> MaterialTheme.colorScheme.onPrimary
                                         available -> MaterialTheme.colorScheme.onSurface
                                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                                     },
-                                    modifier = Modifier.align(Alignment.Center),
                                 )
                                 if (episode.isNew) {
                                     Box(
@@ -1521,14 +1663,10 @@ private fun DetailContent(
                                     )
                                 }
                             }
-                                        }
-                                    }
-                                    repeat(episodeColumns - rowEpisodes.size) {
-                                        Spacer(Modifier.weight(1f))
-                                    }
-                                }
-                            }
+                        }
                     }
+                }
+                item {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(horizontal = hPad, vertical = 4.dp),
@@ -1547,70 +1685,6 @@ private fun DetailContent(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f),
                         )
-                        val selectedIndex = episodes.indexOfFirst {
-                            selectedEpisode?.season == it.season &&
-                                selectedEpisode?.number == it.number
-                        }
-                        val lessTarget = if (selectedIndex >= 20) {
-                            ((selectedIndex / 20) + 1) * 20
-                        } else {
-                            20
-                        }
-                        if (visibleEpisodes > lessTarget) {
-                            TextButton(
-                                onClick = {
-                                    visibleEpisodes = lessTarget
-                                    episodes.getOrNull(lessTarget - 1)?.let {
-                                        pendingEpisodeFocusKey =
-                                            "${it.season}-${it.number}"
-                                    }
-                                },
-                                modifier = Modifier
-                                    .focusRequester(lessFocus)
-                                    .then(trackFocus("less"))
-                                    .tvWhiteFocusBorder(
-                                    cornerRadius = 28.dp,
-                                    focusedScale = 1.06f,
-                                ),
-                            ) {
-                                Text(
-                                    "Less",
-                                    style = if (isTv) {
-                                        MaterialTheme.typography.titleMedium
-                                    } else {
-                                        MaterialTheme.typography.labelLarge
-                                    },
-                                )
-                            }
-                        }
-                        if (visibleEpisodes < episodes.size) {
-                            TextButton(
-                                onClick = {
-                                    val firstNewIndex = visibleEpisodes
-                                    visibleEpisodes += 20
-                                    episodes.getOrNull(firstNewIndex)?.let {
-                                        pendingEpisodeFocusKey =
-                                            "${it.season}-${it.number}"
-                                    }
-                                },
-                                modifier = Modifier
-                                    .focusRequester(moreFocus)
-                                    .then(trackFocus("more"))
-                                    .tvWhiteFocusBorder(
-                                    cornerRadius = 28.dp,
-                                    focusedScale = 1.06f,
-                                ),
-                            ) {
-                                Text(
-                                    "More (${episodes.size - visibleEpisodes})",
-                                    style = if (isTv) {
-                                        MaterialTheme.typography.titleMedium
-                                    } else {
-                                        MaterialTheme.typography.labelLarge
-                                    },
-                                )
-                            }
-                        }
                     }
                 }
             }
@@ -1703,6 +1777,33 @@ private fun DetailContent(
             },
         )
     }
+}
+
+@Composable
+private fun EmbedWebPlayer(url: String, modifier: Modifier = Modifier) {
+    AndroidView(
+        modifier = modifier.background(Color.Black),
+        factory = { context ->
+            WebView(context).apply {
+                setBackgroundColor(android.graphics.Color.BLACK)
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.mediaPlaybackRequiresUserGesture = false
+                settings.loadWithOverviewMode = true
+                settings.useWideViewPort = true
+                webViewClient = WebViewClient()
+                webChromeClient = WebChromeClient()
+                loadUrl(url)
+            }
+        },
+        update = { webView ->
+            if (webView.url != url) webView.loadUrl(url)
+        },
+        onRelease = { webView ->
+            webView.stopLoading()
+            webView.destroy()
+        },
+    )
 }
 
 @Composable

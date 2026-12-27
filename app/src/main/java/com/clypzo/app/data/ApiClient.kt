@@ -27,7 +27,15 @@ import java.util.concurrent.TimeUnit
  */
 object ApiClient {
 
-    const val BASE_URL = "https://api-backend1.up.railway.app"
+    const val DEFAULT_BASE_URL = "https://api-backend1.up.railway.app"
+
+    @Volatile
+    var baseUrl: String = DEFAULT_BASE_URL
+        set(value) {
+            field = value.trim().trimEnd('/').ifBlank { DEFAULT_BASE_URL }
+        }
+
+    val BASE_URL: String get() = baseUrl
 
     private val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -167,6 +175,7 @@ object ApiClient {
                     title = ep.str("title"),
                     duration = ep.episodeDuration(),
                     m3u8Url = ep.str("m3u8_url"),
+                    embedUrl = ep.str("embed_url").ifBlank { ep.str("embedUrl") },
                     isNew = ep.optBoolean("is_new", false),
                 )
             }.filter { it.number > 0 }
@@ -186,6 +195,8 @@ object ApiClient {
             screenshots = obj.stringList("screenshots"),
             cast = cast,
             movieM3u8Url = obj.str("movie_m3u8_url"),
+            movieEmbedUrl = obj.str("movie_embed_url").ifBlank { obj.str("embed_url") }.ifBlank { obj.str("movieEmbedUrl") },
+            trailerUrl = obj.str("trailer_url").ifBlank { obj.str("trailerUrl") },
             subtitleKey = obj.str("subtitle_key").ifBlank { obj.str("subtitleKey") }
                 .ifBlank { envelopeSubtitleKey }.trim(),
             episodes = episodes,

@@ -24,8 +24,8 @@ import androidx.core.view.WindowCompat
  * Clypzo brand accents: deep teal into cyan. Kept as named values for the
  * logo gradient; everything else should read from MaterialTheme.colorScheme.
  */
-val ClypzoAccent = Color(0xFF007A87)
-val ClypzoAccent2 = Color(0xFF00C2CB)
+val ClypzoAccent = Color(0xFF00C853)
+val ClypzoAccent2 = Color(0xFF69F0AE)
 
 /**
  * Pure Material 3 tonal scheme seeded from deep teal (#006874) with a cyan
@@ -35,12 +35,12 @@ val ClypzoAccent2 = Color(0xFF00C2CB)
  * Day and Night instead of falling back to the default purple baseline.
  */
 private val DarkColors = darkColorScheme(
-    primary = Color(0xFF5AD6E3),
-    onPrimary = Color(0xFF00363D),
-    primaryContainer = Color(0xFF004E57),
-    onPrimaryContainer = Color(0xFFA8EEF6),
-    inversePrimary = Color(0xFF006874),
-    secondary = Color(0xFFAECDD3),
+    primary = Color(0xFF00C853),
+    onPrimary = Color(0xFF003314),
+    primaryContainer = Color(0xFF005C2E),
+    onPrimaryContainer = Color(0xFFB9F6CA),
+    inversePrimary = Color(0xFF007A3D),
+    secondary = Color(0xFF9AA4B2),
     onSecondary = Color(0xFF19363C),
     secondaryContainer = Color(0xFF2F4B51),
     onSecondaryContainer = Color(0xFFCAE7ED),
@@ -52,12 +52,12 @@ private val DarkColors = darkColorScheme(
     onError = Color(0xFF690005),
     errorContainer = Color(0xFF93000A),
     onErrorContainer = Color(0xFFFFDAD6),
-    background = Color(0xFF0A1416),
-    onBackground = Color(0xFFDCE9EB),
-    surface = Color(0xFF0A1416),
-    onSurface = Color(0xFFDCE9EB),
+    background = Color(0xFF0D0F14),
+    onBackground = Color(0xFFFFFFFF),
+    surface = Color(0xFF151922),
+    onSurface = Color(0xFFFFFFFF),
     surfaceVariant = Color(0xFF3F484B),
-    onSurfaceVariant = Color(0xFFBFC8CB),
+    onSurfaceVariant = Color(0xFF9AA4B2),
     outline = Color(0xFF899396),
     outlineVariant = Color(0xFF3F484B),
     scrim = Color.Black,
@@ -66,10 +66,10 @@ private val DarkColors = darkColorScheme(
     surfaceDim = Color(0xFF0A1416),
     surfaceBright = Color(0xFF2B3A3D),
     surfaceContainerLowest = Color(0xFF050E10),
-    surfaceContainerLow = Color(0xFF121E20),
-    surfaceContainer = Color(0xFF162225),
-    surfaceContainerHigh = Color(0xFF202D30),
-    surfaceContainerHighest = Color(0xFF2B383B),
+    surfaceContainerLow = Color(0xFF151922),
+    surfaceContainer = Color(0xFF1C212D),
+    surfaceContainerHigh = Color(0xFF232A38),
+    surfaceContainerHighest = Color(0xFF2B3342),
 )
 
 private val LightColors = lightColorScheme(

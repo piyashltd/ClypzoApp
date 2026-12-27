@@ -1,9 +1,9 @@
-# Clypzo Android App (v1)
+# Clypzo Android App (v3.6)
 
 Clypzo-র native Android app — Kotlin দিয়ে তৈরি। এটা Clypzo ওয়েবসাইটের
 native companion app: ফোনে সরাসরি browse, play আর download করে offline দেখা যায়।
 
-> **v1 status:** প্রথম version. Guest browsing — login লাগে না।
+> **v3.6:** MovieBox-style prompt phases 1-8 adapted to the existing Clypzo package/API. Guest browsing — login/register নেই।
 > Build হয় GitHub Actions দিয়ে, ফলাফল একটি **debug APK** (Play Store release নয়)।
 
 ---
@@ -152,3 +152,28 @@ Repo-তে (GitHub-এ) গঠনটা এমন হবে:
   (wrapper jar commit করা হয়নি বলে CI নিজে Gradle install করে)।
 - Output: `clypzo-debug-apk` artifact (30 দিন থাকে), ভেতরে
   `android/app/build/outputs/apk/debug/*.apk`।
+
+
+## Architecture (prompt phases 1-8)
+
+```text
+app/src/main/java/com/clypzo/app/
+  ClypzoApp.kt
+  MainActivity.kt
+  di/AppContainer.kt
+  data/model/MediaModels.kt
+  data/remote/ApiService.kt, NetworkClient.kt, SampleCatalog.kt
+  data/local/Entities.kt, Daos.kt, AppDatabase.kt, PreferencesManager.kt
+  data/repository/MediaRepository.kt
+  data/download/DownloadService.kt
+  ui/theme/Color.kt, Theme.kt, Type.kt
+  ui/components/MediaCards.kt, HeroBanner.kt
+  ui/screens/home/HomeViewModel.kt, HomeScreen.kt
+  ui/screens/search/SearchViewModel.kt, SearchScreen.kt
+  ui/screens/detail/DetailViewModel.kt, DetailScreen.kt
+  ui/player/PlayerViewModel.kt, PlayerGestureOverlay.kt, PlayerScreen.kt
+```
+
+Kotlin + Compose Material 3, MVVM + Repository, manual AppContainer DI,
+Retrofit/Gson + existing Clypzo API client, Coil, Room/KSP, DataStore,
+Media3 HLS/DASH/MP4, Navigation Compose dependency, GitHub Actions APK/AAB.

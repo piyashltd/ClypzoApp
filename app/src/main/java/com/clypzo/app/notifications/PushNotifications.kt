@@ -39,8 +39,8 @@ import org.json.JSONObject
  * fetch, no crash. Once the file is in, the next build activates all
  * of it with no further code change.
  *
- * Token contract with the backend (live endpoint; body keys
- * must stay token/deviceId/platform):
+ * Token contract with the backend (assumed; align the backend slice
+ * to this or change [TOKEN_URL]/the body keys here):
  *   POST /api/v1/notifications/fcm/register
  *   { "token": "...", "deviceId": "...", "platform": "android" }
  * `deviceId` is the same anonymous id the app ping already sends

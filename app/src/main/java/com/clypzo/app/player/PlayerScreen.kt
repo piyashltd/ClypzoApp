@@ -10,6 +10,8 @@ package com.clypzo.app.player
 import com.clypzo.app.ui.AppIcons
 
 import android.app.Activity
+import android.app.PictureInPictureParams
+import android.util.Rational
 import android.app.UiModeManager
 import android.content.Context
 import android.content.ContextWrapper
@@ -2411,6 +2413,22 @@ fun PlayerScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !isTv) {
+                        TextButton(
+                            onClick = {
+                                pokeControls()
+                                runCatching {
+                                    activity?.enterPictureInPictureMode(
+                                        PictureInPictureParams.Builder()
+                                            .setAspectRatio(Rational(16, 9))
+                                            .build()
+                                    )
+                                }
+                            },
+                        ) {
+                            Text("PiP", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
                     IconButton(
                         onClick = {
                             pokeControls()

@@ -47,7 +47,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -181,6 +185,7 @@ private fun ClypzoApp() {
         )
     }
 
+    ApiClient.baseUrl = prefs.getString("api_base_url", ApiClient.DEFAULT_BASE_URL) ?: ApiClient.DEFAULT_BASE_URL
     AppPingEffect()
     // Android 13+ notification permission + FCM token registration.
     // No-op until google-services.json is in the build.
@@ -193,11 +198,13 @@ private fun ClypzoApp() {
                 color = MaterialTheme.colorScheme.background,
             ) {
                 UpdateGate()
+                if (showSettings) SettingsDialog(onDismiss = { showSettings = false })
                 var tab by remember { mutableStateOf(Tab.HOME) }
                 var searching by remember { mutableStateOf(false) }
                 var detail by remember { mutableStateOf<ContentSummary?>(null) }
                 var detailResume by remember { mutableStateOf<ContinueEntry?>(null) }
                 var play by remember { mutableStateOf<PlayRequest?>(null) }
+                var showSettings by remember { mutableStateOf(false) }
 
                 // Notification tap deep link: open the title's watch
                 // page; with an episode (or a movie) start playing it
@@ -553,6 +560,7 @@ private fun ClypzoApp() {
                             // returns earlier and has no bar).
                             AppTopBar(
                                 themeMode = themeMode,
+                                onSettings = { showSettings = true },
                                 onLogoClick = {
                                     tab = Tab.HOME
                                     searching = false
@@ -620,6 +628,61 @@ private fun ClypzoApp() {
             }
         }
     }
+}
+
+@Composable
+private fun SettingsDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("clypzo_app", Context.MODE_PRIVATE) }
+    var apiUrl by remember { mutableStateOf(prefs.getString("api_base_url", ApiClient.DEFAULT_BASE_URL) ?: ApiClient.DEFAULT_BASE_URL) }
+    var quality by remember { mutableStateOf(prefs.getString("default_quality", "Auto") ?: "Auto") }
+    var wifiOnly by remember { mutableStateOf(prefs.getBoolean("wifi_only_download", false)) }
+    var autoPlayNext by remember { mutableStateOf(prefs.getBoolean("auto_play_next", true)) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Settings") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = apiUrl,
+                    onValueChange = { apiUrl = it },
+                    label = { Text("API base URL") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(12.dp))
+                Text("Default quality", fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
+                    listOf("Auto", "360p", "480p", "720p", "1080p").forEach { option ->
+                        TextButton(onClick = { quality = option }) {
+                            Text(option, fontWeight = if (quality == option) FontWeight.Black else FontWeight.Normal)
+                        }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Wi-Fi only downloads", modifier = Modifier.weight(1f))
+                    Switch(checked = wifiOnly, onCheckedChange = { wifiOnly = it })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Auto-play next episode", modifier = Modifier.weight(1f))
+                    Switch(checked = autoPlayNext, onCheckedChange = { autoPlayNext = it })
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                ApiClient.baseUrl = apiUrl
+                prefs.edit()
+                    .putString("api_base_url", ApiClient.baseUrl)
+                    .putString("default_quality", quality)
+                    .putBoolean("wifi_only_download", wifiOnly)
+                    .putBoolean("auto_play_next", autoPlayNext)
+                    .apply()
+                onDismiss()
+            }) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 /**
@@ -1013,6 +1076,7 @@ private fun TvRailItem(
 @Composable
 private fun AppTopBar(
     themeMode: ThemeMode,
+    onSettings: () -> Unit = {},
     onLogoClick: () -> Unit,
     onSearch: () -> Unit,
     onToggleTheme: () -> Unit,
@@ -1054,6 +1118,9 @@ private fun AppTopBar(
         actions = {
             IconButton(onClick = onSearch) {
                 Icon(AppIcons.Search, contentDescription = "Search")
+            }
+            IconButton(onClick = onSettings) {
+                Icon(AppIcons.Settings, contentDescription = "Settings")
             }
             IconButton(onClick = onToggleTheme) {
                 Icon(

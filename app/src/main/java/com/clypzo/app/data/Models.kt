@@ -32,6 +32,7 @@ data class Episode(
     val title: String,
     val duration: String,
     val m3u8Url: String,
+    val embedUrl: String = "",
     val isNew: Boolean,
 )
 
@@ -46,6 +47,8 @@ data class ContentDetail(
     val screenshots: List<String>,
     val cast: List<CastMember>,
     val movieM3u8Url: String,
+    val movieEmbedUrl: String = "",
+    val trailerUrl: String = "",
     /** Admin-bound subtitles.json key from the detail payload ("" = unbound). */
     val subtitleKey: String = "",
     val episodes: List<Episode>,
