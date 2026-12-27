@@ -35,7 +35,7 @@ class DetailViewModel(private val repository: MediaRepository) : ViewModel() {
                 watchlisted = repository.isWatchlisted(summary),
                 resumeLabel = history?.let {
                     val episode = if (it.season > 0 && it.episode > 0) {
-                        S${it.season}:E${it.episode} • "
+                        "S${it.season}:E${it.episode} • "
                     } else ""
                     "Resume $episode${it.positionMs / 60_000}:${(it.positionMs / 1_000 % 60).toString().padStart(2, '0')}"
                 },
