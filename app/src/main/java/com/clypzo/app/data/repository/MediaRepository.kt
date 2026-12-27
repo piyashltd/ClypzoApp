@@ -260,6 +260,7 @@ class MediaRepository(
         bytesDownloaded = bytesDownloaded.coerceAtLeast(0L),
         contentLength = contentLength,
         localPath = localPath,
+        updatedAtMs = System.currentTimeMillis(),
     )
 
     suspend fun removeDownload(

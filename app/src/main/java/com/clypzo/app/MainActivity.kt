@@ -198,13 +198,13 @@ private fun ClypzoApp() {
                 color = MaterialTheme.colorScheme.background,
             ) {
                 UpdateGate()
-                if (showSettings) SettingsDialog(onDismiss = { showSettings = false })
                 var tab by remember { mutableStateOf(Tab.HOME) }
                 var searching by remember { mutableStateOf(false) }
                 var detail by remember { mutableStateOf<ContentSummary?>(null) }
                 var detailResume by remember { mutableStateOf<ContinueEntry?>(null) }
                 var play by remember { mutableStateOf<PlayRequest?>(null) }
                 var showSettings by remember { mutableStateOf(false) }
+                if (showSettings) SettingsDialog(onDismiss = { showSettings = false })
 
                 // Notification tap deep link: open the title's watch
                 // page; with an episode (or a movie) start playing it

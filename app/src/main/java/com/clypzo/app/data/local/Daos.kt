@@ -74,7 +74,7 @@ interface WatchHistoryDao {
         episode: Int,
         positionMs: Long,
         durationMs: Long,
-        updatedAtMs: Long = System.currentTimeMillis(),
+        updatedAtMs: Long,
     ): Int
 
     @Delete
@@ -134,8 +134,8 @@ interface DownloadDao {
         percent: Float,
         bytesDownloaded: Long,
         contentLength: Long,
-        localPath: String = "",
-        updatedAtMs: Long = System.currentTimeMillis(),
+        localPath: String,
+        updatedAtMs: Long,
     ): Int
 
     @Delete
