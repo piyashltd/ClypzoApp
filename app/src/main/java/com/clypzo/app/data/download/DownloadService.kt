@@ -11,7 +11,7 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
-import com.clypzo.app.ClypzoApp
+import com.clypzo.app.ClypzoApplication
 import com.clypzo.app.data.local.DownloadStatus
 import java.io.File
 import java.io.FileOutputStream
@@ -153,7 +153,7 @@ class DownloadService : Service() {
         localPath: String = "",
     ) {
         intent ?: return
-        val repository = (application as? ClypzoApp)?.container?.mediaRepository ?: return
+        val repository = (application as? ClypzoApplication)?.container?.mediaRepository ?: return
         scope.launch {
             repository.updateDownloadStatus(
                 type = intent.getStringExtra(EXTRA_TYPE).orEmpty(),

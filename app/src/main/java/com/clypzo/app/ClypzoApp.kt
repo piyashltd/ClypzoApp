@@ -4,7 +4,7 @@ import android.app.Application
 import com.clypzo.app.di.AppContainer
 
 /** Application entry point; owns the manual dependency graph (no login/session). */
-class ClypzoApp : Application() {
+class ClypzoApplication : Application() {
     lateinit var container: AppContainer
         private set
 

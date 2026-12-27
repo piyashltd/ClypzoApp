@@ -67,7 +67,7 @@
 -renamesourcefileattribute SourceFile
 
 # ---- Prompt architecture: Room / Retrofit / Gson / DataStore ----
--keep class com.clypzo.app.ClypzoApp { *; }
+-keep class com.clypzo.app.ClypzoApplication { *; }
 -keep class com.clypzo.app.data.download.DownloadService { *; }
 -keep class com.clypzo.app.data.local.** { *; }
 -keep class com.clypzo.app.data.model.** { *; }
