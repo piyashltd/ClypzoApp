@@ -3142,7 +3142,10 @@ fun PlayerScreen(
                         onClick = {
                             errorMessage = null
                             try {
+                                val pos = player.currentPosition.coerceAtLeast(0L)
+                                player.setMediaSource(createMediaSource(context, session.url, downloadId))
                                 player.prepare()
+                                if (pos > 0L) player.seekTo(pos)
                                 player.playWhenReady = true
                             } catch (_: Exception) {
                             }

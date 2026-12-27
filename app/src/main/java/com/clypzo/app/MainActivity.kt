@@ -103,6 +103,7 @@ import com.clypzo.app.data.ContinueEntry
 import com.clypzo.app.notifications.NotificationPermissionEffect
 import com.clypzo.app.notifications.PushDeepLinks
 import com.clypzo.app.notifications.parsePushDeepLink
+import com.clypzo.app.download.DownloadRepository
 import com.clypzo.app.download.DownloadsScreen
 import com.clypzo.app.player.PlayerScreen
 import com.clypzo.app.ui.CatalogScreen
@@ -652,7 +653,8 @@ private fun SettingsDialog(
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("clypzo_app", Context.MODE_PRIVATE) }
     var quality by remember { mutableStateOf(prefs.getString("default_quality", "Auto") ?: "Auto") }
-    var wifiOnly by remember { mutableStateOf(prefs.getBoolean("wifi_only_download", false)) }
+    val downloadRepository = remember { DownloadRepository.get(context) }
+    var wifiOnly by remember { mutableStateOf(downloadRepository.wifiOnly) }
     var autoPlayNext by remember { mutableStateOf(prefs.getBoolean("auto_play_next", true)) }
     val playerPrefs = remember { context.getSharedPreferences("clypzo_player", Context.MODE_PRIVATE) }
     var subtitleSize by remember { mutableStateOf(playerPrefs.getString("subtitle_size", "MEDIUM") ?: "MEDIUM") }
@@ -699,7 +701,7 @@ private fun SettingsDialog(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Wi-Fi only downloads", modifier = Modifier.weight(1f))
-                    Switch(checked = wifiOnly, onCheckedChange = { wifiOnly = it })
+                    Switch(checked = wifiOnly, onCheckedChange = { wifiOnly = it; downloadRepository.setWifiOnly(it) })
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Auto-play next episode", modifier = Modifier.weight(1f))
@@ -711,7 +713,6 @@ private fun SettingsDialog(
             TextButton(onClick = {
                 prefs.edit()
                     .putString("default_quality", quality)
-                    .putBoolean("wifi_only_download", wifiOnly)
                     .putBoolean("auto_play_next", autoPlayNext)
                     .apply()
                 playerPrefs.edit().putString("subtitle_size", subtitleSize).apply()

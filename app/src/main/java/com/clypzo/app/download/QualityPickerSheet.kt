@@ -199,8 +199,8 @@ fun DownloadSheet(
         probeUrl: String,
         selected: List<DownloadRequestData>,
         wifiOnly: Boolean,
-        audioChoice: String,
-        subtitleChoice: String,
+        audioChoice: String?,
+        subtitleChoice: String?,
     ) -> Unit,
 ) {
     val isTv = LocalIsTv.current
@@ -576,7 +576,7 @@ fun DownloadSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.94f)
+                .heightIn(max = 760.dp)
                 .navigationBarsPadding()
                 .padding(horizontal = if (isTv) 48.dp else 20.dp)
                 .padding(bottom = 20.dp),
@@ -993,8 +993,8 @@ fun DownloadSheet(
                             probeUrl,
                             selected,
                             wifiOnly,
-                            if (audioOptions.isEmpty()) "" else (audioChoice ?: ""),
-                            subtitleChoice ?: "",
+                            if (audioOptions.isEmpty()) null else audioChoice,
+                            if (subtitleOptions.isEmpty()) null else subtitleChoice,
                         )
                     },
                     enabled = selectedQuality != null &&
