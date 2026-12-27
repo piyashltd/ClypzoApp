@@ -65,3 +65,17 @@
 # Keep source file / line numbers for readable crash reports.
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
+
+# ---- Prompt architecture: Room / Retrofit / Gson / DataStore ----
+-keep class com.clypzo.app.ClypzoApp { *; }
+-keep class com.clypzo.app.data.download.DownloadService { *; }
+-keep class com.clypzo.app.data.local.** { *; }
+-keep class com.clypzo.app.data.model.** { *; }
+-keep interface com.clypzo.app.data.remote.ApiService { *; }
+-dontwarn androidx.room.**
+-dontwarn androidx.datastore.**
+-dontwarn retrofit2.**
+-keep class retrofit2.** { *; }
+-keep interface retrofit2.** { *; }
+-keep class com.google.gson.** { *; }
+-dontwarn com.google.gson.**
