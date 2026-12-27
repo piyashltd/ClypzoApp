@@ -867,6 +867,16 @@ private fun DetailContent(
     }
 
     val firstPlayable = detail.defaultEpisode
+    val nextInlineEpisode = remember(detail.episodes, selectedEpisode) {
+        val current = selectedEpisode ?: return@remember null
+        detail.episodes
+            .filter { it.m3u8Url.isNotBlank() }
+            .sortedWith(compareBy({ it.season }, { it.number }))
+            .firstOrNull {
+                it.season > current.season ||
+                    (it.season == current.season && it.number > current.number)
+            }
+    }
     // Backdrop fallback chain: the API backdrop, then the first
     // screenshot (admin keeps the backdrop screenshot first), then the
     // last screenshot, then the poster. A broken/expired backdrop URL
@@ -956,6 +966,12 @@ private fun DetailContent(
                         season = selectedEpisode?.season,
                         episode = selectedEpisode?.number,
                         isMovie = detail.isMovie,
+                        hasNextEpisode = nextInlineEpisode != null,
+                        onNextEpisode = if (detail.isMovie) {
+                            null
+                        } else {
+                            { nextInlineEpisode?.let { playEpisode(it) } }
+                        },
                     )
                 }
             }

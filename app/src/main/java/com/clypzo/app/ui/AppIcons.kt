@@ -850,6 +850,44 @@ object AppIcons {
             close()
         }.also { _Fullscreen = it }
 
+    private var _FullscreenExit: ImageVector? = null
+    val FullscreenExit: ImageVector
+        get() = _FullscreenExit ?: icon("FullscreenExit") {
+            moveTo(5.0f, 16.0f)
+            horizontalLineToRelative(3.0f)
+            verticalLineToRelative(3.0f)
+            horizontalLineToRelative(2.0f)
+            verticalLineToRelative(-5.0f)
+            horizontalLineTo(5.0f)
+            verticalLineToRelative(2.0f)
+            close()
+            moveTo(8.0f, 8.0f)
+            horizontalLineTo(5.0f)
+            verticalLineTo(5.0f)
+            horizontalLineToRelative(5.0f)
+            verticalLineToRelative(5.0f)
+            horizontalLineToRelative(-2.0f)
+            verticalLineToRelative(-3.0f)
+            close()
+            moveTo(16.0f, 16.0f)
+            horizontalLineToRelative(-2.0f)
+            verticalLineToRelative(5.0f)
+            horizontalLineToRelative(2.0f)
+            verticalLineToRelative(-3.0f)
+            horizontalLineToRelative(3.0f)
+            verticalLineToRelative(-2.0f)
+            horizontalLineToRelative(-3.0f)
+            close()
+            moveTo(14.0f, 5.0f)
+            verticalLineToRelative(2.0f)
+            horizontalLineToRelative(3.0f)
+            verticalLineToRelative(3.0f)
+            horizontalLineToRelative(2.0f)
+            verticalLineTo(5.0f)
+            horizontalLineToRelative(-5.0f)
+            close()
+        }.also { _FullscreenExit = it }
+
     private var _Forward10: ImageVector? = null
     val Forward10: ImageVector
         get() = _Forward10 ?: icon("Forward10") {
@@ -1140,6 +1178,33 @@ object AppIcons {
             horizontalLineToRelative(-6.0f)
             close()
         }.also { _Audiotrack = it }
+
+    /** Website player headphone icon (exact SVG path). */
+    private var _Headphones: ImageVector? = null
+    val Headphones: ImageVector
+        get() = _Headphones ?: icon("Headphones") {
+            moveTo(12.0f, 3.0f)
+            arcToRelative(9.0f, 9.0f, 0.0f, false, false, -9.0f, 9.0f)
+            verticalLineToRelative(7.0f)
+            curveToRelative(0.0f, 1.1f, 0.9f, 2.0f, 2.0f, 2.0f)
+            horizontalLineToRelative(2.0f)
+            curveToRelative(1.1f, 0.0f, 2.0f, -0.9f, 2.0f, -2.0f)
+            verticalLineToRelative(-4.0f)
+            curveToRelative(0.0f, -1.1f, -0.9f, -2.0f, -2.0f, -2.0f)
+            horizontalLineTo(5.0f)
+            verticalLineToRelative(-1.0f)
+            arcToRelative(7.0f, 7.0f, 0.0f, false, true, 14.0f, 0.0f)
+            verticalLineToRelative(1.0f)
+            horizontalLineToRelative(-2.0f)
+            curveToRelative(-1.1f, 0.0f, -2.0f, 0.9f, -2.0f, 2.0f)
+            verticalLineToRelative(4.0f)
+            curveToRelative(0.0f, 1.1f, 0.9f, 2.0f, 2.0f, 2.0f)
+            horizontalLineToRelative(2.0f)
+            curveToRelative(1.1f, 0.0f, 2.0f, -0.9f, 2.0f, -2.0f)
+            verticalLineToRelative(-7.0f)
+            arcToRelative(9.0f, 9.0f, 0.0f, false, false, -9.0f, -9.0f)
+            close()
+        }.also { _Headphones = it }
 
     private var _AspectRatio: ImageVector? = null
     val AspectRatio: ImageVector

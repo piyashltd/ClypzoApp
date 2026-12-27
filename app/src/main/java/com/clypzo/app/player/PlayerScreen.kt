@@ -435,8 +435,9 @@ private class PlaybackSession(
  * Always enters landscape + immersive with short-edges cutout layout and
  * restores orientation, system bars, cutout mode and brightness on exit.
  * [PlayerView] runs with `useController = false`; every control is Compose:
- * gradient-only top/bottom bars (back+title+lock; seek bar, then
- * Play/Next/Quality/Audio/CC/Speed/Resize/Settings), center -10/play/+10,
+ * website-matched gradient-only top/bottom bars (back+title+lock; seek
+ * bar, then Play/time/Next EP/headphones/CC/HD/Settings/PiP/exit),
+ * center -10/play/+10,
  * fading controls, and a settings bottom sheet with
  * Quality/Audio/Subtitles/Speed/Resize checkmark tabs backed by
  * [DefaultTrackSelector] (works for online and downloaded playback alike).
@@ -2379,10 +2380,10 @@ fun PlayerScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(64.dp)
+                    .height(72.dp)
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color.Black.copy(alpha = 0.65f), Color.Transparent)
+                            listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent)
                         )
                     ),
             ) {
@@ -2407,29 +2408,12 @@ fun PlayerScreen(
                     Text(
                         text = currentTitle,
                         color = Color.White,
-                        style = MaterialTheme.typography.titleSmall,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !isTv) {
-                        IconButton(
-                            onClick = {
-                                pokeControls()
-                                runCatching {
-                                    activity?.enterPictureInPictureMode(
-                                        PictureInPictureParams.Builder()
-                                            .setAspectRatio(Rational(16, 9))
-                                            .build()
-                                    )
-                                }
-                            },
-                            modifier = Modifier.tvFocusRing(CircleShape, scale = 1.08f),
-                        ) {
-                            Icon(AppIcons.PictureInPicture, contentDescription = "Picture in picture", tint = Color.White)
-                        }
-                    }
                     IconButton(
                         onClick = {
                             pokeControls()
@@ -2462,7 +2446,7 @@ fun PlayerScreen(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(30.dp),
+                horizontalArrangement = Arrangement.spacedBy(36.dp),
             ) {
                 CenterControlButton(
                     onClick = {
@@ -2474,7 +2458,7 @@ fun PlayerScreen(
                         AppIcons.Replay10,
                         contentDescription = "Back 10 seconds",
                         tint = Color.White,
-                        modifier = Modifier.size(34.dp),
+                        modifier = Modifier.size(32.dp),
                     )
                 }
                 Box(contentAlignment = Alignment.Center) {
@@ -2482,16 +2466,16 @@ fun PlayerScreen(
                         CircularProgressIndicator(
                             color = Color.White,
                             strokeWidth = 3.dp,
-                            modifier = Modifier.size(78.dp),
+                            modifier = Modifier.size(64.dp),
                         )
                     }
                     IconButton(
                         onClick = { togglePlayPause() },
                         modifier = Modifier
                             .focusRequester(centerPlayFocusRequester)
-                            .size(72.dp)
+                            .size(64.dp)
                             .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.45f))
+                            .background(Color.Black.copy(alpha = 0.25f))
                             .tvFocusRing(CircleShape, scale = 1.08f),
                     ) {
                         Icon(
@@ -2506,7 +2490,7 @@ fun PlayerScreen(
                                 else -> "Play"
                             },
                             tint = Color.White,
-                            modifier = Modifier.size(40.dp),
+                            modifier = Modifier.size(36.dp),
                         )
                     }
                 }
@@ -2520,7 +2504,7 @@ fun PlayerScreen(
                         AppIcons.Forward10,
                         contentDescription = "Forward 10 seconds",
                         tint = Color.White,
-                        modifier = Modifier.size(34.dp),
+                        modifier = Modifier.size(32.dp),
                     )
                 }
             }
@@ -2585,7 +2569,10 @@ fun PlayerScreen(
             }
         }
 
-        // Bottom gradient bar: seek + times, then value chips / Next Episode.
+        // Bottom gradient bar, matched to the website player: full-width
+        // seek bar first, then Play / time on the left and Next EP /
+        // headphones / CC / HD / Settings / PiP / exit on the right.
+        // No value chips or capsules over the video.
         AnimatedVisibility(
             visible = showControls,
             enter = fadeIn(tween(durationMillis = 250)),
@@ -2600,10 +2587,10 @@ fun PlayerScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(140.dp)
+                    .height(104.dp)
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.75f))
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.60f))
                         )
                     ),
             ) {
@@ -2612,273 +2599,171 @@ fun PlayerScreen(
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
                         .windowInsetsPadding(WindowInsets.displayCutout)
-                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = formatTime(displayPositionMs),
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                        )
-                        MinimalSeekBar(
-                            fraction = seekFraction,
-                            bufferedFraction = bufferedFraction,
-                            enabled = durationMs != C.TIME_UNSET && durationMs > 0,
-                            focused = seekbarFocused,
-                            onScrubFraction = { fraction ->
-                                if (durationMs != C.TIME_UNSET && durationMs > 0) {
-                                    scrubPositionMs =
-                                        (fraction * durationMs).toLong()
+                    MinimalSeekBar(
+                        fraction = seekFraction,
+                        bufferedFraction = bufferedFraction,
+                        enabled = durationMs != C.TIME_UNSET && durationMs > 0,
+                        focused = seekbarFocused,
+                        onScrubFraction = { fraction ->
+                            if (durationMs != C.TIME_UNSET && durationMs > 0) {
+                                scrubPositionMs =
+                                    (fraction * durationMs).toLong()
+                                resetHideTimer()
+                            }
+                        },
+                        onScrubFinished = {
+                            val target = scrubPositionMs
+                            scrubPositionMs = null
+                            if (target != null) {
+                                try {
+                                    player.seekTo(target)
+                                    positionMs = target
+                                } catch (_: Exception) {
+                                }
+                            }
+                            pokeControls()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(seekbarFocusRequester)
+                            .onFocusChanged {
+                                seekbarFocused = it.isFocused
+                                if (it.isFocused) {
                                     resetHideTimer()
+                                } else if (isTv && remoteScrubActive) {
+                                    cancelScrub()
                                 }
-                            },
-                            onScrubFinished = {
-                                val target = scrubPositionMs
-                                scrubPositionMs = null
-                                if (target != null) {
-                                    try {
-                                        player.seekTo(target)
-                                        positionMs = target
-                                    } catch (_: Exception) {
-                                    }
-                                }
-                                pokeControls()
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(horizontal = 10.dp)
-                                .focusRequester(seekbarFocusRequester)
-                                .onFocusChanged {
-                                    seekbarFocused = it.isFocused
-                                    if (it.isFocused) {
-                                        resetHideTimer()
-                                    } else if (isTv && remoteScrubActive) {
-                                        // Focus left without OK: drop preview.
-                                        cancelScrub()
-                                    }
-                                }
-                                .focusProperties {
-                                    // DPAD is intercepted in the key handler
-                                    // (scrub / back to row); no spatial moves.
-                                    left = FocusRequester.Cancel
-                                    right = FocusRequester.Cancel
-                                    up = FocusRequester.Cancel
-                                    down = FocusRequester.Cancel
-                                }
-                                .tvFocusRing(RoundedCornerShape(50)),
-                        )
-                        Text(
-                            text = formatTime(durationMs),
-                            color = Color.White.copy(alpha = 0.85f),
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
+                            }
+                            .focusProperties {
+                                left = FocusRequester.Cancel
+                                right = FocusRequester.Cancel
+                                up = FocusRequester.Cancel
+                                down = FocusRequester.Cancel
+                            }
+                            .tvFocusRing(RoundedCornerShape(50)),
+                    )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        if (isTv && prevHandoffEpisode != null) {
-                            ValueChip(
-                                label = "Prev Ep",
-                                focusRequester = prevEpisodeFocusRequester,
-                                modifier = rowControlModifier(
-                                    prevEpisodeFocusRequester,
-                                    left = null,
-                                    right = bottomPlayFocusRequester,
-                                ),
-                                icon = {
-                                    Icon(
-                                        AppIcons.SkipNext,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier
-                                            .size(17.dp)
-                                            .graphicsLayer(rotationZ = 180f),
-                                    )
-                                },
-                                onClick = { playPrevEpisode() },
-                            )
-                        }
-                        IconButton(
+                        WebsitePlayerIconButton(
+                            icon = when {
+                                isEnded -> AppIcons.Replay
+                                isPlaying -> AppIcons.Pause
+                                else -> AppIcons.PlayArrow
+                            },
+                            contentDescription = when {
+                                isEnded -> "Replay"
+                                isPlaying -> "Pause"
+                                else -> "Play"
+                            },
                             onClick = { togglePlayPause() },
                             modifier = Modifier
                                 .focusRequester(bottomPlayFocusRequester)
                                 .then(
                                     rowControlModifier(
                                         bottomPlayFocusRequester,
-                                        left = if (isTv &&
-                                            prevHandoffEpisode != null
-                                        ) {
-                                            prevEpisodeFocusRequester
-                                        } else {
-                                            null
-                                        },
-                                        right = if (hasNextEpisode) {
+                                        left = null,
+                                        right = if (!resolvedIsMovie) {
                                             nextEpisodeFocusRequester
                                         } else {
-                                            qualityChipFocusRequester
+                                            audioChipFocusRequester
                                         },
                                     )
-                                )
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.45f))
-                                .tvFocusRing(CircleShape, scale = 1.08f),
-                        ) {
-                            Icon(
-                                when {
-                                    isEnded -> AppIcons.Replay
-                                    isPlaying -> AppIcons.Pause
-                                    else -> AppIcons.PlayArrow
-                                },
-                                contentDescription = when {
-                                    isEnded -> "Replay"
-                                    isPlaying -> "Pause"
-                                    else -> "Play"
-                                },
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
-                        if (hasNextEpisode) {
-                            ValueChip(
-                                label = "Next Ep",
-                                focusRequester = nextEpisodeFocusRequester,
-                                modifier = rowControlModifier(
-                                    nextEpisodeFocusRequester,
-                                    left = bottomPlayFocusRequester,
-                                    right = qualityChipFocusRequester,
                                 ),
-                                icon = {
-                                    Icon(
-                                        AppIcons.SkipNext,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(17.dp),
-                                    )
-                                },
-                                onClick = { playNextEpisode() },
+                            iconSize = 24.dp,
+                        )
+                        Text(
+                            text = formatTime(displayPositionMs) + " / " +
+                                formatTime(durationMs),
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
+                        if (!resolvedIsMovie) {
+                            WebsitePlayerIconButton(
+                                icon = AppIcons.SkipNext,
+                                contentDescription = "Next Episode",
+                                onClick = { if (hasNextEpisode) playNextEpisode() },
+                                enabled = hasNextEpisode,
+                                modifier = Modifier
+                                    .focusRequester(nextEpisodeFocusRequester)
+                                    .then(
+                                        rowControlModifier(
+                                            nextEpisodeFocusRequester,
+                                            left = bottomPlayFocusRequester,
+                                            right = audioChipFocusRequester,
+                                        )
+                                    ),
+                                iconSize = 24.dp,
                             )
                         }
-                        Spacer(modifier = Modifier.weight(1f))
-                        ValueChip(
-                            label = qualityChip,
-                            focusRequester = qualityChipFocusRequester,
-                            modifier = rowControlModifier(
-                                qualityChipFocusRequester,
-                                left = if (hasNextEpisode) {
-                                    nextEpisodeFocusRequester
-                                } else {
-                                    bottomPlayFocusRequester
-                                },
-                                right = audioChipFocusRequester,
-                            ),
-                            icon = {
-                                Icon(
-                                    AppIcons.HighQuality,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(17.dp),
-                                )
-                            },
-                            onClick = {
-                                settingsReturnFocus = qualityChipFocusRequester
-                                settingsTab = PlayerSettingsTab.QUALITY
-                                pokeControls()
-                            },
-                        )
-                        ValueChip(
-                            label = audioChip,
-                            focusRequester = audioChipFocusRequester,
-                            modifier = rowControlModifier(
-                                audioChipFocusRequester,
-                                left = qualityChipFocusRequester,
-                                right = subtitleChipFocusRequester,
-                            ),
-                            icon = {
-                                Icon(
-                                    AppIcons.Audiotrack,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(17.dp),
-                                )
-                            },
+                        WebsitePlayerIconButton(
+                            icon = AppIcons.Headphones,
+                            contentDescription = "Audio: $audioChip",
                             onClick = {
                                 settingsReturnFocus = audioChipFocusRequester
                                 settingsTab = PlayerSettingsTab.AUDIO
                                 pokeControls()
                             },
+                            modifier = Modifier
+                                .focusRequester(audioChipFocusRequester)
+                                .then(
+                                    rowControlModifier(
+                                        audioChipFocusRequester,
+                                        left = if (!resolvedIsMovie) {
+                                            nextEpisodeFocusRequester
+                                        } else {
+                                            bottomPlayFocusRequester
+                                        },
+                                        right = subtitleChipFocusRequester,
+                                    )
+                                ),
                         )
-                        ValueChip(
-                            label = subtitleChip,
-                            focusRequester = subtitleChipFocusRequester,
-                            modifier = rowControlModifier(
-                                subtitleChipFocusRequester,
-                                left = audioChipFocusRequester,
-                                right = speedChipFocusRequester,
-                            ),
-                            icon = {
-                                Icon(
-                                    AppIcons.ClosedCaption,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(17.dp),
-                                )
-                            },
+                        WebsitePlayerIconButton(
+                            icon = AppIcons.ClosedCaption,
+                            contentDescription = "Subtitles: $subtitleChip",
                             onClick = {
                                 settingsReturnFocus = subtitleChipFocusRequester
                                 settingsTab = PlayerSettingsTab.SUBTITLES
                                 pokeControls()
                             },
+                            modifier = Modifier
+                                .focusRequester(subtitleChipFocusRequester)
+                                .then(
+                                    rowControlModifier(
+                                        subtitleChipFocusRequester,
+                                        left = audioChipFocusRequester,
+                                        right = qualityChipFocusRequester,
+                                    )
+                                ),
                         )
-                        ValueChip(
-                            label = formatSpeed(speed),
-                            focusRequester = speedChipFocusRequester,
-                            modifier = rowControlModifier(
-                                speedChipFocusRequester,
-                                left = subtitleChipFocusRequester,
-                                right = resizeChipFocusRequester,
-                            ),
-                            icon = {
-                                Icon(
-                                    AppIcons.Speed,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(17.dp),
-                                )
-                            },
+                        WebsitePlayerIconButton(
+                            icon = AppIcons.HighQuality,
+                            contentDescription = "Quality: $qualityChip",
                             onClick = {
-                                settingsReturnFocus = speedChipFocusRequester
-                                settingsTab = PlayerSettingsTab.SPEED
+                                settingsReturnFocus = qualityChipFocusRequester
+                                settingsTab = PlayerSettingsTab.QUALITY
                                 pokeControls()
                             },
+                            modifier = Modifier
+                                .focusRequester(qualityChipFocusRequester)
+                                .then(
+                                    rowControlModifier(
+                                        qualityChipFocusRequester,
+                                        left = subtitleChipFocusRequester,
+                                        right = settingsGearFocusRequester,
+                                    )
+                                ),
                         )
-                        ValueChip(
-                            label = resizeMode.label,
-                            focusRequester = resizeChipFocusRequester,
-                            modifier = rowControlModifier(
-                                resizeChipFocusRequester,
-                                left = speedChipFocusRequester,
-                                right = settingsGearFocusRequester,
-                            ),
-                            icon = {
-                                Icon(
-                                    AppIcons.AspectRatio,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(17.dp),
-                                )
-                            },
-                            onClick = {
-                                settingsReturnFocus = resizeChipFocusRequester
-                                settingsTab = PlayerSettingsTab.RESIZE
-                                pokeControls()
-                            },
-                        )
-                        IconButton(
+                        WebsitePlayerIconButton(
+                            icon = AppIcons.Settings,
+                            contentDescription = "Settings",
                             onClick = {
                                 settingsReturnFocus = settingsGearFocusRequester
                                 settingsTab = PlayerSettingsTab.QUALITY
@@ -2889,22 +2774,32 @@ fun PlayerScreen(
                                 .then(
                                     rowControlModifier(
                                         settingsGearFocusRequester,
-                                        left = resizeChipFocusRequester,
+                                        left = qualityChipFocusRequester,
                                         right = null,
                                     )
-                                )
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.45f))
-                                .tvFocusRing(CircleShape, scale = 1.08f),
-                        ) {
-                            Icon(
-                                AppIcons.Settings,
-                                contentDescription = "Settings",
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp),
+                                ),
+                        )
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !isTv) {
+                            WebsitePlayerIconButton(
+                                icon = AppIcons.PictureInPicture,
+                                contentDescription = "Picture in picture",
+                                onClick = {
+                                    pokeControls()
+                                    runCatching {
+                                        activity?.enterPictureInPictureMode(
+                                            PictureInPictureParams.Builder()
+                                                .setAspectRatio(Rational(16, 9))
+                                                .build()
+                                        )
+                                    }
+                                },
                             )
                         }
+                        WebsitePlayerIconButton(
+                            icon = AppIcons.FullscreenExit,
+                            contentDescription = "Exit fullscreen",
+                            onClick = { exitPlayer() },
+                        )
                     }
                 }
             }
@@ -3199,7 +3094,9 @@ private fun MinimalSeekBar(
     // Latest callbacks without restarting the pointer loop mid-drag.
     val currentScrub by rememberUpdatedState(onScrubFraction)
     val currentFinished by rememberUpdatedState(onScrubFinished)
-    val activeColor = MaterialTheme.colorScheme.primary
+    val activeBrush = Brush.horizontalGradient(
+        listOf(Color(0xFF7C3AED), Color(0xFFD946EF))
+    )
     val played = fraction.coerceIn(0f, 1f)
     val buffered = bufferedFraction.coerceIn(0f, 1f)
 
@@ -3278,21 +3175,21 @@ private fun MinimalSeekBar(
                 .fillMaxWidth()
                 .height(if (isFocused) 4.dp else 3.dp)
                 .clip(RoundedCornerShape(50))
-                .background(Color.White.copy(alpha = 0.18f)),
+                .background(Color.White.copy(alpha = 0.25f)),
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxHeight()
                     .fillMaxWidth(buffered)
-                    .background(Color.White.copy(alpha = 0.38f)),
+                    .background(Color.White.copy(alpha = 0.35f)),
             )
             Box(
                 modifier = Modifier
                     .fillMaxHeight()
                     .fillMaxWidth(played)
                     .background(
-                        if (enabled) activeColor
-                        else activeColor.copy(alpha = 0.5f)
+                        brush = activeBrush,
+                        alpha = if (enabled) 1f else 0.5f,
                     ),
             )
         }
@@ -3305,9 +3202,10 @@ private fun MinimalSeekBar(
                 }
                 .clip(CircleShape)
                 .background(
-                    if (enabled) Color.White
-                    else Color.White.copy(alpha = 0.5f)
-                ),
+                    if (enabled) Color(0xFFD946EF)
+                    else Color(0xFFD946EF).copy(alpha = 0.5f)
+                )
+                .border(2.dp, Color.White, CircleShape),
         )
     }
 }
@@ -3315,8 +3213,9 @@ private fun MinimalSeekBar(
 /**
  * Embedded 16:9 watch player for the detail page. Custom Compose controls
  * (PlayerView controller off): tap to show/hide, double-tap sides to skip
- * 10s, center play/pause, bottom Quality/Audio/CC/Speed chips opening the
- * same settings bottom sheet as fullscreen, seek bar with times and a
+ * 10s, center play/pause, website-matched bottom bar (seek bar, then
+ * Play/time/Next EP/headphones/CC/HD/Settings/fullscreen) opening the
+ * same settings bottom sheet as fullscreen, and a
  * fullscreen button that hands off to [PlayerScreen]. Subtitles are
  * force-enabled (saved/Bangla/English/first) unless the user persisted Off,
  * with the same persisted size/color/background style as fullscreen. The
@@ -3337,6 +3236,8 @@ fun InlineWatchPlayer(
     episode: Int? = null,
     isMovie: Boolean = false,
     downloadId: String? = null,
+    hasNextEpisode: Boolean = false,
+    onNextEpisode: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val prefs = remember(context) { playerPrefs(context) }
@@ -3402,7 +3303,7 @@ fun InlineWatchPlayer(
     var widthPx by remember { mutableIntStateOf(0) }
     var heightPx by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
-    val bottomZonePx = with(density) { 122.dp.toPx() }
+    val bottomZonePx = with(density) { 88.dp.toPx() }
     val centerZonePx = with(density) { 44.dp.toPx() }
 
     var speed by remember(player) {
@@ -3927,16 +3828,16 @@ fun InlineWatchPlayer(
                     CircularProgressIndicator(
                         color = Color.White,
                         strokeWidth = 3.dp,
-                        modifier = Modifier.size(66.dp),
+                        modifier = Modifier.size(56.dp),
                     )
                 }
                 IconButton(
                     onClick = { togglePlayPause() },
                     modifier = Modifier
                         .focusRequester(centerPlayFocusRequester)
-                        .size(60.dp)
+                        .size(56.dp)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.45f))
+                        .background(Color.Black.copy(alpha = 0.25f))
                         .tvFocusRing(CircleShape, scale = 1.08f),
                 ) {
                     Icon(
@@ -3951,7 +3852,7 @@ fun InlineWatchPlayer(
                             else -> "Play"
                         },
                         tint = Color.White,
-                        modifier = Modifier.size(34.dp),
+                        modifier = Modifier.size(32.dp),
                     )
                 }
             }
@@ -3965,8 +3866,10 @@ fun InlineWatchPlayer(
             )
         }
 
-        // Bottom gradient bar: Quality/Audio/CC/Speed chips, then seek +
-        // times + fullscreen.
+        // Bottom gradient bar, matched to the website player: full-width
+        // seek bar first, then Play / time on the left and Next EP /
+        // headphones / CC / HD / Settings / fullscreen on the right.
+        // No value chips or capsules over the video.
         AnimatedVisibility(
             visible = showControls,
             enter = fadeIn(tween(durationMillis = 250)),
@@ -3981,10 +3884,10 @@ fun InlineWatchPlayer(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(122.dp)
+                    .height(88.dp)
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.75f))
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.60f))
                         )
                     ),
             ) {
@@ -3992,138 +3895,138 @@ fun InlineWatchPlayer(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        ValueChip(
-                            label = qualityChipLabel(selectedVideo),
-                            focusRequester = qualityChipFocusRequester,
-                            icon = {
-                                Icon(
-                                    AppIcons.HighQuality,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(16.dp),
-                                )
+                    MinimalSeekBar(
+                        fraction = seekFraction,
+                        bufferedFraction = bufferedFraction,
+                        enabled = durationMs != C.TIME_UNSET && durationMs > 0,
+                        focused = false,
+                        onScrubFraction = { fraction ->
+                            if (durationMs != C.TIME_UNSET && durationMs > 0) {
+                                scrubPositionMs = (fraction * durationMs).toLong()
+                                interactionTick++
+                            }
+                        },
+                        onScrubFinished = {
+                            val target = scrubPositionMs
+                            scrubPositionMs = null
+                            if (target != null) {
+                                try {
+                                    player.seekTo(target)
+                                    positionMs = target
+                                } catch (_: Exception) {
+                                }
+                            }
+                            pokeControls()
+                        },
+                        onRemoteSeek = { side -> remoteSeek(side, 0) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tvFocusRing(RoundedCornerShape(50)),
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        WebsitePlayerIconButton(
+                            icon = when {
+                                isEnded -> AppIcons.Replay
+                                isPlaying -> AppIcons.Pause
+                                else -> AppIcons.PlayArrow
                             },
-                            onClick = {
-                                settingsReturnFocus = qualityChipFocusRequester
-                                settingsTab = PlayerSettingsTab.QUALITY
-                                pokeControls()
+                            contentDescription = when {
+                                isEnded -> "Replay"
+                                isPlaying -> "Pause"
+                                else -> "Play"
                             },
+                            onClick = { togglePlayPause() },
+                            iconSize = 22.dp,
+                            buttonSize = 36.dp,
                         )
-                        ValueChip(
-                            label = audioChipLabel(selectedAudio),
-                            focusRequester = audioChipFocusRequester,
-                            icon = {
-                                Icon(
-                                    AppIcons.Audiotrack,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            },
+                        Text(
+                            text = formatTime(displayPositionMs) + " / " +
+                                formatTime(durationMs),
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 2.dp),
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
+                        if (!isMovie && onNextEpisode != null) {
+                            WebsitePlayerIconButton(
+                                icon = AppIcons.SkipNext,
+                                contentDescription = "Next Episode",
+                                onClick = { if (hasNextEpisode) onNextEpisode() },
+                                enabled = hasNextEpisode,
+                                iconSize = 22.dp,
+                                buttonSize = 36.dp,
+                            )
+                        }
+                        WebsitePlayerIconButton(
+                            icon = AppIcons.Headphones,
+                            contentDescription = "Audio: " +
+                                audioChipLabel(selectedAudio),
                             onClick = {
                                 settingsReturnFocus = audioChipFocusRequester
                                 settingsTab = PlayerSettingsTab.AUDIO
                                 pokeControls()
                             },
-                        )
-                        ValueChip(
-                            label = externalSubtitleChipLabel(
-                                externalSubtitles, subtitlesOffPref, selectedText,
+                            modifier = Modifier.focusRequester(
+                                audioChipFocusRequester
                             ),
-                            focusRequester = subtitleChipFocusRequester,
-                            icon = {
-                                Icon(
-                                    AppIcons.ClosedCaption,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            },
+                            iconSize = 18.dp,
+                            buttonSize = 36.dp,
+                        )
+                        WebsitePlayerIconButton(
+                            icon = AppIcons.ClosedCaption,
+                            contentDescription = "Subtitles: " +
+                                externalSubtitleChipLabel(
+                                    externalSubtitles, subtitlesOffPref, selectedText,
+                                ),
                             onClick = {
                                 settingsReturnFocus = subtitleChipFocusRequester
                                 settingsTab = PlayerSettingsTab.SUBTITLES
                                 pokeControls()
                             },
+                            modifier = Modifier.focusRequester(
+                                subtitleChipFocusRequester
+                            ),
+                            iconSize = 18.dp,
+                            buttonSize = 36.dp,
                         )
-                        ValueChip(
-                            label = formatSpeed(speed),
-                            focusRequester = speedChipFocusRequester,
-                            icon = {
-                                Icon(
-                                    AppIcons.Speed,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            },
+                        WebsitePlayerIconButton(
+                            icon = AppIcons.HighQuality,
+                            contentDescription = "Quality: " +
+                                qualityChipLabel(selectedVideo),
                             onClick = {
-                                settingsReturnFocus = speedChipFocusRequester
-                                settingsTab = PlayerSettingsTab.SPEED
+                                settingsReturnFocus = qualityChipFocusRequester
+                                settingsTab = PlayerSettingsTab.QUALITY
                                 pokeControls()
                             },
+                            modifier = Modifier.focusRequester(
+                                qualityChipFocusRequester
+                            ),
+                            iconSize = 18.dp,
+                            buttonSize = 36.dp,
                         )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = formatTime(displayPositionMs),
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                        )
-                        MinimalSeekBar(
-                            fraction = seekFraction,
-                            bufferedFraction = bufferedFraction,
-                            enabled = durationMs != C.TIME_UNSET && durationMs > 0,
-                            focused = false,
-                            onScrubFraction = { fraction ->
-                                if (durationMs != C.TIME_UNSET && durationMs > 0) {
-                                    scrubPositionMs = (fraction * durationMs).toLong()
-                                    interactionTick++
-                                }
-                            },
-                            onScrubFinished = {
-                                val target = scrubPositionMs
-                                scrubPositionMs = null
-                                if (target != null) {
-                                    try {
-                                        player.seekTo(target)
-                                        positionMs = target
-                                    } catch (_: Exception) {
-                                    }
-                                }
+                        WebsitePlayerIconButton(
+                            icon = AppIcons.Settings,
+                            contentDescription = "Settings",
+                            onClick = {
+                                settingsReturnFocus = qualityChipFocusRequester
+                                settingsTab = PlayerSettingsTab.QUALITY
                                 pokeControls()
                             },
-                            // TV: Left/Right on the focused bar seeks
-                            // -/+10s, as the old Slider's key handling did.
-                            onRemoteSeek = { side -> remoteSeek(side, 0) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(horizontal = 8.dp)
-                                .tvFocusRing(RoundedCornerShape(50)),
+                            iconSize = 18.dp,
+                            buttonSize = 36.dp,
                         )
-                        Text(
-                            text = formatTime(durationMs),
-                            color = Color.White.copy(alpha = 0.85f),
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                        )
-                        IconButton(
+                        WebsitePlayerIconButton(
+                            icon = AppIcons.Fullscreen,
+                            contentDescription = "Fullscreen",
                             onClick = onFullscreen,
-                            modifier = Modifier
-                                .tvFocusRing(CircleShape, scale = 1.08f),
-                        ) {
-                            Icon(
-                                AppIcons.Fullscreen,
-                                contentDescription = "Fullscreen",
-                                tint = Color.White,
-                            )
-                        }
+                            iconSize = 18.dp,
+                            buttonSize = 36.dp,
+                        )
                     }
                 }
             }
@@ -4314,7 +4217,7 @@ private fun PlayerSettingsSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Color(0xFF141418),
+        containerColor = Color(0xF20A0C10),
         contentColor = Color.White,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -4362,7 +4265,7 @@ private fun PlayerSettingsSheet(
                                 }
                             ),
                         text = { Text(entry.label) },
-                        selectedContentColor = MaterialTheme.colorScheme.secondary,
+                        selectedContentColor = Color(0xFFD946EF),
                         unselectedContentColor = Color.White.copy(alpha = 0.7f),
                     )
                 }
@@ -4587,48 +4490,39 @@ private fun CenterControlButton(
     IconButton(
         onClick = onClick,
         modifier = Modifier
-            .size(56.dp)
-            .clip(CircleShape)
-            .background(Color.Black.copy(alpha = 0.35f))
+            .size(48.dp)
             .tvFocusRing(CircleShape, scale = 1.08f),
     ) {
         content()
     }
 }
 
+/**
+ * Website player icon button: bare white SVG/vector icon over the
+ * gradient, no chip, capsule, stroke or filled circle behind it.
+ */
 @Composable
-private fun ValueChip(
-    label: String,
-    icon: @Composable () -> Unit,
+private fun WebsitePlayerIconButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
     onClick: () -> Unit,
-    focusRequester: FocusRequester? = null,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    iconSize: androidx.compose.ui.unit.Dp = 20.dp,
+    buttonSize: androidx.compose.ui.unit.Dp = 40.dp,
 ) {
-    Row(
-        modifier = Modifier
-            .then(modifier)
-            .then(
-                if (focusRequester != null) {
-                    Modifier.focusRequester(focusRequester)
-                } else {
-                    Modifier
-                }
-            )
-            .clip(RoundedCornerShape(50))
-            .background(Color.Black.copy(alpha = 0.45f))
-            .tvFocusRing(RoundedCornerShape(50), scale = 1.05f)
-            .clickable { onClick() }
-            .padding(horizontal = 11.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier
+            .size(buttonSize)
+            .tvFocusRing(CircleShape, scale = 1.08f),
     ) {
-        icon()
-        Text(
-            text = label,
-            color = Color.White,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
+        Icon(
+            icon,
+            contentDescription = contentDescription,
+            tint = if (enabled) Color.White else Color.White.copy(alpha = 0.35f),
+            modifier = Modifier.size(iconSize),
         )
     }
 }
