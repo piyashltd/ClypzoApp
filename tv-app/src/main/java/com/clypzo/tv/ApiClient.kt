@@ -1,0 +1,204 @@
+package com.clypzo.tv
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+
+/**
+ * Guest (no-auth) client for the existing Clypzo API.
+ * Base + shapes mirror the web frontend (`frontend/src/config/api.js`,
+ * `backend/routes/publicRoutes.js`):
+ *  - GET /api/v1/contents?type=&page=&limit=&q=      -> { success, data[], pagination }
+ *    Dedicated filters via `filter=` (combined with `type=` when given):
+ *      filter=bangla-dubbed -> ONLY titles tagged `bangla-dub` or
+ *        `bangla-dubbed` (a Bangla audio/language track alone does NOT
+ *        qualify; the plain `tag=` param matches a single tag, so it
+ *        cannot cover both spellings).
+ *      filter=bangla-movies -> movies with Bangla (BN) audio/language.
+ *  - GET /api/v1/contents/:type/:slugOrToken        -> { success, data, related[] }
+ *  - GET /api/v1/search/suggest?q=&limit=           -> { success, data[], didYouMean }
+ *  - GET /api/v1/search/trending?limit=             -> { success, popular[], recent[] }
+ */
+object ApiClient {
+
+    const val DEFAULT_BASE_URL = "https://api-backend1.up.railway.app"
+
+    @Volatile
+    var baseUrl: String = DEFAULT_BASE_URL
+        set(value) {
+            field = value.trim().trimEnd('/').ifBlank { DEFAULT_BASE_URL }
+        }
+
+    val BASE_URL: String get() = baseUrl
+
+    private val http: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .build()
+
+    suspend fun contents(
+        type: String? = null,
+        page: Int = 1,
+        limit: Int = 24,
+        query: String? = null,
+        tag: String? = null,
+        filter: String? = null,
+        status: String? = null,
+        language: String? = null,
+    ): List<ContentSummary> {
+        val params = mutableListOf("page=$page", "limit=$limit")
+        if (!type.isNullOrBlank()) params += "type=${enc(type)}"
+        if (!query.isNullOrBlank()) params += "q=${enc(query)}"
+        if (!tag.isNullOrBlank()) params += "tag=${enc(tag)}"
+        if (!filter.isNullOrBlank()) params += "filter=${enc(filter)}"
+        if (!status.isNullOrBlank()) params += "status=${enc(status)}"
+        if (!language.isNullOrBlank()) params += "language=${enc(language)}"
+        val json = getJson("/api/v1/contents?${params.joinToString("&")}")
+        return json.optJSONArray("data").toSummaries()
+    }
+
+    suspend fun trending(limit: Int = 12): Pair<List<ContentSummary>, List<ContentSummary>> {
+        val json = getJson("/api/v1/search/trending?limit=$limit")
+        return json.optJSONArray("popular").toSummaries() to
+            json.optJSONArray("recent").toSummaries()
+    }
+
+    suspend fun suggest(query: String, limit: Int = 12): List<ContentSummary> {
+        if (query.isBlank()) return emptyList()
+        val json = getJson("/api/v1/search/suggest?q=${enc(query)}&limit=$limit")
+        return json.optJSONArray("data").toSummaries()
+    }
+
+    suspend fun detail(type: String, id: String): ContentDetail {
+        val json = getJson("/api/v1/contents/${enc(type)}/${enc(id)}")
+        val data = json.optJSONObject("data")
+            ?: throw IOException(json.optString("message", "Title not found"))
+        // subtitle_key normally rides inside `data` (it is a Content
+        // field); accept it at the envelope level too, just in case.
+        val envelopeKey = json.str("subtitle_key").ifBlank { json.str("subtitleKey") }
+        return parseDetail(data, json.optJSONArray("related").toSummaries(), envelopeKey)
+    }
+
+    // ---- parsing helpers (org.json, tolerant of missing fields) ----
+
+    private fun enc(value: String): String =
+        URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
+    private suspend fun getJson(path: String): JSONObject = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url(BASE_URL + path)
+            .header("Accept", "application/json")
+            .header("User-Agent", "ClypzoAndroid/1.0")
+            .build()
+        http.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            val json = runCatching { JSONObject(body) }.getOrNull()
+            if (!response.isSuccessful || json == null || !json.optBoolean("success", false)) {
+                throw IOException(
+                    json?.optString("message")?.takeIf { it.isNotBlank() }
+                        ?: "Request failed (${response.code})"
+                )
+            }
+            json
+        }
+    }
+
+    private fun JSONArray?.toSummaries(): List<ContentSummary> {
+        if (this == null) return emptyList()
+        return (0 until length()).mapNotNull { i -> optJSONObject(i)?.let(::parseSummary) }
+            .filter { it.title.isNotBlank() && it.id.isNotBlank() }
+    }
+
+    private fun JSONObject.stringList(key: String): List<String> {
+        val arr = optJSONArray(key) ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            arr.optString(i).takeIf { it.isNotBlank() && it != "null" }
+        }
+    }
+
+    private fun JSONObject.str(key: String): String =
+        optString(key).takeIf { it != "null" }.orEmpty()
+
+    /**
+     * Episode length as a human string ("1h 5m"), used for the download
+     * sheet's per-episode size estimate. The API's `duration` string is
+     * the primary source but is often blank; when it is, fall back to a
+     * numeric minutes field (`duration_minutes` / `runtime_minutes` /
+     * `runtime`, TMDB-style) and render it as e.g. "65m". Still blank
+     * when the API carries no length at all — the download sheet then
+     * measures the episode's own m3u8 playlist instead.
+     */
+    private fun JSONObject.episodeDuration(): String {
+        str("duration").takeIf { it.isNotBlank() }?.let { return it }
+        val minutes = listOf("duration_minutes", "runtime_minutes", "runtime")
+            .firstNotNullOfOrNull { key ->
+                optDouble(key, 0.0).takeIf { it > 0 && it <= 24 * 60 }
+            } ?: return ""
+        return if (minutes % 1.0 == 0.0) "${minutes.toInt()}m" else "${minutes}m"
+    }
+
+    private fun parseSummary(obj: JSONObject): ContentSummary = ContentSummary(
+        title = obj.str("title"),
+        slug = obj.str("slug").takeIf { it.isNotBlank() },
+        token = obj.str("token").takeIf { it.isNotBlank() },
+        type = obj.str("type").ifBlank { "movies" },
+        poster = obj.str("poster"),
+        backdrop = obj.str("backdrop").ifBlank { obj.stringList("screenshots").firstOrNull().orEmpty() },
+        rating = obj.optDouble("rating", 0.0),
+        quality = obj.str("quality"),
+        releaseDate = obj.str("release_date"),
+        genres = obj.stringList("genres"),
+        status = obj.str("status"),
+        languages = obj.stringList("languages"),
+        views = obj.optLong("views", 0),
+        subtitleKey = obj.str("subtitle_key").ifBlank { obj.str("subtitleKey") }.trim(),
+    )
+
+    private fun parseDetail(
+        obj: JSONObject,
+        related: List<ContentSummary>,
+        envelopeSubtitleKey: String = "",
+    ): ContentDetail {
+        val episodesArr = obj.optJSONArray("episodes")
+        val episodes = if (episodesArr == null) emptyList() else
+            (0 until episodesArr.length()).mapNotNull { i ->
+                val ep = episodesArr.optJSONObject(i) ?: return@mapNotNull null
+                Episode(
+                    season = ep.optInt("season", 1).coerceAtLeast(1),
+                    number = ep.optInt("episode_number", 0),
+                    title = ep.str("title"),
+                    duration = ep.episodeDuration(),
+                    m3u8Url = ep.str("m3u8_url"),
+                    isNew = ep.optBoolean("is_new", false),
+                )
+            }.filter { it.number > 0 }
+        val castArr = obj.optJSONArray("cast")
+        val cast = if (castArr == null) emptyList() else
+            (0 until castArr.length()).mapNotNull { i ->
+                val member = castArr.optJSONObject(i) ?: return@mapNotNull null
+                CastMember(member.str("name"), member.str("character"), member.str("avatar"))
+                    .takeIf { it.name.isNotBlank() }
+            }
+        return ContentDetail(
+            summary = parseSummary(obj),
+            storyline = obj.str("storyline").ifBlank { obj.str("overview") }
+                .ifBlank { obj.str("description") },
+            country = obj.str("country"),
+            subtitles = obj.stringList("subtitles"),
+            screenshots = obj.stringList("screenshots"),
+            cast = cast,
+            movieM3u8Url = obj.str("movie_m3u8_url"),
+            trailerUrl = obj.str("trailer_url").ifBlank { obj.str("trailerUrl") },
+            subtitleKey = obj.str("subtitle_key").ifBlank { obj.str("subtitleKey") }
+                .ifBlank { envelopeSubtitleKey }.trim(),
+            episodes = episodes,
+            related = related,
+        )
+    }
+}

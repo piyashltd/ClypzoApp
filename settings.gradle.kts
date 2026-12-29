@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "Clypzo"
-include(":app")
+include(":app", ":tv-app")
