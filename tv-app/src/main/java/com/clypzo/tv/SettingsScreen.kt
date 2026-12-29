@@ -46,7 +46,7 @@ fun TvSettingsScreen(accent: Color, store: Store, preset: UiPreset, onPresetChan
 
     val layout = LocalTvLayout.current
     LazyColumn(
-        Modifier.fillMaxSize().padding(horizontal = layout.pagePadding, vertical = layout.pagePadding),
+        Modifier.fillMaxSize().padding(start = layout.pagePadding, end = layout.pagePadding, top = layout.pagePadding + layout.topInset, bottom = layout.pagePadding),
         userScrollEnabled = false,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {

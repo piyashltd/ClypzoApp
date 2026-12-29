@@ -20,6 +20,7 @@ import kotlin.math.roundToInt
  */
 data class TvLayoutMetrics(
     val menuWidth: Dp,
+    val topInset: Dp,
     val pagePadding: Dp,
     val posterWidth: Dp,
     val gridColumns: Int,
@@ -34,7 +35,7 @@ data class TvLayoutMetrics(
     val heroTextWidth: Dp,
     val detailTextWidth: Dp,
 ) {
-    val posterHeight: Dp get() = posterWidth * 1.4f
+    val posterHeight: Dp get() = posterWidth * 1.5f
     val continueWidth: Dp get() = posterWidth * 1.75f
     val continueHeight: Dp get() = continueWidth * 0.5625f
     val ottWidth: Dp get() = posterWidth * 1.24f
@@ -42,8 +43,8 @@ data class TvLayoutMetrics(
     val episodeWidth: Dp get() = posterWidth * 1.24f
 }
 
-fun tvLayoutMetrics(widthDp: Float, heightDp: Float): TvLayoutMetrics {
-    val columns = when {
+fun tvLayoutMetrics(widthDp: Float, heightDp: Float, preset: UiPreset = UiPreset.AMBIENT_GLASS): TvLayoutMetrics {
+    val baseColumns = when {
         widthDp >= 1700f -> 9
         widthDp >= 1350f -> 8
         widthDp >= 1050f -> 7
@@ -51,11 +52,18 @@ fun tvLayoutMetrics(widthDp: Float, heightDp: Float): TvLayoutMetrics {
         widthDp >= 620f -> 5
         else -> 4
     }
-    val menuWidth = when {
-        widthDp >= 1350f -> 124.dp
-        widthDp >= 800f -> 108.dp
-        else -> 92.dp
+    // Otaku Grid is the compact explorer: one extra column everywhere.
+    val columns = if (preset == UiPreset.OTAKU_GRID) baseColumns + 1 else baseColumns
+    // Reserved content inset for navigation. Ambient Glass uses a
+    // floating top text pill (no side inset); Cinema/Otaku reserve a
+    // fixed rail inset and the rail itself overlays when it expands,
+    // so focus never pushes the page sideways.
+    val menuWidth = when (preset) {
+        UiPreset.AMBIENT_GLASS -> 0.dp
+        UiPreset.OTAKU_GRID -> 84.dp
+        UiPreset.CINEMA_DARK -> 96.dp
     }
+    val topInset = if (preset == UiPreset.AMBIENT_GLASS) 92.dp else 0.dp
     val pagePadding = when {
         widthDp >= 1350f -> 56.dp
         widthDp >= 800f -> 42.dp
@@ -63,7 +71,7 @@ fun tvLayoutMetrics(widthDp: Float, heightDp: Float): TvLayoutMetrics {
     }
     // Fit `columns` posters (plus gaps and a peek of the next card)
     // into the content area beside the side menu.
-    val contentWidth = widthDp - menuWidth.value - pagePadding.value
+    val contentWidth = widthDp - menuWidth.value - pagePadding.value * 2
     val gap = 16f
     val fitted = (contentWidth - gap * columns) / (columns + 0.35f)
     val posterWidth = fitted.coerceIn(104f, 176f).roundToInt().dp
@@ -71,6 +79,7 @@ fun tvLayoutMetrics(widthDp: Float, heightDp: Float): TvLayoutMetrics {
     val large = widthDp >= 1350f
     return TvLayoutMetrics(
         menuWidth = menuWidth,
+        topInset = topInset,
         pagePadding = pagePadding,
         posterWidth = posterWidth,
         gridColumns = columns,

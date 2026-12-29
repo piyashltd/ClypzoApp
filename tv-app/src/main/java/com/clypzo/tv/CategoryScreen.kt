@@ -4,7 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -14,7 +13,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -80,7 +78,7 @@ internal fun FilterPanel(
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f))) {
         AnimatedVisibility(
             visible = panelVisible,
-            enter = slideInHorizontally(tween(260)) { it } + fadeIn(tween(220)),
+            enter = slideInHorizontally(TvMotion.panelSpring()) { it } + fadeIn(TvMotion.fade()),
             modifier = Modifier.align(Alignment.CenterEnd),
         ) {
         Column(
@@ -250,7 +248,7 @@ fun CategoryScreen(
     Box(Modifier.fillMaxSize()) {
         Column(
             Modifier.fillMaxSize().padding(
-                start = layout.pagePadding, top = layout.pagePadding * 0.8f,
+                start = layout.pagePadding, top = layout.pagePadding * 0.8f + layout.topInset,
                 end = layout.pagePadding,
             )
         ) {
@@ -380,7 +378,7 @@ fun CategoryScreen(
 
             when {
                 loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = accent)
+                    TvLoading()
                 }
                 error != null -> Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
                     Text("Something went wrong", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
@@ -410,10 +408,7 @@ fun CategoryScreen(
                             // Ambient Glass now uses original vertical
                             // posters, so it gets the full clean grid;
                             // compact Otaku posters pack one more across.
-                            UiPreset.AMBIENT_GLASS -> layout.gridColumns
-                            UiPreset.OTAKU_GRID ->
-                                (layout.gridColumns + 1).coerceAtLeast(5)
-                            UiPreset.CINEMA_DARK -> layout.gridColumns
+layout.gridColumns
                         }
                     ),
                     state = state.gridState,
@@ -427,7 +422,7 @@ fun CategoryScreen(
                         PosterCard(
                             item, accent,
                             fillWidth = true,
-                            modifier = Modifier.animateItem().then(
+                            modifier = Modifier.then(
                                 if (key == state.focusedKey) {
                                     Modifier.focusRequester(restoreCardFocus)
                                 } else Modifier

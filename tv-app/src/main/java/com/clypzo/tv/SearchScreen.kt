@@ -134,7 +134,7 @@ fun TvSearchScreen(accent: Color, state: SearchBrowseState, onOpen: (ContentSumm
     val layout = LocalTvLayout.current
     Box(Modifier.fillMaxSize()) {
     Row(
-        Modifier.fillMaxSize().padding(layout.pagePadding)
+        Modifier.fillMaxSize().padding(start = layout.pagePadding, end = layout.pagePadding, top = layout.pagePadding + layout.topInset, bottom = layout.pagePadding)
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 val native = event.nativeKeyEvent
@@ -244,7 +244,7 @@ fun TvSearchScreen(accent: Color, state: SearchBrowseState, onOpen: (ContentSumm
                     PosterCard(
                         item, accent,
                         fillWidth = true,
-                        modifier = Modifier.animateItem().then(
+                        modifier = Modifier.then(
                             if (key == state.focusedKey) {
                                 Modifier.focusRequester(restoreFocusRequester)
                             } else Modifier

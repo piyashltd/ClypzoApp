@@ -1,5 +1,6 @@
 package com.clypzo.tv
 
+import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -10,12 +11,13 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalBringIntoViewSpec
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -27,7 +29,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -36,22 +37,41 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Animation
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.TheaterComedy
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
+import coil.Coil
+import coil.ImageLoader
 import coil.compose.AsyncImage
+import coil.decode.GifDecoder
+import coil.decode.ImageDecoderDecoder
+import coil.decode.SvgDecoder
+import coil.request.ImageRequest
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.awaitAll
@@ -78,6 +98,33 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // Rich image pipeline: SVG OTT logos, animated GIF/WebP artwork,
+        // memory + disk cache so posters/backdrops never re-decode (and
+        // never flicker) while browsing with the remote.
+        Coil.setImageLoader(
+            ImageLoader.Builder(this)
+                .components {
+                    add(SvgDecoder.Factory())
+                    if (Build.VERSION.SDK_INT >= 28) {
+                        add(ImageDecoderDecoder.Factory())
+                    } else {
+                        add(GifDecoder.Factory())
+                    }
+                }
+                .memoryCache {
+                    MemoryCache.Builder(this@MainActivity)
+                        .maxSizePercent(0.25)
+                        .build()
+                }
+                .diskCache {
+                    DiskCache.Builder()
+                        .directory(cacheDir.resolve("image_cache"))
+                        .maxSizeBytes(256L * 1024 * 1024)
+                        .build()
+                }
+                .crossfade(220)
+                .build()
+        )
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(background = Bg, primary = UiPresetState.config.accent, surface = Panel)) {
                 ClypzoTvApp()
@@ -174,10 +221,13 @@ private fun ClypzoTvApp() {
     BackHandler(enabled = playRequest == null && detail != null) { detail = null }
     // Responsive density: metrics follow the actual TV window size.
     BoxWithConstraints(Modifier.fillMaxSize()) {
-    val layout = remember(maxWidth, maxHeight) {
-        tvLayoutMetrics(maxWidth.value, maxHeight.value)
+    val layout = remember(maxWidth, maxHeight, preset) {
+        tvLayoutMetrics(maxWidth.value, maxHeight.value, preset)
     }
-    CompositionLocalProvider(LocalTvLayout provides layout) {
+    CompositionLocalProvider(
+        LocalTvLayout provides layout,
+        LocalBringIntoViewSpec provides TvPivotSpec,
+    ) {
     BackHandler(enabled = playRequest == null && detail == null && seeAll != null) { seeAll = null }
     BackHandler(enabled = playRequest == null && detail == null && seeAll == null && screen != Screen.Home) { screen = Screen.Home }
 
@@ -276,21 +326,37 @@ private fun ClypzoTvApp() {
                     }
                 }
               }
-              // Every preset uses the clean icon-only sidebar (no
-              // visible text); Ambient Glass is the default.
-              // Browse/detail/player state lives above
-              // this, so switching presets keeps tab and backstack.
+              // Navigation is an overlay in every preset, so focus
+              // moving into/out of it never pushes the page:
+              // Ambient Glass = floating top text pill, Cinema Dark =
+              // expanding left rail, Otaku Grid = slim icon rail.
+              // Browse/detail/player state lives above this, so
+              // switching presets keeps tab and backstack.
               CompositionLocalProvider(LocalUiPreset provides UiPresets.configFor(preset)) {
-                Row(Modifier.fillMaxSize()) {
-                    SideMenu(screen, accent, preset) { selectScreen(it) }
-                    Box(Modifier.weight(1f).fillMaxHeight()) { content() }
+                Box(Modifier.fillMaxSize()) {
+                    // iOS-like screen transition: soft fade + rise,
+                    // draw-only, content composed once (no duplicate
+                    // focusables, no layout movement).
+                    val transition = remember(screen, seeAll) { Animatable(0f) }
+                    LaunchedEffect(screen, seeAll) {
+                        transition.animateTo(1f, TvMotion.screenSpring())
+                    }
+                    Box(
+                        Modifier.fillMaxSize()
+                            .padding(start = layout.menuWidth)
+                            .graphicsLayer {
+                                alpha = 0.35f + 0.65f * transition.value
+                                translationY = (1f - transition.value) * 36f
+                            }
+                    ) { content() }
+                    TvNavigation(screen, accent, preset) { selectScreen(it) }
                 }
               }
             }
         }
         if (loadingDetail) {
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = accent)
+                TvLoading()
             }
         }
         error?.let { message ->
@@ -310,51 +376,78 @@ private fun ClypzoTvApp() {
     }
 }
 
-private data class NavItem(val screen: Screen, val label: String, val iconRes: Int)
+private data class NavItem(val screen: Screen, val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
 
 private val NavItems = listOf(
-    NavItem(Screen.Home, "Home", R.drawable.ic_nav_home),
-    NavItem(Screen.Drama, "Drama", R.drawable.ic_nav_drama),
-    NavItem(Screen.Series, "Series", R.drawable.ic_nav_series),
-    NavItem(Screen.Movies, "Movies", R.drawable.ic_nav_movies),
-    NavItem(Screen.Anime, "Anime", R.drawable.ic_nav_anime),
-    NavItem(Screen.Search, "Search", R.drawable.ic_nav_search),
-    NavItem(Screen.Watchlist, "My List", R.drawable.ic_nav_watchlist),
-    NavItem(Screen.Settings, "Settings", R.drawable.ic_nav_settings),
+    NavItem(Screen.Home, "Home", Icons.Rounded.Home),
+    NavItem(Screen.Drama, "Drama", Icons.Rounded.TheaterComedy),
+    NavItem(Screen.Series, "Series", Icons.Rounded.LiveTv),
+    NavItem(Screen.Movies, "Movies", Icons.Rounded.Movie),
+    NavItem(Screen.Anime, "Anime", Icons.Rounded.Animation),
+    NavItem(Screen.Search, "Search", Icons.Rounded.Search),
+    NavItem(Screen.Watchlist, "My List", Icons.Rounded.Bookmark),
+    NavItem(Screen.Settings, "Settings", Icons.Rounded.Settings),
 )
 
 /**
- * Clean icon-only glass sidebar for every preset (Ambient Glass is
- * the default): high-quality vector/SVG icons, no visible text, a
- * selected indicator bar, and a soft focus halo. Labels remain as
- * accessibility content descriptions only.
+ * Pivot scrolling: the focused card parks at a fixed anchor and the
+ * content glides under it (tvOS/iOS feel), instead of the default
+ * minimum-scroll that leaves focus at the screen edge and shifts the
+ * whole page by one card on every D-pad press.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+private object TvPivotSpec : BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+        val pivot = containerSize * 0.32f
+        val target = offset + size / 2f
+        return target - pivot
+    }
+}
+
+/**
+ * Preset navigation, always an overlay so it never pushes content:
+ * Ambient Glass floats a text pill at the top (the settled look),
+ * Cinema Dark expands its left rail with labels on focus, Otaku Grid
+ * keeps a slim icon rail. Bar/rail size changes are draw-only or
+ * overlay-only; the page underneath never moves.
  */
 @Composable
-private fun SideMenu(current: Screen, accent: Color, preset: UiPreset, onSelect: (Screen) -> Unit) {
-    val glass = preset == UiPreset.AMBIENT_GLASS
-    Column(
-        Modifier.width(if (glass) 96.dp else 88.dp).fillMaxHeight()
-            .padding(start = 16.dp, top = 20.dp, bottom = 20.dp)
-            .shadow(if (glass) 18.dp else 8.dp, RoundedCornerShape(presetCorner(28.dp)))
-            .background(Panel, RoundedCornerShape(presetCorner(28.dp)))
-            .border(1.dp, Color.White.copy(alpha = if (glass) 0.18f else 0.08f), RoundedCornerShape(presetCorner(28.dp)))
-            .padding(vertical = 18.dp, horizontal = 10.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+private fun BoxScope.TvNavigation(
+    current: Screen,
+    accent: Color,
+    preset: UiPreset,
+    onSelect: (Screen) -> Unit,
+) {
+    when (preset) {
+        UiPreset.AMBIENT_GLASS -> TopTextNav(current, accent, onSelect)
+        UiPreset.CINEMA_DARK -> LeftRailNav(current, accent, expandable = true, onSelect = onSelect)
+        UiPreset.OTAKU_GRID -> LeftRailNav(current, accent, expandable = false, onSelect = onSelect)
+    }
+}
+
+/** Ambient Glass: floating centered glass pill with text labels. */
+@Composable
+private fun BoxScope.TopTextNav(current: Screen, accent: Color, onSelect: (Screen) -> Unit) {
+    Row(
+        Modifier.align(Alignment.TopCenter)
+            .padding(top = 18.dp)
+            .shadow(24.dp, RoundedCornerShape(50))
+            .background(Color(0xD90D1321), RoundedCornerShape(50))
+            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(50))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Box(
-            Modifier.size(52.dp)
-                .background(accent, RoundedCornerShape(presetCorner(18.dp))),
+            Modifier.size(40.dp).background(accent, RoundedCornerShape(50)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                TvIcons.PlayArrow, contentDescription = "Clypzo TV",
-                tint = Color.Black, modifier = Modifier.size(30.dp),
-            )
+            Icon(Icons.Rounded.PlayArrow, contentDescription = "Clypzo TV",
+                tint = Color.Black, modifier = Modifier.size(24.dp))
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.width(6.dp))
         NavItems.forEach { item ->
-            MenuItem(item, selected = current == item.screen, accent = accent) {
+            TopNavItem(item, selected = current == item.screen, accent = accent) {
                 onSelect(item.screen)
             }
         }
@@ -362,41 +455,157 @@ private fun SideMenu(current: Screen, accent: Color, preset: UiPreset, onSelect:
 }
 
 @Composable
-private fun MenuItem(item: NavItem, selected: Boolean, accent: Color, onClick: () -> Unit) {
+private fun TopNavItem(item: NavItem, selected: Boolean, accent: Color, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        if (focused) 1.05f else 1f, TvMotion.focusSpring(), label = "topNavScale",
+    )
+    val background by animateColorAsState(
+        when {
+            focused -> Color.White
+            selected -> accent.copy(alpha = 0.28f)
+            else -> Color.Transparent
+        },
+        TvMotion.fade(), label = "topNavBackground",
+    )
+    Box(
+        Modifier.height(42.dp)
+            .graphicsLayer(scaleX = scale, scaleY = scale)
+            .background(background, RoundedCornerShape(50))
+            .border(
+                1.dp,
+                if (selected && !focused) accent.copy(alpha = 0.65f) else Color.Transparent,
+                RoundedCornerShape(50),
+            )
+            .onFocusChanged { focused = it.isFocused }
+            .focusable().clickable { onClick() }
+            .padding(horizontal = 16.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            item.label,
+            color = when {
+                focused -> Color.Black
+                selected -> accent
+                else -> Color.White.copy(alpha = 0.88f)
+            },
+            fontSize = 16.sp,
+            fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.SemiBold,
+            maxLines = 1,
+        )
+    }
+}
+
+/**
+ * Cinema Dark / Otaku Grid left rail. Cinema expands with labels
+ * while it holds focus; the expansion overlays content (fixed content
+ * inset), so the page never shifts sideways.
+ */
+@Composable
+private fun BoxScope.LeftRailNav(
+    current: Screen,
+    accent: Color,
+    expandable: Boolean,
+    onSelect: (Screen) -> Unit,
+) {
+    var railFocused by remember { mutableStateOf(false) }
+    val expanded = expandable && railFocused
+    val railWidth by animateDpAsState(
+        if (expanded) 216.dp else 76.dp, TvMotion.panelSpring(), label = "railWidth",
+    )
+    val cfg = UiPresetState.config
+    Column(
+        Modifier.align(Alignment.CenterStart)
+            .padding(start = 14.dp, top = 18.dp, bottom = 18.dp)
+            .width(railWidth).fillMaxHeight()
+            .shadow(20.dp, RoundedCornerShape(presetCorner(28.dp)))
+            .background(
+                if (expandable) Color(0xE6161A23) else Color(0xE6121218),
+                RoundedCornerShape(presetCorner(28.dp)),
+            )
+            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(presetCorner(28.dp)))
+            .onFocusChanged { railFocused = it.hasFocus }
+            .padding(vertical = 16.dp, horizontal = 9.dp),
+        horizontalAlignment = Alignment.Start,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            Modifier.padding(start = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier.size(48.dp)
+                    .background(accent, RoundedCornerShape(presetCorner(16.dp))),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.PlayArrow, contentDescription = "Clypzo TV",
+                    tint = Color.Black, modifier = Modifier.size(28.dp))
+            }
+            if (expanded) {
+                Spacer(Modifier.width(12.dp))
+                Text("Clypzo TV", color = cfg.textPrimary, fontSize = 19.sp,
+                    fontWeight = FontWeight.Black, maxLines = 1)
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        NavItems.forEach { item ->
+            RailItem(
+                item, selected = current == item.screen, accent = accent,
+                expanded = expanded,
+            ) { onSelect(item.screen) }
+        }
+    }
+}
+
+@Composable
+private fun RailItem(
+    item: NavItem,
+    selected: Boolean,
+    accent: Color,
+    expanded: Boolean,
+    onClick: () -> Unit,
+) {
     var focused by remember { mutableStateOf(false) }
     val cfg = UiPresetState.config
-    val scale by animateFloatAsState(if (focused) 1.10f else 1f, tween(160), label = "menuScale")
+    val scale by animateFloatAsState(
+        if (focused) 1.04f else 1f, TvMotion.focusSpring(), label = "railScale",
+    )
     val background by animateColorAsState(
         when {
             focused -> accent
-            selected -> accent.copy(alpha = 0.24f)
+            selected -> accent.copy(alpha = 0.22f)
             else -> Color.Transparent
         },
-        tween(160), label = "menuBackground",
+        TvMotion.fade(), label = "railBackground",
     )
-    Box(
-        Modifier.size(58.dp).scale(scale)
-            .shadow(if (focused) 14.dp else 0.dp, RoundedCornerShape(presetCorner(20.dp)))
-            .background(background, RoundedCornerShape(presetCorner(20.dp)))
+    Row(
+        Modifier.fillMaxWidth().height(54.dp)
+            .graphicsLayer(scaleX = scale, scaleY = scale)
+            .background(background, RoundedCornerShape(presetCorner(18.dp)))
             .border(
-                if (focused) cfg.focusBorder else if (selected) 1.dp else 0.dp,
-                if (focused) Color.White else accent.copy(alpha = 0.55f),
-                RoundedCornerShape(presetCorner(20.dp)),
+                cfg.focusBorder,
+                if (focused) Color.White else Color.Transparent,
+                RoundedCornerShape(presetCorner(18.dp)),
             )
             .onFocusChanged { focused = it.isFocused }
-            .focusable().clickable { onClick() },
-        contentAlignment = Alignment.Center,
+            .focusable().clickable { onClick() }
+            .padding(horizontal = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
-            painter = painterResource(item.iconRes),
+            imageVector = item.icon,
             contentDescription = item.label,
             tint = if (focused) Color.Black else if (selected) accent else cfg.textPrimary,
-            modifier = Modifier.size(31.dp),
+            modifier = Modifier.size(29.dp),
         )
-        if (selected && !focused) {
-            Box(
-                Modifier.align(Alignment.CenterStart).width(4.dp).height(26.dp)
-                    .background(accent, RoundedCornerShape(50))
+        if (expanded) {
+            Spacer(Modifier.width(14.dp))
+            Text(
+                item.label,
+                color = if (focused) Color.Black else cfg.textPrimary,
+                fontSize = 17.sp,
+                fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.SemiBold,
+                maxLines = 1,
             )
         }
     }
@@ -592,11 +801,15 @@ private fun HomeScreen(
         hero?.let { item ->
             Crossfade(
                 targetState = item,
-                animationSpec = tween(900),
+                animationSpec = TvMotion.backdropFade(),
                 label = "heroBackdrop",
             ) { current ->
                 AsyncImage(
-                    model = current.backdrop.ifBlank { current.poster },
+                    model = ImageRequest.Builder(LocalContext.current)
+                        .data(current.backdrop.ifBlank { current.poster })
+                        .size(1280, 720)
+                        .crossfade(true)
+                        .build(),
                     contentDescription = null,
                     modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
                 )
@@ -637,7 +850,8 @@ private fun HomeScreen(
                 // own (no touch fling, no auto-scroll while idle).
                 userScrollEnabled = false,
                 contentPadding = PaddingValues(
-                    start = layout.pagePadding, top = layout.pagePadding,
+                    start = layout.pagePadding,
+                    top = layout.pagePadding + layout.topInset,
                     bottom = layout.pagePadding,
                 ),
                 verticalArrangement = Arrangement.spacedBy(24.dp),
@@ -650,8 +864,7 @@ private fun HomeScreen(
                             AnimatedContent(
                                 targetState = item,
                                 transitionSpec = {
-                                    (fadeIn(tween(600)) + slideInVertically(tween(600)) { it / 6 })
-                                        .togetherWith(fadeOut(tween(400)))
+                                    fadeIn(TvMotion.fade(500)).togetherWith(fadeOut(TvMotion.fade(350)))
                                 },
                                 label = "heroTitle",
                             ) { current ->
@@ -719,13 +932,13 @@ private fun HomeScreen(
                                 LazyRow(userScrollEnabled = false, 
                                     state = state.rowState(row.id),
                                     horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                    contentPadding = PaddingValues(end = layout.pagePadding),
+                                    contentPadding = PaddingValues(start = 8.dp, end = layout.pagePadding),
                                 ) {
                                     items(progress, key = { it.type + ":" + it.id }) { p ->
                                         val key = FocusKeys.homeContinue(row.id, p.type, p.id)
                                         ContinueCard(
                                             p, accent,
-                                            modifier = Modifier.animateItem().then(
+                                            modifier = Modifier.then(
                                                 if (key == state.focusedKey) {
                                                     Modifier.focusRequester(restoreCardFocus)
                                                 } else Modifier
@@ -748,13 +961,13 @@ private fun HomeScreen(
                                 LazyRow(userScrollEnabled = false, 
                                     state = state.rowState(row.id),
                                     horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                    contentPadding = PaddingValues(end = layout.pagePadding),
+                                    contentPadding = PaddingValues(start = 8.dp, end = layout.pagePadding),
                                 ) {
                                     items(config.enabledOtt, key = { it.name }) { ott ->
                                         val key = FocusKeys.homeOtt(row.id, ott.name)
                                         OttCard(
                                             ott, accent,
-                                            modifier = Modifier.animateItem().then(
+                                            modifier = Modifier.then(
                                                 if (key == state.focusedKey) {
                                                     Modifier.focusRequester(restoreCardFocus)
                                                 } else Modifier
@@ -788,7 +1001,7 @@ private fun HomeScreen(
                                         LazyRow(userScrollEnabled = false, 
                                             state = state.rowState(row.id),
                                             horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                            contentPadding = PaddingValues(end = layout.pagePadding),
+                                            contentPadding = PaddingValues(start = 8.dp, end = layout.pagePadding),
                                         ) {
                                             items(5) { PlaceholderCard() }
                                         }
@@ -840,19 +1053,23 @@ private fun HomeScreen(
                                         LazyRow(userScrollEnabled = false, 
                                             state = state.rowState(row.id),
                                             horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                            contentPadding = PaddingValues(end = layout.pagePadding),
+                                            contentPadding = PaddingValues(start = 8.dp, end = layout.pagePadding),
                                         ) {
                                             items(data.items, key = { it.type + ":" + it.id }) { item ->
                                                 val key = FocusKeys.homePoster(row.id, item)
                                                 PosterCard(
                                                     item, accent,
-                                                    modifier = Modifier.animateItem().then(
+                                                    modifier = Modifier.then(
                                                         if (key == state.focusedKey) {
                                                             Modifier.focusRequester(restoreCardFocus)
                                                         } else Modifier
                                                     ),
                                                     onFocused = {
-                                                        state.hero = item
+                                                        // Hero stays put while
+                                                        // browsing: swapping the
+                                                        // full-screen backdrop on
+                                                        // every press made the
+                                                        // page feel like it moved.
                                                         state.focusedKey = key
                                                     },
                                                 ) { state.focusedKey = key; onOpen(item) }
@@ -895,13 +1112,17 @@ private fun PlaceholderCard() {
                 .clip(RoundedCornerShape(presetCorner(14.dp))).background(Panel),
         )
         Spacer(Modifier.height(8.dp))
+        // Same fixed text block as a real card, so rows never jump
+        // when data replaces placeholders.
         Box(
-            Modifier.width(110.dp).height(14.dp)
+            Modifier.width(layout.posterWidth * 0.8f)
+                .height((layout.cardTitleSize.value * 2.5f).dp)
                 .clip(RoundedCornerShape(presetCorner(7.dp))).background(Panel),
         )
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(4.dp))
         Box(
-            Modifier.width(70.dp).height(11.dp)
+            Modifier.width(layout.posterWidth * 0.5f)
+                .height((layout.cardMetaSize.value * 1.35f).dp)
                 .clip(RoundedCornerShape(presetCorner(6.dp))).background(Panel),
         )
     }
@@ -918,10 +1139,10 @@ private fun SeeAllTile(
 ) {
     var focused by remember { mutableStateOf(false) }
     val layout = LocalTvLayout.current
-    val scale by animateFloatAsState(if (focused) UiPresetState.config.focusScale else 1f, tween(170), label = "seeAllScale")
+    val scale by animateFloatAsState(if (focused) UiPresetState.config.focusScale else 1f, TvMotion.focusSpring(), label = "seeAllScale")
     Column(
         modifier.width(layout.posterWidth)
-            .scale(scale)
+            .graphicsLayer(scaleX = scale, scaleY = scale)
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
             .focusable().clickable { onClick() },
     ) {
@@ -929,7 +1150,7 @@ private fun SeeAllTile(
             Modifier.width(layout.posterWidth).height(layout.posterHeight)
                 .clip(RoundedCornerShape(presetCorner(14.dp)))
                 .background(if (focused) accent else Panel)
-                .border(if (focused) 3.dp else 0.dp, Color.White, RoundedCornerShape(presetCorner(14.dp))),
+                .border(3.dp, if (focused) Color.White else Color.Transparent, RoundedCornerShape(presetCorner(14.dp))),
             contentAlignment = Alignment.Center,
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -966,13 +1187,13 @@ private fun OttCard(
 ) {
     var focused by remember { mutableStateOf(false) }
     val layout = LocalTvLayout.current
-    val scale by animateFloatAsState(if (focused) UiPresetState.config.focusScale else 1f, tween(170), label = "ottScale")
+    val scale by animateFloatAsState(if (focused) UiPresetState.config.focusScale else 1f, TvMotion.focusSpring(), label = "ottScale")
     Box(
         modifier.width(layout.ottWidth).height(layout.ottHeight)
-            .scale(scale)
+            .graphicsLayer(scaleX = scale, scaleY = scale)
             .clip(RoundedCornerShape(presetCorner(16.dp)))
             .background(if (focused) accent else Panel)
-            .border(if (focused) 3.dp else 0.dp, Color.White, RoundedCornerShape(presetCorner(16.dp)))
+            .border(3.dp, if (focused) Color.White else Color.Transparent, RoundedCornerShape(presetCorner(16.dp)))
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
             .focusable().clickable { onClick() }
             .padding(16.dp),
@@ -1020,7 +1241,7 @@ internal fun PosterCard(
     val layout = LocalTvLayout.current
     val cfg = UiPresetState.config
     val scale by animateFloatAsState(
-        if (focused) cfg.focusScale else 1f, tween(170), label = "posterScale",
+        if (focused) cfg.focusScale else 1f, TvMotion.focusSpring(), label = "posterScale",
     )
     val borderColor by animateColorAsState(
         when {
@@ -1028,7 +1249,7 @@ internal fun PosterCard(
             cfg.preset == UiPreset.AMBIENT_GLASS -> Color.White.copy(alpha = 0.16f)
             else -> Color.Transparent
         },
-        tween(170), label = "posterBorder",
+        TvMotion.focusSpring(), label = "posterBorder",
     )
     val cardWidth = if (cfg.cardStyle == TvCardStyle.COMPACT_POSTER_GRID) {
         layout.posterWidth * 0.94f
@@ -1038,23 +1259,33 @@ internal fun PosterCard(
     Column(
         modifier
             .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier.width(cardWidth))
-            .scale(scale)
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
             .focusable().clickable { onClick() },
     ) {
         Box(
             Modifier.fillMaxWidth()
                 .aspectRatio(2f / 3f)
-                .shadow(if (focused) 16.dp else 0.dp, RoundedCornerShape(presetCorner(14.dp)))
-                .clip(RoundedCornerShape(presetCorner(14.dp)))
+                // Draw-only focus lift on the artwork alone: text
+                // never shimmers and layout never moves.
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    shadowElevation = if (focused) 28f else 0f
+                    shape = RoundedCornerShape(presetCorner(14.dp))
+                    clip = true
+                }
                 .background(Panel)
                 .border(
-                    if (focused) cfg.focusBorder else 1.dp,
+                    cfg.focusBorder,
                     borderColor, RoundedCornerShape(presetCorner(14.dp)),
                 ),
         ) {
             AsyncImage(
-                item.poster.ifBlank { item.backdrop },
+                model = ImageRequest.Builder(LocalContext.current)
+                    .data(item.poster.ifBlank { item.backdrop })
+                    .size(360, 540)
+                    .crossfade(true)
+                    .build(),
                 contentDescription = item.title,
                 modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
             )
@@ -1092,19 +1323,28 @@ internal fun PosterCard(
             }
         }
         Spacer(Modifier.height(8.dp))
+        // Fixed two-line title + one-line meta in every preset, so
+        // row height is constant and scrolling distance never varies.
         Text(
             item.title,
             color = if (focused) accent else cfg.textPrimary,
             fontSize = layout.cardTitleSize, fontWeight = FontWeight.SemiBold,
-            maxLines = 2, overflow = TextOverflow.Ellipsis,
+            lineHeight = layout.cardTitleSize * 1.25f,
+            minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
-        Text(metaLine(item), color = Muted, fontSize = layout.cardMetaSize, maxLines = 1)
-        // Cinema Dark: inline metadata preview on the focused card.
-        if (focused && cfg.preset == UiPreset.CINEMA_DARK && item.genres.isNotEmpty()) {
+        Text(
+            metaLine(item), color = Muted, fontSize = layout.cardMetaSize,
+            lineHeight = layout.cardMetaSize * 1.35f,
+            minLines = 1, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+        // Cinema Dark genre preview: space always reserved, only the
+        // opacity changes on focus (no row-height jump).
+        if (cfg.preset == UiPreset.CINEMA_DARK) {
             Text(
-                item.genres.take(3).joinToString(" \u00B7 "),
-                color = accent, fontSize = layout.cardMetaSize, maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                item.genres.take(3).joinToString(" \u00B7 ").ifBlank { " " },
+                color = accent.copy(alpha = if (focused) 1f else 0f),
+                fontSize = layout.cardMetaSize, lineHeight = layout.cardMetaSize * 1.35f,
+                minLines = 1, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -1120,9 +1360,9 @@ private fun ContinueCard(
 ) {
     var focused by remember { mutableStateOf(false) }
     val layout = LocalTvLayout.current
-    val scale by animateFloatAsState(if (focused) UiPresetState.config.focusScale else 1f, tween(170), label = "continueScale")
+    val scale by animateFloatAsState(if (focused) UiPresetState.config.focusScale else 1f, TvMotion.focusSpring(), label = "continueScale")
     Column(
-        modifier.width(layout.continueWidth).scale(scale)
+        modifier.width(layout.continueWidth).graphicsLayer(scaleX = scale, scaleY = scale)
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
             .focusable().clickable { onClick() },
     ) {
@@ -1130,7 +1370,7 @@ private fun ContinueCard(
             Modifier.width(layout.continueWidth).height(layout.continueHeight)
                 .clip(RoundedCornerShape(presetCorner(14.dp)))
                 .background(Color(0xFF1A1E25))
-                .border(if (focused) 3.dp else 0.dp, accent, RoundedCornerShape(presetCorner(14.dp))),
+                .border(3.dp, if (focused) accent else Color.Transparent, RoundedCornerShape(presetCorner(14.dp))),
         ) {
             AsyncImage(p.backdrop.ifBlank { p.poster }, contentDescription = p.title, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(5.dp).background(Color.White.copy(alpha = 0.3f))) {
@@ -1242,7 +1482,12 @@ private fun DetailScreen(
 
     Box(Modifier.fillMaxSize()) {
         AsyncImage(
-            summary.backdrop.ifBlank { summary.poster }, contentDescription = null,
+            model = ImageRequest.Builder(LocalContext.current)
+                .data(summary.backdrop.ifBlank { summary.poster })
+                .size(1280, 720)
+                .crossfade(true)
+                .build(),
+            contentDescription = null,
             modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
         )
         Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(Bg, Bg.copy(alpha = 0.78f), Color.Transparent))))
@@ -1252,7 +1497,7 @@ private fun DetailScreen(
             Modifier.fillMaxSize(),
             userScrollEnabled = false,
             state = state.listState,
-            contentPadding = PaddingValues(horizontal = layout.pagePadding, vertical = layout.pagePadding * 0.6f),
+            contentPadding = PaddingValues(start = layout.pagePadding, end = layout.pagePadding, top = layout.pagePadding * 0.6f + layout.topInset, bottom = layout.pagePadding),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             item {
@@ -1401,7 +1646,7 @@ private fun DetailScreen(
                                 EpisodeButton(
                                     ep, summary.title, accent,
                                     durationText = durationText,
-                                    modifier = Modifier.animateItem().then(
+                                    modifier = Modifier.then(
                                         if (restoreTarget == episodeKey) {
                                             Modifier.focusRequester(restoreRequester)
                                         } else Modifier
@@ -1454,7 +1699,7 @@ private fun DetailScreen(
                                 val relatedKey = "related:${item.cardKey()}"
                                 PosterCard(
                                     item, accent,
-                                    modifier = Modifier.animateItem().then(
+                                    modifier = Modifier.then(
                                         if (restoreTarget == relatedKey) {
                                             Modifier.focusRequester(restoreRequester)
                                         } else Modifier
@@ -1485,9 +1730,9 @@ private fun EpisodeButton(
 ) {
     var focused by remember { mutableStateOf(false) }
     val layout = LocalTvLayout.current
-    val scale by animateFloatAsState(if (focused) 1.05f else 1f, tween(170), label = "episodeScale")
+    val scale by animateFloatAsState(if (focused) 1.05f else 1f, TvMotion.focusSpring(), label = "episodeScale")
     Column(
-        modifier.width(layout.episodeWidth).scale(scale)
+        modifier.width(layout.episodeWidth).graphicsLayer(scaleX = scale, scaleY = scale)
             .background(if (focused) accent else Panel, RoundedCornerShape(presetCorner(14.dp)))
             .border(if (focused) 2.dp else 0.dp, Color.White, RoundedCornerShape(presetCorner(14.dp)))
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }

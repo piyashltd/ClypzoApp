@@ -11,8 +11,8 @@ android {
         applicationId = "com.clypzo.tv"
         minSdk = 24 // Android 7.0
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.7.0"
+        versionCode = 9
+        versionName = "1.8.0"
     }
     signingConfigs {
         create("release") {
@@ -29,8 +29,11 @@ android {
         release {
             signingConfig = if (System.getenv("KEYSTORE_PATH").isNullOrBlank())
                 signingConfigs.getByName("debug") else signingConfigs.getByName("release")
-            isMinifyEnabled = true
-            isShrinkResources = true
+            // Md. explicitly asked for a rich 6MB+ build with heavy
+            // UI systems imported; code/resource shrinking is off so
+            // the full icon/animation/media libraries ship intact.
+            isMinifyEnabled = false
+            isShrinkResources = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
@@ -68,13 +71,30 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
+    // Full Material icon set (navigation + player iconography).
+    implementation("androidx.compose.material:material-icons-extended")
+    // Android TV Compose libraries (focus surfaces / TV foundation).
+    implementation("androidx.tv:tv-material:1.0.0")
+    implementation("androidx.tv:tv-foundation:1.0.0-alpha11")
+    // Lottie animations (branded loading / empty states).
+    implementation("com.airbnb.android:lottie-compose:6.5.2")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
+    implementation("io.coil-kt:coil-svg:2.7.0") // SVG OTT logos
+    implementation("io.coil-kt:coil-gif:2.7.0") // animated artwork
+    implementation("io.coil-kt:coil-video:2.7.0") // video-frame thumbnails
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
     val media3 = "1.4.1"
     implementation("androidx.media3:media3-exoplayer:$media3")
     implementation("androidx.media3:media3-exoplayer-hls:$media3")
     implementation("androidx.media3:media3-ui:$media3")
     implementation("androidx.media3:media3-common:$media3")
+    // Extra stream formats so DASH / SmoothStreaming / RTSP sources
+    // play through the same player, plus OkHttp-backed datasource.
+    implementation("androidx.media3:media3-exoplayer-dash:$media3")
+    implementation("androidx.media3:media3-exoplayer-smoothstreaming:$media3")
+    implementation("androidx.media3:media3-exoplayer-rtsp:$media3")
+    implementation("androidx.media3:media3-datasource-okhttp:$media3")
+    implementation("androidx.media3:media3-session:$media3")
 }

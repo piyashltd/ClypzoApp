@@ -71,7 +71,10 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.ExoPlayer
+import okhttp3.OkHttpClient
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import java.io.File
@@ -158,6 +161,13 @@ fun TvPlayer(
     val context = LocalContext.current
     val player = remember {
         val builder = ExoPlayer.Builder(context)
+            // DefaultMediaSourceFactory picks up HLS/DASH/SmoothStreaming/
+            // RTSP modules present in the APK; OkHttp datasource gives
+            // connection pooling for segment downloads.
+            .setMediaSourceFactory(
+                DefaultMediaSourceFactory(context)
+                    .setDataSourceFactory(OkHttpDataSource.Factory(OkHttpClient()))
+            )
         if (defaults.lowRam) {
             builder.setLoadControl(
                 DefaultLoadControl.Builder()

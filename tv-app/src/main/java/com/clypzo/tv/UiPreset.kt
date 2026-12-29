@@ -71,7 +71,7 @@ object UiPresets {
     val cinemaDark = UiPresetConfig(
         preset = UiPreset.CINEMA_DARK,
         displayName = "Cinema Dark",
-        description = "Classic OTT: left rail, hero spotlight, poster shelves",
+        description = "Classic OTT: expanding left rail, hero spotlight, poster shelves",
         background = Color(0xFF0B0D12),
         surface = Color(0xE6161A23),
         accent = Color(0xFFE50914),
@@ -79,7 +79,7 @@ object UiPresets {
         textPrimary = Color(0xFFF5F7FA),
         textSecondary = Color(0xFFA1A8B3),
         corner = 9.dp,
-        focusScale = 1.07f,
+        focusScale = 1.045f,
         focusBorder = 3.dp,
         navStyle = TvNavStyle.COLLAPSIBLE_LEFT_RAIL,
         cardStyle = TvCardStyle.POSTER_SHELF,
@@ -88,7 +88,7 @@ object UiPresets {
     val ambientGlass = UiPresetConfig(
         preset = UiPreset.AMBIENT_GLASS,
         displayName = "Ambient Glass",
-        description = "Default glass: icon sidebar, original vertical posters",
+        description = "Default glass: floating top text nav, original vertical posters",
         background = Color(0xFF0D1321),
         // Frosted glass: white 8% fill (border drawn at 16% in cards).
         surface = Color(0x14FFFFFF),
@@ -97,9 +97,9 @@ object UiPresets {
         textPrimary = Color(0xFFF8FAFC),
         textSecondary = Color(0xFF94A3B8),
         corner = 16.dp,
-        focusScale = 1.06f,
+        focusScale = 1.035f,
         focusBorder = 2.dp,
-        navStyle = TvNavStyle.ICON_ONLY_LEFT_RAIL,
+        navStyle = TvNavStyle.FLOATING_TOP_PILL,
         cardStyle = TvCardStyle.GLASS_POSTER,
     )
 
@@ -114,7 +114,7 @@ object UiPresets {
         textPrimary = Color(0xFFFFFFFF),
         textSecondary = Color(0xFF9CA3AF),
         corner = 5.dp,
-        focusScale = 1.04f,
+        focusScale = 1.025f,
         focusBorder = 2.5.dp,
         navStyle = TvNavStyle.ICON_ONLY_LEFT_RAIL,
         cardStyle = TvCardStyle.COMPACT_POSTER_GRID,

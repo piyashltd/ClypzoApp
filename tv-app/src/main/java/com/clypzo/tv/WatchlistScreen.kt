@@ -84,7 +84,7 @@ fun TvWatchlistScreen(
 
     val layout = LocalTvLayout.current
     Box(Modifier.fillMaxSize()) {
-    Column(Modifier.fillMaxSize().padding(layout.pagePadding)) {
+    Column(Modifier.fillMaxSize().padding(start = layout.pagePadding, end = layout.pagePadding, top = layout.pagePadding + layout.topInset, bottom = layout.pagePadding)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("My List", color = Color.White, fontSize = layout.titleSize, fontWeight = FontWeight.Black)
@@ -153,7 +153,7 @@ fun TvWatchlistScreen(
                             PosterCard(
                                 item, accent,
                                 fillWidth = true,
-                                modifier = Modifier.animateItem().then(
+                                modifier = Modifier.then(
                                     if (key == state.focusedKey) {
                                         Modifier.focusRequester(restoreFocusRequester)
                                     } else Modifier
