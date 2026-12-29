@@ -14,6 +14,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
@@ -39,7 +41,8 @@ fun TvSearchScreen(accent: Color, state: SearchBrowseState, onOpen: (ContentSumm
 
     LaunchedEffect(Unit) {
         if (!state.popularLoaded) {
-            popular = runCatching { ApiClient.trending(24).first }.getOrDefault(emptyList())
+            popular = catching { ApiClient.trending(24).first }.getOrDefault(emptyList())
+            popular.forEach { state.knownItems[it.cardKey()] = it }
             state.popularLoaded = true
         }
     }
@@ -51,6 +54,7 @@ fun TvSearchScreen(accent: Color, state: SearchBrowseState, onOpen: (ContentSumm
             return@LaunchedEffect
         }
         if (state.fetchedQuery == query.trim() && state.fetchedType == type) {
+            searching = false
             return@LaunchedEffect // already have these results cached
         }
         searching = true
@@ -62,12 +66,13 @@ fun TvSearchScreen(accent: Color, state: SearchBrowseState, onOpen: (ContentSumm
             "Anime" -> "anime"
             else -> null
         }
-        runCatching {
+        catching {
             val direct = ApiClient.contents(type = apiType, query = query.trim(), limit = 100)
             if (direct.isNotEmpty() || apiType != null) direct
             else ApiClient.suggest(query.trim(), 48)
         }.onSuccess {
             results = it
+            it.forEach { item -> state.knownItems[item.cardKey()] = item }
             error = null
             state.fetchedQuery = query.trim()
             state.fetchedType = type
@@ -91,6 +96,39 @@ fun TvSearchScreen(accent: Color, state: SearchBrowseState, onOpen: (ContentSumm
     } else results
     val visible = remember(source, genre, sort) {
         CatalogFilters.apply(source, CatalogFilterState(genre = genre, sort = sort))
+    }
+
+    // Focus restore (Back from Detail): card scrolled back into view,
+    // Filter button and on-screen keys by identity. Once per entry.
+    val restoreFocusRequester = remember { FocusRequester() }
+    val filterButtonFocus = remember { FocusRequester() }
+    var focusRestored by remember { mutableStateOf(false) }
+    LaunchedEffect(visible.isNotEmpty()) {
+        if (focusRestored || state.panelOpen) return@LaunchedEffect
+        val key = state.focusedKey ?: return@LaunchedEffect
+        focusRestored = true
+        when {
+            key == FocusKeys.ui("filter") -> restoreFocus(filterButtonFocus)
+            key.startsWith("card:") -> {
+                val index = visible.indexOfFirst { FocusKeys.card(it) == key }
+                if (index >= 0) {
+                    restoreGridFocus(state.gridState, index, restoreFocusRequester)
+                } else if (visible.isEmpty()) {
+                    focusRestored = false // results not back yet
+                }
+            }
+            else -> restoreFocus(restoreFocusRequester) // an on-screen key
+        }
+    }
+    var panelWasOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(state.panelOpen) {
+        if (state.panelOpen) {
+            panelWasOpen = true
+        } else if (panelWasOpen) {
+            panelWasOpen = false
+            delay(60)
+            restoreFocus(filterButtonFocus)
+        }
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -130,14 +168,34 @@ fun TvSearchScreen(accent: Color, state: SearchBrowseState, onOpen: (ContentSumm
             Spacer(Modifier.height(20.dp))
             listOf("ABCDEFG", "HIJKLMN", "OPQRSTU", "VWXYZ12", "3456789").forEach { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    row.forEach { ch -> SearchKey(ch.toString(), accent) { query += ch } }
+                    row.forEach { ch ->
+                        val keyId = FocusKeys.ui("key:$ch")
+                        SearchKey(
+                            ch.toString(), accent,
+                            modifier = if (state.focusedKey == keyId) {
+                                Modifier.focusRequester(restoreFocusRequester)
+                            } else Modifier,
+                            onFocused = { state.focusedKey = keyId },
+                        ) { query += ch }
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SearchKey("Space", accent, wide = true) { query += " " }
-                SearchKey("Delete", accent, wide = true) { query = query.dropLast(1) }
-                SearchKey("Clear", accent, wide = true) { query = "" }
+                listOf(
+                    Triple("Space", true) { query += " " },
+                    Triple("Delete", true) { query = query.dropLast(1) },
+                    Triple("Clear", true) { query = "" },
+                ).forEach { (label, wide, action) ->
+                    val keyId = FocusKeys.ui("key:$label")
+                    SearchKey(
+                        label, accent, wide = wide,
+                        modifier = if (state.focusedKey == keyId) {
+                            Modifier.focusRequester(restoreFocusRequester)
+                        } else Modifier,
+                        onFocused = { state.focusedKey = keyId },
+                    ) { action() }
+                }
             }
         }
         Spacer(Modifier.width(36.dp))
@@ -148,10 +206,17 @@ fun TvSearchScreen(accent: Color, state: SearchBrowseState, onOpen: (ContentSumm
                     if (type == "All") "All types" else type,
                     color = Muted, fontSize = 15.sp, modifier = Modifier.weight(1f),
                 )
-                PlayerButton(
-                    if (active > 0) "Filter ($active)" else "Filter",
-                    accent, selected = active > 0,
-                ) { state.panelOpen = true }
+                Box(
+                    Modifier.focusRequester(filterButtonFocus)
+                        .onFocusChanged {
+                            if (it.hasFocus) state.focusedKey = FocusKeys.ui("filter")
+                        }
+                ) {
+                    PlayerButton(
+                        if (active > 0) "Filter ($active)" else "Filter",
+                        accent, selected = active > 0,
+                    ) { state.panelOpen = true }
+                }
             }
             Spacer(Modifier.height(10.dp))
             Text(
@@ -174,10 +239,14 @@ fun TvSearchScreen(accent: Color, state: SearchBrowseState, onOpen: (ContentSumm
                 contentPadding = PaddingValues(bottom = 42.dp),
             ) {
                 gridItems(visible, key = { it.type + ":" + it.id }) { item ->
+                    val key = FocusKeys.card(item)
                     PosterCard(
                         item, accent,
-                        onFocused = { state.focusedKey = item.type + ":" + item.id },
-                    ) { onOpen(item) }
+                        modifier = if (key == state.focusedKey) {
+                            Modifier.focusRequester(restoreFocusRequester)
+                        } else Modifier,
+                        onFocused = { state.focusedKey = key },
+                    ) { state.focusedKey = key; onOpen(item) }
                 }
             }
         }
@@ -204,12 +273,19 @@ fun TvSearchScreen(accent: Color, state: SearchBrowseState, onOpen: (ContentSumm
 }
 
 @Composable
-private fun SearchKey(label: String, accent: Color, wide: Boolean = false, onClick: () -> Unit) {
+private fun SearchKey(
+    label: String,
+    accent: Color,
+    wide: Boolean = false,
+    modifier: Modifier = Modifier,
+    onFocused: () -> Unit = {},
+    onClick: () -> Unit,
+) {
     var focused by remember { mutableStateOf(false) }
     Box(
-        Modifier.width(if (wide) 132.dp else 52.dp).height(52.dp)
+        modifier.width(if (wide) 132.dp else 52.dp).height(52.dp)
             .background(if (focused) accent else Panel, RoundedCornerShape(10.dp))
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
             .focusable().clickable { onClick() },
         contentAlignment = Alignment.Center,
     ) {

@@ -40,7 +40,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 internal val Bg = Color(0xFF050607)
 internal val Panel = Color(0xCC15181D)
@@ -88,13 +95,43 @@ private fun ClypzoTvApp() {
     val scope = rememberCoroutineScope()
 
     fun openDetail(item: ContentSummary) {
+        // Detail cache: a title opened once this session reopens
+        // instantly, with its season/focus state intact.
+        browse.detailByKey[item.cardKey()]?.let {
+            detail = it
+            error = null
+            return
+        }
         loadingDetail = true; error = null
         scope.launch {
-            runCatching { ApiClient.detail(item.type, item.id) }
-                .onSuccess { detail = it }
+            catching { ApiClient.detail(item.type, item.id) }
+                .onSuccess {
+                    browse.rememberDetail(it)
+                    detail = it
+                }
                 .onFailure { error = it.message ?: "Could not load this title" }
             loadingDetail = false
         }
+    }
+
+    fun selectScreen(next: Screen) {
+        // Seed the tab's current section from already-loaded titles so
+        // it renders instantly while the full catalog loads behind it.
+        when (next) {
+            Screen.Drama -> browse.seedTab("drama", config.sectionsFor("drama"))
+            Screen.Series -> browse.seedTab("series", config.sectionsFor("series"))
+            Screen.Movies -> browse.seedTab("movies", config.sectionsFor("movies"))
+            Screen.Anime -> browse.seedTab("anime", config.sectionsFor("anime"))
+            else -> Unit
+        }
+        screen = next
+        seeAll = null
+    }
+
+    fun openSeeAll(request: SeeAllRequest) {
+        // Seed from the Home row that was on screen + the shared pool.
+        browse.seedSeeAll(request)
+        seeAll = request
     }
 
     fun play(detailValue: ContentDetail, episode: Episode?) {
@@ -104,6 +141,13 @@ private fun ClypzoTvApp() {
             detailValue.summary.type, detailValue.summary.id,
             episode?.season ?: 1, episode?.number ?: 0,
         )
+        // Remember the episode actually playing (auto-next / picker
+        // included) so player Back refocuses it on the detail screen.
+        if (episode != null) {
+            val detailState = browse.detailState(detailValue)
+            detailState.season = episode.season
+            detailState.focusedKey = "episode:${episode.season}:${episode.number}"
+        }
         playRequest = PlayRequest(detailValue, episode, url, saved?.positionMs ?: 0)
     }
 
@@ -140,14 +184,23 @@ private fun ClypzoTvApp() {
                     onPlayEpisode = { ep -> play(req.detail, ep) },
                 )
             }
-            detail != null -> DetailScreen(
-                detail = detail!!, accent = accent, store = store,
-                onPlay = { ep -> play(detail!!, ep) },
-                onOpenRelated = { openDetail(it) },
-                onBack = { detail = null },
-            )
+            detail != null -> {
+                val currentDetail = detail!!
+                // Keyed by title id: opening a related title starts a
+                // fresh detail; returning from the player keeps the
+                // hoisted season/focus state for this title.
+                key(currentDetail.summary.cardKey()) {
+                    DetailScreen(
+                        detail = currentDetail, accent = accent, store = store,
+                        state = browse.detailState(currentDetail), browse = browse,
+                        onPlay = { ep -> play(currentDetail, ep) },
+                        onOpenRelated = { openDetail(it) },
+                        onBack = { detail = null },
+                    )
+                }
+            }
             else -> Row(Modifier.fillMaxSize()) {
-                SideMenu(screen, accent) { screen = it; seeAll = null }
+                SideMenu(screen, accent) { selectScreen(it) }
                 Box(Modifier.weight(1f).fillMaxHeight()) {
                     val seeAllRequest = seeAll
                     if (seeAllRequest != null) {
@@ -165,7 +218,7 @@ private fun ClypzoTvApp() {
                         Screen.Home -> HomeScreen(
                             accent, store, config, browse.home,
                             onOpen = ::openDetail,
-                            onSeeAll = { seeAll = it },
+                            onSeeAll = { openSeeAll(it) },
                         )
                         Screen.Drama -> CategoryScreen(
                             "Drama", "drama", config.sectionsFor("drama"),
@@ -252,9 +305,16 @@ private fun MenuItem(label: String, selected: Boolean, accent: Color, onClick: (
  * Browse by OTT, then Latest Movies / Drama / Series / Anime and
  * Bangla Dubbed by default -- title, order and enabled are all
  * editable without an app update. Every data row is horizontal with
- * a See All button. [state] is hoisted to the app root, so Back from
- * Detail/Player/See All restores rows, hero, scroll and focus with
- * no refetch (rows refetch only when the config JSON changes).
+ * a See All button in its header AND a See All tile at the end of
+ * the row. [state] is hoisted to the app root, so Back from
+ * Detail/Player/See All restores rows, hero, per-row scroll and the
+ * exact focused item (row + card identity) with no refetch.
+ *
+ * Data rows fetch in PARALLEL and render progressively: each row is
+ * put into [HomeBrowseState.rowsById] as it lands, in config order,
+ * with a placeholder row holding its place until then. Leaving Home
+ * mid-load cancels the fetch (cancellation is rethrown, never turned
+ * into an error); returning resumes only the rows still missing.
  */
 @Composable
 private fun HomeScreen(
@@ -266,41 +326,129 @@ private fun HomeScreen(
     onSeeAll: (SeeAllRequest) -> Unit,
 ) {
     LaunchedEffect(config.signature, state.reloadTick) {
-        if (state.loaded && state.configSignature == config.signature) return@LaunchedEffect
+        if (state.loaded && state.configSignature == config.signature) {
+            return@LaunchedEffect
+        }
+        if (state.configSignature != config.signature) {
+            state.rowsById.clear()
+            state.hero = null
+            state.loaded = false
+            state.configSignature = config.signature
+        }
+        val pending = config.enabledHomeRows
+            .filter { it.isDataRow && !state.rowsById.containsKey(it.id) }
+        if (pending.isEmpty()) {
+            state.loaded = true
+            state.loading = false
+            return@LaunchedEffect
+        }
         state.loading = true
         state.error = null
-        runCatching {
-            config.enabledHomeRows.filter { it.isDataRow }.map { row ->
-                val items = runCatching {
-                    when (row.kind) {
-                        "trending" -> ApiClient.trending(row.limit).first
-                        "latest" -> ApiClient.rowContents(null, row.tags, row.filter, row.limit)
-                        else -> ApiClient.rowContents(
-                            row.type.ifBlank { null }, row.tags, row.filter, row.limit,
-                        )
+        var failures = 0
+        var firstError: String? = null
+        try {
+            coroutineScope {
+                pending.map { row ->
+                    async {
+                        catching {
+                            when (row.kind) {
+                                "trending" -> ApiClient.trending(row.limit).first
+                                "latest" -> ApiClient.rowContents(
+                                    null, row.tags, row.filter, row.limit,
+                                )
+                                else -> ApiClient.rowContents(
+                                    row.type.ifBlank { null },
+                                    row.tags, row.filter, row.limit,
+                                )
+                            }
+                        }.onSuccess { items ->
+                            // Progressive render: this row appears now,
+                            // without waiting for the slowest row.
+                            state.rowsById[row.id] = HomeRowData(row, items)
+                            items.forEach { state.knownItems[it.cardKey()] = it }
+                            if (state.hero == null && items.isNotEmpty()) {
+                                state.hero = items.first()
+                            }
+                        }.onFailure {
+                            failures++
+                            if (firstError == null) firstError = it.message
+                            state.rowsById[row.id] = HomeRowData(row, emptyList())
+                        }
                     }
-                }.getOrDefault(emptyList())
-                HomeRowData(row, items)
-            }.filter { it.items.isNotEmpty() }
-        }.onSuccess { rows ->
-            state.rows = rows
-            if (state.hero == null) {
-                state.hero = rows.firstOrNull()?.items?.firstOrNull()
+                }.awaitAll()
             }
-            state.loaded = true
-            state.configSignature = config.signature
-        }.onFailure {
-            state.error = it.message ?: "Could not load the catalog"
+            if (failures == pending.size &&
+                state.rowsById.values.none { it.items.isNotEmpty() }
+            ) {
+                // Nothing loaded at all: surface the error and forget
+                // the settled empties so Retry / return refetches.
+                state.error = firstError ?: "Could not load the catalog"
+                pending.forEach { state.rowsById.remove(it.id) }
+            } else {
+                state.loaded = true
+            }
+        } finally {
+            if (currentCoroutineContext().isActive) state.loading = false
         }
-        state.loading = false
     }
 
     val hero = state.hero
+    val progress = store.progress()
     val restoreCardFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        if (state.focusedKey != null) {
-            kotlinx.coroutines.delay(80)
-            runCatching { restoreCardFocus.requestFocus() }
+    var focusRestored by remember { mutableStateOf(false) }
+    // Restore the exact item left from: scroll the column to its row
+    // and the row to the item (only when not already visible), then
+    // retry requestFocus. Waits for the row if it is still loading.
+    LaunchedEffect(state.rowsById.size) {
+        if (focusRestored) return@LaunchedEffect
+        val key = state.focusedKey ?: return@LaunchedEffect
+        if (key.startsWith("hero|")) {
+            focusRestored = true
+            restoreFocus(restoreCardFocus)
+            return@LaunchedEffect
+        }
+        val rowId = key.substringBefore('|')
+        val rowIndex = config.enabledHomeRows.indexOfFirst { it.id == rowId }
+        if (rowIndex < 0) return@LaunchedEffect
+        val row = config.enabledHomeRows[rowIndex]
+        val itemIndex = when (row.kind) {
+            "continue" -> progress.indexOfFirst {
+                FocusKeys.homeContinue(row.id, it.type, it.id) == key
+            }
+            "ott" -> config.enabledOtt.indexOfFirst {
+                FocusKeys.homeOtt(row.id, it.name) == key
+            }
+            else -> {
+                val data = state.rowsById[row.id]
+                    ?: return@LaunchedEffect // row still loading; retry on arrival
+                when (key) {
+                    FocusKeys.homeSeeAllHeader(row.id) -> -1
+                    FocusKeys.homeSeeAllTile(row.id) -> data.items.size
+                    else -> data.items.indexOfFirst {
+                        FocusKeys.homePoster(row.id, it) == key
+                    }
+                }
+            }
+        }
+        if (itemIndex < 0 && key != FocusKeys.homeSeeAllHeader(row.id)) {
+            return@LaunchedEffect // item gone (config/progress changed)
+        }
+        focusRestored = true
+        restoreFocus(restoreCardFocus) {
+            val columnIndex = rowIndex + 1 // hero item sits at 0
+            if (state.listState.layoutInfo.visibleItemsInfo
+                    .none { it.index == columnIndex }
+            ) {
+                state.listState.scrollToItem(columnIndex)
+            }
+            if (itemIndex >= 0) {
+                val rowState = state.rowState(row.id)
+                if (rowState.layoutInfo.visibleItemsInfo
+                        .none { it.index == itemIndex }
+                ) {
+                    rowState.scrollToItem(itemIndex)
+                }
+            }
         }
     }
 
@@ -321,27 +469,33 @@ private fun HomeScreen(
                 )
             )
         }
-        when {
-            state.loading && !state.loaded -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = accent)
-            }
-            state.error != null && !state.loaded -> Column(
+        if (state.error != null && !state.loading &&
+            state.rowsById.values.none { it.items.isNotEmpty() }
+        ) {
+            Column(
                 Modifier.fillMaxSize().padding(56.dp),
                 verticalArrangement = Arrangement.Center,
             ) {
                 Text("Something went wrong", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
                 Text(state.error.orEmpty(), color = Muted, fontSize = 17.sp)
                 Spacer(Modifier.height(20.dp))
-                PlayerButton("Retry", accent) { state.reloadTick++ }
+                PlayerButton("Retry", accent) {
+                    state.rowsById.clear()
+                    state.loaded = false
+                    state.error = null
+                    state.reloadTick++
+                }
             }
-            else -> LazyColumn(
+        } else {
+            LazyColumn(
                 Modifier.fillMaxSize(),
                 state = state.listState,
                 contentPadding = PaddingValues(start = 42.dp, top = 42.dp, bottom = 48.dp),
                 verticalArrangement = Arrangement.spacedBy(26.dp),
             ) {
                 item {
-                    hero?.let { item ->
+                    val item = hero
+                    if (item != null) {
                         Column(Modifier.width(620.dp)) {
                             Text("FEATURED", color = accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                             Text(item.title, color = Color.White, fontSize = 46.sp, lineHeight = 50.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -349,23 +503,60 @@ private fun HomeScreen(
                             Text(metaLine(item), color = Muted, fontSize = 16.sp)
                             Spacer(Modifier.height(18.dp))
                             Row {
-                                PlayerButton("Play", accent) { onOpen(item) }
-                                Spacer(Modifier.width(12.dp))
-                                PlayerButton("Details", accent) { onOpen(item) }
+                                listOf("hero|play" to "Play", "hero|details" to "Details")
+                                    .forEachIndexed { index, (focusKey, label) ->
+                                        if (index > 0) Spacer(Modifier.width(12.dp))
+                                        Box(
+                                            Modifier
+                                                .then(
+                                                    if (state.focusedKey == focusKey) {
+                                                        Modifier.focusRequester(restoreCardFocus)
+                                                    } else Modifier
+                                                )
+                                                .onFocusChanged {
+                                                    if (it.hasFocus) {
+                                                        state.focusedKey = focusKey
+                                                    }
+                                                }
+                                        ) {
+                                            PlayerButton(label, accent) {
+                                                state.focusedKey = focusKey
+                                                onOpen(item)
+                                            }
+                                        }
+                                    }
                             }
+                        }
+                    } else if (state.loading) {
+                        Column(Modifier.width(620.dp)) {
+                            Text("CLYPZO TV", color = accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(10.dp))
+                            Text("Loading...", color = Muted, fontSize = 20.sp)
+                            Spacer(Modifier.height(90.dp))
                         }
                     }
                 }
-                val progress = store.progress()
                 items(config.enabledHomeRows, key = { it.id }) { row ->
                     when (row.kind) {
                         "continue" -> if (progress.isNotEmpty()) {
                             Column {
                                 Text(row.title, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                                 Spacer(Modifier.height(12.dp))
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(end = 42.dp)) {
+                                LazyRow(
+                                    state = state.rowState(row.id),
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                    contentPadding = PaddingValues(end = 42.dp),
+                                ) {
                                     items(progress, key = { it.type + ":" + it.id }) { p ->
-                                        ContinueCard(p, accent) {
+                                        val key = FocusKeys.homeContinue(row.id, p.type, p.id)
+                                        ContinueCard(
+                                            p, accent,
+                                            modifier = if (key == state.focusedKey) {
+                                                Modifier.focusRequester(restoreCardFocus)
+                                            } else Modifier,
+                                            onFocused = { state.focusedKey = key },
+                                        ) {
+                                            state.focusedKey = key
                                             onOpen(
                                                 ContentSummary(p.title, p.id, null, p.type, p.poster, p.backdrop, 0.0, "", "", emptyList(), "", emptyList())
                                             )
@@ -378,9 +569,21 @@ private fun HomeScreen(
                             Column {
                                 Text(row.title, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                                 Spacer(Modifier.height(12.dp))
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(end = 42.dp)) {
+                                LazyRow(
+                                    state = state.rowState(row.id),
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                    contentPadding = PaddingValues(end = 42.dp),
+                                ) {
                                     items(config.enabledOtt, key = { it.name }) { ott ->
-                                        OttCard(ott, accent) {
+                                        val key = FocusKeys.homeOtt(row.id, ott.name)
+                                        OttCard(
+                                            ott, accent,
+                                            modifier = if (key == state.focusedKey) {
+                                                Modifier.focusRequester(restoreCardFocus)
+                                            } else Modifier,
+                                            onFocused = { state.focusedKey = key },
+                                        ) {
+                                            state.focusedKey = key
                                             val section = ott.asSection()
                                             onSeeAll(
                                                 SeeAllRequest(
@@ -396,46 +599,103 @@ private fun HomeScreen(
                             }
                         }
                         else -> {
-                            val data = state.rows.firstOrNull { it.config.id == row.id }
-                            if (data != null && data.items.isNotEmpty()) {
-                                Column {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(end = 42.dp),
-                                    ) {
-                                        Text(
-                                            row.title, color = Color.White, fontSize = 24.sp,
-                                            fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
-                                        )
-                                        PlayerButton("See All", accent) {
-                                            val section = row.asSection()
-                                            onSeeAll(
-                                                SeeAllRequest(
-                                                    key = section.cacheKey(row.type.ifBlank { null }),
-                                                    title = row.title,
-                                                    type = row.type.ifBlank { null },
-                                                    section = section,
-                                                )
-                                            )
-                                        }
-                                    }
-                                    Spacer(Modifier.height(12.dp))
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(end = 42.dp)) {
-                                        items(data.items, key = { it.type + ":" + it.id }) { item ->
-                                            val key = item.type + ":" + item.id
-                                            PosterCard(
-                                                item, accent,
-                                                modifier = if (key == state.focusedKey) {
-                                                    Modifier.focusRequester(restoreCardFocus)
-                                                } else Modifier,
-                                                onFocused = {
-                                                    state.hero = item
-                                                    state.focusedKey = key
-                                                },
-                                            ) { onOpen(item) }
+                            val data = state.rowsById[row.id]
+                            when {
+                                data == null -> {
+                                    // Still loading: placeholder holds the
+                                    // row's place until it lands.
+                                    Column {
+                                        Text(row.title, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                                        Spacer(Modifier.height(12.dp))
+                                        LazyRow(
+                                            state = state.rowState(row.id),
+                                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                            contentPadding = PaddingValues(end = 42.dp),
+                                        ) {
+                                            items(5) { PlaceholderCard() }
                                         }
                                     }
                                 }
+                                data.items.isNotEmpty() -> {
+                                    val openSeeAll = {
+                                        val section = row.asSection()
+                                        onSeeAll(
+                                            SeeAllRequest(
+                                                key = section.cacheKey(row.type.ifBlank { null }),
+                                                title = row.title,
+                                                type = row.type.ifBlank { null },
+                                                section = section,
+                                                seedItems = data.items,
+                                            )
+                                        )
+                                    }
+                                    Column {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(end = 42.dp),
+                                        ) {
+                                            Text(
+                                                row.title, color = Color.White, fontSize = 24.sp,
+                                                fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
+                                            )
+                                            val headerKey = FocusKeys.homeSeeAllHeader(row.id)
+                                            Box(
+                                                Modifier
+                                                    .then(
+                                                        if (state.focusedKey == headerKey) {
+                                                            Modifier.focusRequester(restoreCardFocus)
+                                                        } else Modifier
+                                                    )
+                                                    .onFocusChanged {
+                                                        if (it.hasFocus) {
+                                                            state.focusedKey = headerKey
+                                                        }
+                                                    }
+                                            ) {
+                                                PlayerButton("See All", accent) {
+                                                    state.focusedKey = headerKey
+                                                    openSeeAll()
+                                                }
+                                            }
+                                        }
+                                        Spacer(Modifier.height(12.dp))
+                                        LazyRow(
+                                            state = state.rowState(row.id),
+                                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                            contentPadding = PaddingValues(end = 42.dp),
+                                        ) {
+                                            items(data.items, key = { it.type + ":" + it.id }) { item ->
+                                                val key = FocusKeys.homePoster(row.id, item)
+                                                PosterCard(
+                                                    item, accent,
+                                                    modifier = if (key == state.focusedKey) {
+                                                        Modifier.focusRequester(restoreCardFocus)
+                                                    } else Modifier,
+                                                    onFocused = {
+                                                        state.hero = item
+                                                        state.focusedKey = key
+                                                    },
+                                                ) { state.focusedKey = key; onOpen(item) }
+                                            }
+                                            // Trailing See All tile at the end
+                                            // of the row, same as the header.
+                                            item(key = "see-all-tile") {
+                                                val tileKey = FocusKeys.homeSeeAllTile(row.id)
+                                                SeeAllTile(
+                                                    row.title, accent,
+                                                    modifier = if (tileKey == state.focusedKey) {
+                                                        Modifier.focusRequester(restoreCardFocus)
+                                                    } else Modifier,
+                                                    onFocused = { state.focusedKey = tileKey },
+                                                ) {
+                                                    state.focusedKey = tileKey
+                                                    openSeeAll()
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                else -> Unit // fetched, empty: row hidden
                             }
                         }
                     }
@@ -445,17 +705,89 @@ private fun HomeScreen(
     }
 }
 
+/** Grey stand-in while a Home row is still loading. */
+@Composable
+private fun PlaceholderCard() {
+    Column(Modifier.width(154.dp)) {
+        Box(
+            Modifier.width(154.dp).height(216.dp)
+                .clip(RoundedCornerShape(14.dp)).background(Panel),
+        )
+        Spacer(Modifier.height(8.dp))
+        Box(
+            Modifier.width(110.dp).height(14.dp)
+                .clip(RoundedCornerShape(7.dp)).background(Panel),
+        )
+        Spacer(Modifier.height(6.dp))
+        Box(
+            Modifier.width(70.dp).height(11.dp)
+                .clip(RoundedCornerShape(6.dp)).background(Panel),
+        )
+    }
+}
+
+/** Trailing "See All" tile at the end of a Home data row. */
+@Composable
+private fun SeeAllTile(
+    rowTitle: String,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onFocused: () -> Unit = {},
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    Column(
+        modifier.width(154.dp)
+            .scale(if (focused) 1.06f else 1f)
+            .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
+            .focusable().clickable { onClick() },
+    ) {
+        Box(
+            Modifier.width(154.dp).height(216.dp).clip(RoundedCornerShape(14.dp))
+                .background(if (focused) accent else Panel)
+                .border(if (focused) 3.dp else 0.dp, Color.White, RoundedCornerShape(14.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    ">",
+                    color = if (focused) Color.Black else accent,
+                    fontSize = 40.sp, fontWeight = FontWeight.Black,
+                )
+                Text(
+                    "See All",
+                    color = if (focused) Color.Black else Color.White,
+                    fontSize = 18.sp, fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "See All",
+            color = if (focused) accent else Color.White,
+            fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+        )
+        Text(rowTitle, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
 /** One Browse-by-OTT platform tile: logo image when configured, else name. */
 @Composable
-private fun OttCard(ott: OttConfig, accent: Color, onClick: () -> Unit) {
+private fun OttCard(
+    ott: OttConfig,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onFocused: () -> Unit = {},
+    onClick: () -> Unit,
+) {
     var focused by remember { mutableStateOf(false) }
     Box(
-        Modifier.width(190.dp).height(108.dp)
+        modifier.width(190.dp).height(108.dp)
             .scale(if (focused) 1.05f else 1f)
             .clip(RoundedCornerShape(16.dp))
             .background(if (focused) accent else Panel)
             .border(if (focused) 3.dp else 0.dp, Color.White, RoundedCornerShape(16.dp))
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
             .focusable().clickable { onClick() }
             .padding(16.dp),
         contentAlignment = Alignment.Center,
@@ -506,11 +838,17 @@ internal fun PosterCard(
 }
 
 @Composable
-private fun ContinueCard(p: ProgressItem, accent: Color, onClick: () -> Unit) {
+private fun ContinueCard(
+    p: ProgressItem,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onFocused: () -> Unit = {},
+    onClick: () -> Unit,
+) {
     var focused by remember { mutableStateOf(false) }
     Column(
-        Modifier.width(270.dp)
-            .onFocusChanged { focused = it.isFocused }
+        modifier.width(270.dp)
+            .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
             .focusable().clickable { onClick() },
     ) {
         Box(
@@ -529,20 +867,147 @@ private fun ContinueCard(p: ProgressItem, accent: Color, onClick: () -> Unit) {
     }
 }
 
+/**
+ * Title detail. Keyed by title id at the call site, with season /
+ * scroll / focus hoisted in [state] (per title, in the BrowseCache):
+ * returning from the player lands back on the same season and the
+ * episode that was launched, not on Play / season 1. First entry
+ * focuses Play.
+ *
+ * Episode durations: the API duration wins; blank ones are probed
+ * from the episode's m3u8 playlist (EXTINF sum) for the VISIBLE
+ * season only, at most 4 probes in parallel, cached by URL in the
+ * BrowseCache. Cards show "…" while probing and update one by one
+ * as each probe lands.
+ */
 @Composable
 private fun DetailScreen(
     detail: ContentDetail,
     accent: Color,
     store: Store,
+    state: DetailBrowseState,
+    browse: BrowseCache,
     onPlay: (Episode?) -> Unit,
     onOpenRelated: (ContentSummary) -> Unit,
     onBack: () -> Unit,
 ) {
     val summary = detail.summary
-    var season by remember { mutableIntStateOf(detail.seasons.firstOrNull() ?: 1) }
-    var inList by remember { mutableStateOf(store.isWatchlisted(summary)) }
-    val playFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { playFocus.requestFocus() } }
+    var season by remember(summary.cardKey()) {
+        mutableIntStateOf(
+            state.season?.takeIf { it in detail.seasons }
+                ?: detail.seasons.firstOrNull() ?: 1
+        )
+    }
+    var inList by remember(summary.cardKey()) {
+        mutableStateOf(store.isWatchlisted(summary))
+    }
+    val visibleEpisodes = remember(detail, season) {
+        detail.episodesOf(season).sortedByDescending { it.number }
+    }
+
+    // Probe blank durations for the visible season only (and the movie
+    // stream when the payload carried no runtime), capped at 4 parallel.
+    LaunchedEffect(summary.cardKey(), season) {
+        val urls = if (detail.isMovie) {
+            if (summary.runtime.isBlank() && detail.movieM3u8Url.isNotBlank()) {
+                listOf(detail.movieM3u8Url)
+            } else emptyList()
+        } else {
+            visibleEpisodes
+                .filter { it.duration.isBlank() && it.m3u8Url.isNotBlank() }
+                .map { it.m3u8Url }
+        }.distinct().filter { url ->
+            browse.durationByUrl[url] == null &&
+                browse.durationFailed[url] != true &&
+                browse.durationPending[url] != true
+        }
+        if (urls.isEmpty()) return@LaunchedEffect
+        urls.forEach { browse.durationPending[it] = true }
+        val gate = Semaphore(4)
+        try {
+            coroutineScope {
+                urls.map { url ->
+                    async {
+                        gate.withPermit {
+                            val formatted = ApiClient.cachedDuration(url)
+                                ?: ApiClient.probeDuration(url)
+                            if (formatted != null) {
+                                browse.durationByUrl[url] = formatted
+                            } else {
+                                browse.durationFailed[url] = true
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+        } finally {
+            urls.forEach { browse.durationPending.remove(it) }
+        }
+    }
+
+    val restoreRequester = remember { FocusRequester() }
+    // First entry: Play. Later entries (player Back): last focused.
+    val restoreTarget = if (!state.entered) "play" else state.focusedKey ?: "play"
+    LaunchedEffect(Unit) {
+        val target = restoreTarget
+        state.entered = true
+        restoreFocus(restoreRequester) {
+            when {
+                target.startsWith("episode:") -> {
+                    val index = visibleEpisodes.indexOfFirst {
+                        "episode:${it.season}:${it.number}" == target
+                    }
+                    if (index >= 0) {
+                        val rowState = state.episodeRowState(season)
+                        if (rowState.layoutInfo.visibleItemsInfo
+                                .none { it.index == index }
+                        ) {
+                            rowState.scrollToItem(index)
+                        }
+                    }
+                    if (state.listState.layoutInfo.visibleItemsInfo
+                            .none { it.index == 1 }
+                    ) {
+                        state.listState.scrollToItem(1)
+                    }
+                }
+                target.startsWith("related:") -> {
+                    val index = detail.related.indexOfFirst {
+                        "related:${it.cardKey()}" == target
+                    }
+                    if (index >= 0) {
+                        if (state.relatedState.layoutInfo.visibleItemsInfo
+                                .none { it.index == index }
+                        ) {
+                            state.relatedState.scrollToItem(index)
+                        }
+                    }
+                    val columnIndex = 1 +
+                        (if (!detail.isMovie && detail.episodes.isNotEmpty()) 1 else 0) +
+                        (if (detail.cast.isNotEmpty()) 1 else 0)
+                    if (state.listState.layoutInfo.visibleItemsInfo
+                            .none { it.index == columnIndex }
+                    ) {
+                        state.listState.scrollToItem(columnIndex)
+                    }
+                }
+                target.startsWith("season:") -> {
+                    val chipIndex = detail.seasons.indexOfFirst { "season:$it" == target }
+                    if (chipIndex >= 0 &&
+                        state.seasonRowState.layoutInfo.visibleItemsInfo
+                            .none { it.index == chipIndex }
+                    ) {
+                        state.seasonRowState.scrollToItem(chipIndex)
+                    }
+                    if (state.listState.layoutInfo.visibleItemsInfo
+                            .none { it.index == 1 }
+                    ) {
+                        state.listState.scrollToItem(1)
+                    }
+                }
+            }
+        }
+    }
 
     Box(Modifier.fillMaxSize()) {
         AsyncImage(
@@ -554,16 +1019,40 @@ private fun DetailScreen(
 
         LazyColumn(
             Modifier.fillMaxSize(),
+            state = state.listState,
             contentPadding = PaddingValues(56.dp),
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
             item {
                 Column(Modifier.width(760.dp)) {
-                    PlayerButton("Back", accent) { onBack() }
+                    Box(
+                        Modifier
+                            .then(
+                                if (restoreTarget == "back") {
+                                    Modifier.focusRequester(restoreRequester)
+                                } else Modifier
+                            )
+                            .onFocusChanged {
+                                if (it.hasFocus) state.focusedKey = "back"
+                            }
+                    ) {
+                        PlayerButton("Back", accent) { onBack() }
+                    }
                     Spacer(Modifier.height(26.dp))
                     Text(summary.title, color = Color.White, fontSize = 52.sp, lineHeight = 56.sp, fontWeight = FontWeight.Black)
                     Spacer(Modifier.height(12.dp))
                     Text(metaLine(summary), color = accent, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    if (detail.isMovie && summary.runtime.isBlank()) {
+                        val probed = browse.durationByUrl[detail.movieM3u8Url]
+                        when {
+                            probed != null -> Text(
+                                "Runtime: $probed", color = Muted, fontSize = 15.sp,
+                            )
+                            browse.durationPending[detail.movieM3u8Url] == true -> Text(
+                                "Runtime: …", color = Muted, fontSize = 15.sp,
+                            )
+                        }
+                    }
                     if (summary.genres.isNotEmpty()) {
                         Text(summary.genres.joinToString("  •  "), color = Muted, fontSize = 15.sp)
                     }
@@ -580,7 +1069,17 @@ private fun DetailScreen(
                     }
                     Spacer(Modifier.height(24.dp))
                     Row {
-                        Box(Modifier.focusRequester(playFocus)) {
+                        Box(
+                            Modifier
+                                .then(
+                                    if (restoreTarget == "play") {
+                                        Modifier.focusRequester(restoreRequester)
+                                    } else Modifier
+                                )
+                                .onFocusChanged {
+                                    if (it.hasFocus) state.focusedKey = "play"
+                                }
+                        ) {
                             PlayerButton(
                                 when {
                                     detail.isMovie -> "Play Movie"
@@ -588,11 +1087,26 @@ private fun DetailScreen(
                                     else -> "Play Episode 1"
                                 },
                                 accent,
-                            ) { onPlay(detail.defaultEpisode) }
+                            ) {
+                                state.focusedKey = "play"
+                                onPlay(detail.defaultEpisode)
+                            }
                         }
                         Spacer(Modifier.width(12.dp))
-                        PlayerButton(if (inList) "In My List" else "Add to My List", accent) {
-                            inList = store.toggleWatchlist(summary)
+                        Box(
+                            Modifier
+                                .then(
+                                    if (restoreTarget == "mylist") {
+                                        Modifier.focusRequester(restoreRequester)
+                                    } else Modifier
+                                )
+                                .onFocusChanged {
+                                    if (it.hasFocus) state.focusedKey = "mylist"
+                                }
+                        ) {
+                            PlayerButton(if (inList) "In My List" else "Add to My List", accent) {
+                                inList = store.toggleWatchlist(summary)
+                            }
                         }
                     }
                 }
@@ -601,19 +1115,63 @@ private fun DetailScreen(
                 item {
                     Column {
                         if (detail.seasons.size > 1) {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                items(detail.seasons) { s ->
-                                    PlayerButton("Season $s", accent, selected = season == s) { season = s }
+                            LazyRow(
+                                state = state.seasonRowState,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                items(detail.seasons, key = { it }) { s ->
+                                    val chipKey = "season:$s"
+                                    Box(
+                                        Modifier
+                                            .then(
+                                                if (restoreTarget == chipKey) {
+                                                    Modifier.focusRequester(restoreRequester)
+                                                } else Modifier
+                                            )
+                                            .onFocusChanged {
+                                                if (it.hasFocus) state.focusedKey = chipKey
+                                            }
+                                    ) {
+                                        PlayerButton("Season $s", accent, selected = season == s) {
+                                            season = s
+                                            state.season = s
+                                        }
+                                    }
                                 }
                             }
                             Spacer(Modifier.height(16.dp))
                         }
                         Text("Episodes", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(14.dp))
-                        val episodes = detail.episodesOf(season).sortedByDescending { it.number }
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            items(episodes) { ep ->
-                                EpisodeButton(ep, summary.title, accent) { onPlay(ep) }
+                        LazyRow(
+                            state = state.episodeRowState(season),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(
+                                visibleEpisodes,
+                                key = { "${it.season}:${it.number}" },
+                            ) { ep ->
+                                val episodeKey = "episode:${ep.season}:${ep.number}"
+                                val durationText = when {
+                                    ep.duration.isNotBlank() -> ep.duration
+                                    browse.durationByUrl[ep.m3u8Url] != null ->
+                                        browse.durationByUrl[ep.m3u8Url].orEmpty()
+                                    ep.m3u8Url.isBlank() ||
+                                        browse.durationFailed[ep.m3u8Url] == true -> "—"
+                                    else -> "…" // probing
+                                }
+                                EpisodeButton(
+                                    ep, summary.title, accent,
+                                    durationText = durationText,
+                                    modifier = if (restoreTarget == episodeKey) {
+                                        Modifier.focusRequester(restoreRequester)
+                                    } else Modifier,
+                                    onFocused = { state.focusedKey = episodeKey },
+                                ) {
+                                    state.focusedKey = episodeKey
+                                    state.season = ep.season
+                                    onPlay(ep)
+                                }
                             }
                         }
                     }
@@ -648,9 +1206,22 @@ private fun DetailScreen(
                     Column {
                         Text("More Like This", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(12.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                            items(detail.related) { item ->
-                                PosterCard(item, accent) { onOpenRelated(item) }
+                        LazyRow(
+                            state = state.relatedState,
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            items(detail.related, key = { it.cardKey() }) { item ->
+                                val relatedKey = "related:${item.cardKey()}"
+                                PosterCard(
+                                    item, accent,
+                                    modifier = if (restoreTarget == relatedKey) {
+                                        Modifier.focusRequester(restoreRequester)
+                                    } else Modifier,
+                                    onFocused = { state.focusedKey = relatedKey },
+                                ) {
+                                    state.focusedKey = relatedKey
+                                    onOpenRelated(item)
+                                }
                             }
                         }
                     }
@@ -661,13 +1232,21 @@ private fun DetailScreen(
 }
 
 @Composable
-private fun EpisodeButton(episode: Episode, showTitle: String, accent: Color, onClick: () -> Unit) {
+private fun EpisodeButton(
+    episode: Episode,
+    showTitle: String,
+    accent: Color,
+    durationText: String,
+    modifier: Modifier = Modifier,
+    onFocused: () -> Unit = {},
+    onClick: () -> Unit,
+) {
     var focused by remember { mutableStateOf(false) }
     Column(
-        Modifier.width(190.dp)
+        modifier.width(190.dp)
             .background(if (focused) accent else Panel, RoundedCornerShape(14.dp))
             .border(if (focused) 2.dp else 0.dp, Color.White, RoundedCornerShape(14.dp))
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
             .focusable().clickable { onClick() }
             .padding(16.dp),
     ) {
@@ -679,7 +1258,7 @@ private fun EpisodeButton(episode: Episode, showTitle: String, accent: Color, on
             fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
         Text(
-            episode.duration.ifBlank { "—" },
+            durationText,
             color = if (focused) Color.Black else accent, fontSize = 12.sp,
         )
     }
@@ -689,6 +1268,7 @@ internal fun metaLine(item: ContentSummary): String {
     val parts = mutableListOf<String>()
     if (item.year.isNotBlank()) parts += item.year
     if (item.rating > 0) parts += "★ %.1f".format(item.rating)
+    if (item.runtime.isNotBlank()) parts += item.runtime
     parts += item.type.replaceFirstChar { it.uppercase() }
     if (item.languages.isNotEmpty()) parts += item.languages.take(3).joinToString(", ")
     return parts.joinToString("  •  ")

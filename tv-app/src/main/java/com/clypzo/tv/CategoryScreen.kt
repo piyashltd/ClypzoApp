@@ -17,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -154,27 +155,45 @@ fun CategoryScreen(
         ?: effectiveSections.firstOrNull()
     val cacheKey = section?.cacheKey(type)
     val allItems = cacheKey?.let { state.itemsByKey[it] }
+    val complete = cacheKey != null && state.isComplete(cacheKey)
+    // A seed (Home row / shared pool) renders at once; only a catalog
+    // with nothing at all shows the spinner.
     val loading = allItems == null && state.errorKey != cacheKey
     val error = if (state.errorKey == cacheKey) state.error else null
 
-    // Fetch only on a cache miss. Returning from Detail/Player/See All
-    // (or switching tabs and back) finds the items already cached and
-    // does not touch the network.
+    // Seed from already-loaded titles, then fetch the full catalog
+    // unless the shared cache already holds it complete. Returning
+    // from Detail/Player/See All (or switching tabs and back) finds it
+    // complete and does not touch the network. The loading mark is
+    // shared too, so the same catalog opened as a tab and as See All
+    // never fetches twice at once.
     LaunchedEffect(cacheKey, state.reloadTick) {
         if (section == null || cacheKey == null) return@LaunchedEffect
-        if (state.itemsByKey.containsKey(cacheKey)) return@LaunchedEffect
-        if (state.loadingKey == cacheKey) return@LaunchedEffect
-        state.loadingKey = cacheKey
-        runCatching { ApiClient.sectionContents(type, section.tags, section.filter) }
-            .onSuccess {
-                state.itemsByKey[cacheKey] = it
-                if (state.errorKey == cacheKey) { state.error = null; state.errorKey = null }
-            }
-            .onFailure {
-                state.error = it.message ?: "Could not load $title"
-                state.errorKey = cacheKey
-            }
-        if (state.loadingKey == cacheKey) state.loadingKey = null
+        state.seedFromKnown(type, section)
+        if (state.isComplete(cacheKey) || state.isLoading(cacheKey)) {
+            return@LaunchedEffect
+        }
+        state.loadingKeys[cacheKey] = true
+        try {
+            catching { ApiClient.sectionContents(type, section.tags, section.filter) }
+                .onSuccess {
+                    state.itemsByKey[cacheKey] = it
+                    state.completeKeys[cacheKey] = true
+                    state.rememberItems(it)
+                    if (state.errorKey == cacheKey) {
+                        state.error = null; state.errorKey = null
+                    }
+                }
+                .onFailure {
+                    // Keep showing the seed if we have one.
+                    if (state.itemsByKey[cacheKey].isNullOrEmpty()) {
+                        state.error = it.message ?: "Could not load $title"
+                        state.errorKey = cacheKey
+                    }
+                }
+        } finally {
+            state.loadingKeys.remove(cacheKey)
+        }
     }
 
     val filterState = state.filter
@@ -191,14 +210,27 @@ fun CategoryScreen(
         } else if (panelWasOpen) {
             panelWasOpen = false
             delay(60)
-            runCatching { filterButtonFocus.requestFocus() }
+            restoreFocus(filterButtonFocus)
         }
     }
-    // Restore focus to the card the user left from (Back from Detail).
-    LaunchedEffect(Unit) {
-        if (state.focusedKey != null && !state.panelOpen) {
-            delay(80)
-            runCatching { restoreCardFocus.requestFocus() }
+    // Restore focus to whatever the user left from (Back from Detail):
+    // a card (scrolled back into view first), a section chip, Back or
+    // the Filter button. Runs once per entry, as soon as items exist
+    // (a seed counts); the focused card keeps focus by key when the
+    // full catalog replaces the seed underneath it.
+    var focusRestored by remember { mutableStateOf(false) }
+    LaunchedEffect(visible.isNotEmpty(), complete) {
+        if (focusRestored || state.panelOpen) return@LaunchedEffect
+        val key = state.focusedKey ?: return@LaunchedEffect
+        focusRestored = true
+        when {
+            key == FocusKeys.ui("filter") -> restoreFocus(filterButtonFocus)
+            key.startsWith("card:") -> {
+                val index = visible.indexOfFirst { FocusKeys.card(it) == key }
+                if (index >= 0) restoreGridFocus(state.gridState, index, restoreCardFocus)
+                else if (!complete) focusRestored = false // seed may not hold it yet
+            }
+            else -> restoreFocus(restoreCardFocus) // Back / section chip
         }
     }
 
@@ -206,7 +238,19 @@ fun CategoryScreen(
         Column(Modifier.fillMaxSize().padding(start = 42.dp, top = 34.dp, end = 42.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (onBack != null) {
-                    PlayerButton("Back", accent) { onBack() }
+                    Box(
+                        Modifier
+                            .then(
+                                if (state.focusedKey == FocusKeys.ui("back")) {
+                                    Modifier.focusRequester(restoreCardFocus)
+                                } else Modifier
+                            )
+                            .onFocusChanged {
+                                if (it.hasFocus) state.focusedKey = FocusKeys.ui("back")
+                            }
+                    ) {
+                        PlayerButton("Back", accent) { onBack() }
+                    }
                     Spacer(Modifier.width(16.dp))
                 }
                 Column(Modifier.weight(1f)) {
@@ -215,12 +259,18 @@ fun CategoryScreen(
                         when {
                             loading -> "Loading..."
                             allItems == null -> ""
+                            !complete -> "${visible.size} of ${allItems.size} titles • Loading..."
                             else -> "${visible.size} of ${allItems.size} titles"
                         },
                         color = Muted, fontSize = 15.sp,
                     )
                 }
-                Box(Modifier.focusRequester(filterButtonFocus)) {
+                Box(
+                    Modifier.focusRequester(filterButtonFocus)
+                        .onFocusChanged {
+                            if (it.hasFocus) state.focusedKey = FocusKeys.ui("filter")
+                        }
+                ) {
                     PlayerButton(
                         if (filterState.activeCount > 0) "Filter (${filterState.activeCount})" else "Filter",
                         accent,
@@ -233,15 +283,30 @@ fun CategoryScreen(
             if (fixedSection == null && effectiveSections.size > 1) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(effectiveSections, key = { it.id }) { candidate ->
-                        PlayerButton(
-                            candidate.title,
-                            accent,
-                            selected = candidate.id == section?.id,
+                        val chipKey = FocusKeys.ui("section:${candidate.id}")
+                        Box(
+                            Modifier
+                                .then(
+                                    if (state.focusedKey == chipKey) {
+                                        Modifier.focusRequester(restoreCardFocus)
+                                    } else Modifier
+                                )
+                                .onFocusChanged {
+                                    if (it.hasFocus) state.focusedKey = chipKey
+                                }
                         ) {
-                            if (candidate.id != section?.id) {
-                                state.sectionId = candidate.id
-                                state.focusedKey = null
-                                scope.launch { state.gridState.scrollToItem(0) }
+                            PlayerButton(
+                                candidate.title,
+                                accent,
+                                selected = candidate.id == section?.id,
+                            ) {
+                                if (candidate.id != section?.id) {
+                                    // Seed the new section from loaded
+                                    // titles so it renders instantly.
+                                    state.seedFromKnown(type, candidate)
+                                    state.sectionId = candidate.id
+                                    scope.launch { state.gridState.scrollToItem(0) }
+                                }
                             }
                         }
                     }
@@ -284,14 +349,14 @@ fun CategoryScreen(
                     modifier = Modifier.weight(1f),
                 ) {
                     gridItems(visible, key = { it.type + ":" + it.id }) { item ->
-                        val key = item.type + ":" + item.id
+                        val key = FocusKeys.card(item)
                         PosterCard(
                             item, accent,
                             modifier = if (key == state.focusedKey) {
                                 Modifier.focusRequester(restoreCardFocus)
                             } else Modifier,
                             onFocused = { state.focusedKey = key },
-                        ) { onOpen(item) }
+                        ) { state.focusedKey = key; onOpen(item) }
                     }
                 }
             }

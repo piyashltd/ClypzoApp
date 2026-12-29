@@ -1,14 +1,36 @@
 package com.clypzo.tv
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.net.URI
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+
+/**
+ * [runCatching] that never swallows cancellation: a cancelled browse
+ * fetch must stop, not turn into an empty row / error state. Every
+ * browse screen uses this instead of plain `runCatching`.
+ */
+internal suspend fun <T> catching(block: suspend () -> T): Result<T> =
+    try {
+        Result.success(block())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
 
 /**
  * Guest (no-auth) client for the existing Clypzo API.
@@ -94,8 +116,15 @@ object ApiClient {
             filter.isNotBlank() -> allContents(type = type, filter = filter)
             tags.isEmpty() -> allContents(type = type)
             tags.size == 1 -> allContents(type = type, tag = tags.first())
-            else -> tags.flatMap { tag ->
-                runCatching { allContents(type = type, tag = tag) }.getOrDefault(emptyList())
+            // One request per tag, all in parallel; one failing tag
+            // yields nothing for that tag, cancellation still stops all.
+            else -> coroutineScope {
+                tags.map { tag ->
+                    async {
+                        catching { allContents(type = type, tag = tag) }
+                            .getOrDefault(emptyList())
+                    }
+                }.awaitAll().flatten()
             }.distinctBy { it.type + ":" + it.id }
         }
         return enforceBanglaDubbedRule(filter, items)
@@ -112,9 +141,13 @@ object ApiClient {
             filter.isNotBlank() -> contents(type = type, filter = filter, limit = limit)
             tags.isEmpty() -> contents(type = type, limit = limit)
             tags.size == 1 -> contents(type = type, tag = tags.first(), limit = limit)
-            else -> tags.flatMap { tag ->
-                runCatching { contents(type = type, tag = tag, limit = limit) }
-                    .getOrDefault(emptyList())
+            else -> coroutineScope {
+                tags.map { tag ->
+                    async {
+                        catching { contents(type = type, tag = tag, limit = limit) }
+                            .getOrDefault(emptyList())
+                    }
+                }.awaitAll().flatten()
             }.distinctBy { it.type + ":" + it.id }.take(limit)
         }
         return enforceBanglaDubbedRule(filter, items)
@@ -164,6 +197,96 @@ object ApiClient {
         return parseDetail(data, json.optJSONArray("related").toSummaries(), envelopeKey)
     }
 
+    // ---- episode duration probing (m3u8 EXTINF) ----
+
+    /** Probed playlist lengths by stream URL, for the whole session. */
+    private val durationCache = ConcurrentHashMap<String, String>()
+
+    fun cachedDuration(url: String): String? = durationCache[url]
+
+    /**
+     * Length of one HLS stream as "1h 5m", or null when it cannot be
+     * measured. Used for episode cards whose API `duration` is blank:
+     * fetch the playlist, follow a master playlist to its first variant,
+     * and sum the `#EXTINF` segment durations. Successes are cached by
+     * URL; the caller caps how many probes run at once.
+     */
+    suspend fun probeDuration(url: String): String? {
+        if (url.isBlank()) return null
+        durationCache[url]?.let { return it }
+        val seconds = catching { playlistSeconds(url, depth = 0) }.getOrNull()
+            ?: return null
+        val formatted = formatDurationSeconds(seconds)
+        if (formatted.isBlank()) return null
+        durationCache[url] = formatted
+        return formatted
+    }
+
+    private suspend fun playlistSeconds(url: String, depth: Int): Double? {
+        val text = fetchText(url) ?: return null
+        var total = 0.0
+        var segments = 0
+        var variant: String? = null
+        var expectVariantUri = false
+        for (rawLine in text.lineSequence()) {
+            val line = rawLine.trim()
+            when {
+                line.startsWith("#EXTINF:") -> {
+                    val value = line.removePrefix("#EXTINF:")
+                        .substringBefore(',').trim().toDoubleOrNull()
+                    if (value != null && value > 0) { total += value; segments++ }
+                }
+                line.startsWith("#EXT-X-STREAM-INF") -> expectVariantUri = true
+                expectVariantUri && line.isNotEmpty() && !line.startsWith("#") -> {
+                    if (variant == null) variant = line
+                    expectVariantUri = false
+                }
+            }
+        }
+        if (segments > 0) return total
+        // Master playlist: measure the first variant instead.
+        val next = variant ?: return null
+        if (depth >= 2) return null
+        return playlistSeconds(resolveUrl(url, next), depth + 1)
+    }
+
+    private fun resolveUrl(base: String, relative: String): String =
+        try {
+            URI(base).resolve(relative).toString()
+        } catch (e: Exception) {
+            relative
+        }
+
+    private suspend fun fetchText(url: String): String? = withContext(Dispatchers.IO) {
+        currentCoroutineContext().ensureActive()
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "ClypzoAndroid/1.0")
+            .build()
+        http.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return@use null
+            // Playlists are small; cap the read so a mislabelled stream
+            // can never pull a whole segment into memory.
+            val body = response.body ?: return@use null
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            body.byteStream().use { input ->
+                while (out.size() < MAX_PLAYLIST_BYTES) {
+                    val want = minOf(
+                        buffer.size.toLong(), MAX_PLAYLIST_BYTES - out.size(),
+                    ).toInt()
+                    val read = input.read(buffer, 0, want)
+                    if (read < 0) break
+                    out.write(buffer, 0, read)
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            out.toString("UTF-8")
+        }
+    }
+
+    private const val MAX_PLAYLIST_BYTES = 2_000_000L
+
     // ---- parsing helpers (org.json, tolerant of missing fields) ----
 
     private fun enc(value: String): String =
@@ -175,8 +298,10 @@ object ApiClient {
             .header("Accept", "application/json")
             .header("User-Agent", "ClypzoAndroid/1.0")
             .build()
+        currentCoroutineContext().ensureActive()
         http.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty()
+            currentCoroutineContext().ensureActive()
             val json = runCatching { JSONObject(body) }.getOrNull()
             if (!response.isSuccessful || json == null || !json.optBoolean("success", false)) {
                 throw IOException(
@@ -209,17 +334,39 @@ object ApiClient {
      * sheet's per-episode size estimate. The API's `duration` string is
      * the primary source but is often blank; when it is, fall back to a
      * numeric minutes field (`duration_minutes` / `runtime_minutes` /
-     * `runtime`, TMDB-style) and render it as e.g. "65m". Still blank
-     * when the API carries no length at all — the download sheet then
-     * measures the episode's own m3u8 playlist instead.
+     * `runtime`, TMDB-style). Still blank when the API carries no
+     * length at all -- the episode card then probes the episode's own
+     * m3u8 playlist instead (see [probeDuration]).
      */
-    private fun JSONObject.episodeDuration(): String {
-        str("duration").takeIf { it.isNotBlank() }?.let { return it }
-        val minutes = listOf("duration_minutes", "runtime_minutes", "runtime")
+    private fun JSONObject.episodeDuration(): String = runtimeString()
+
+    /**
+     * Content/episode runtime as "1h 5m". Accepts every shape the API
+     * and TMDB use: a human `duration`/`runtime` string ("61min",
+     * "1h 5m" -- kept as-is), a bare number or numeric string of
+     * minutes (`runtime`, `duration_minutes`, `runtime_minutes`,
+     * `duration`), and TMDB's `episode_run_time` array. "" when the
+     * payload carries no length at all.
+     */
+    private fun JSONObject.runtimeString(): String {
+        for (key in listOf("duration", "runtime")) {
+            val text = str(key).trim()
+            if (text.isBlank()) continue
+            val minutes = text.toDoubleOrNull()
+            if (minutes == null) return text // already human, e.g. "61min"
+            formatRuntimeMinutes(minutes).takeIf { it.isNotBlank() }?.let { return it }
+        }
+        val minutes = listOf("duration_minutes", "runtime_minutes", "runtime", "duration")
             .firstNotNullOfOrNull { key ->
                 optDouble(key, 0.0).takeIf { it > 0 && it <= 24 * 60 }
-            } ?: return ""
-        return if (minutes % 1.0 == 0.0) "${minutes.toInt()}m" else "${minutes}m"
+            }
+            ?: optJSONArray("episode_run_time")?.let { arr ->
+                (0 until arr.length()).firstNotNullOfOrNull { i ->
+                    arr.optDouble(i, 0.0).takeIf { it > 0 && it <= 24 * 60 }
+                }
+            }
+            ?: return ""
+        return formatRuntimeMinutes(minutes)
     }
 
     private fun parseSummary(obj: JSONObject): ContentSummary = ContentSummary(
@@ -240,6 +387,7 @@ object ApiClient {
         subtitles = obj.stringList("subtitles"),
         tags = obj.stringList("tags"),
         country = obj.str("country"),
+        runtime = obj.runtimeString(),
     )
 
     private fun parseDetail(

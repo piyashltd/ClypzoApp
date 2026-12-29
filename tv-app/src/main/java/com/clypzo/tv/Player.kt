@@ -1,8 +1,8 @@
 package com.clypzo.tv
 
+import android.content.Context
 import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -30,6 +29,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -47,14 +47,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -76,7 +72,16 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import java.io.File
+import java.security.MessageDigest
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 
 data class PlayRequest(
     val detail: ContentDetail,
@@ -84,9 +89,6 @@ data class PlayRequest(
     val url: String,
     val startPositionMs: Long = 0,
 )
-
-/** YouTube-style red used for the seek bar, thumb, badges and spinner. */
-private val YtRed = Color(0xFFFF0000)
 
 private enum class SettingsCategory(val title: String) {
     Quality("Quality"),
@@ -110,13 +112,23 @@ private data class PanelRowData(
 /**
  * YouTube Android TV style player.
  *
- * D-pad model: with controls hidden, Left/Right starts scrubbing (red seek
- * bar + preview bubble), OK pauses/plays and shows controls, Up/Down shows
- * controls. With controls shown, focus moves normally between the seek bar,
- * round controls and the Up Next row; on the seek bar Left/Right scrubs,
- * OK commits the seek (or toggles play when not scrubbing). Back steps out
- * one layer at a time: settings options -> settings -> close panel ->
- * cancel scrub -> hide controls -> exit.
+ * D-pad model: with controls hidden, Left/Right starts scrubbing (accent
+ * seek bar + preview bubble), OK pauses/plays and shows controls, Up shows
+ * controls, and Down shows controls plus the Up Next text-card shelf (the
+ * only way the shelf appears; it never rides along with the controls and
+ * takes no space while closed). With controls shown, focus moves normally
+ * between the shelf (when open), seek bar and round controls; on the seek
+ * bar Left/Right scrubs, OK commits the seek (or toggles play when not
+ * scrubbing). Back steps out one layer at a time: settings options ->
+ * settings -> close panel -> cancel scrub -> close Up Next shelf -> hide
+ * controls -> exit. Controls carry no focus tooltips/labels.
+ *
+ * Subtitles: external ASS subtitles (manifest lookup by the detail's
+ * admin-bound subtitleKey, else title; auto Bangla > English > first)
+ * render in [AssSubtitleOverlay] above the player and hide the native
+ * subtitle view; embedded tracks are the fallback (preferred bn/en +
+ * undetermined, force-selected on tracksChanged). Both use the BTSPro-Sub
+ * font, downloaded at runtime and cached (no font binary is bundled).
  *
  * [onPlayEpisode] is optional: when the caller wires it, any Up Next card
  * can be played directly; without it only the immediate next episode is
@@ -175,6 +187,18 @@ fun TvPlayer(
     var seekFocused by remember { mutableStateOf(false) }
     var interaction by remember { mutableIntStateOf(0) }
     var lastSubtitleLanguage by remember { mutableStateOf<String?>(null) }
+    // Up Next shelf: opened only by D-pad Down while controls are hidden.
+    var upNextVisible by remember { mutableStateOf(false) }
+    var upNextFocusedIndex by remember { mutableIntStateOf(-1) }
+    // External ASS subtitles + the user's Off choice (defaults seed it).
+    var externalOptions by remember { mutableStateOf<List<ExternalSubtitle>>(emptyList()) }
+    var externalLoading by remember { mutableStateOf(false) }
+    var externalSelectedLang by remember { mutableStateOf<String?>(null) }
+    var externalDocument by remember { mutableStateOf<AssDocument?>(null) }
+    var subtitlesOffChoice by remember { mutableStateOf(defaults.subtitle == "Off") }
+    var lastForcedSubtitleKey by remember { mutableStateOf<String?>(null) }
+    // BTSPro-Sub, downloaded + cached at runtime; null until ready.
+    val subtitleTypeface = rememberBtsSubtitleTypeface()
     var lastScrubAt by remember { mutableLongStateOf(0L) }
     var scrubRepeat by remember { mutableIntStateOf(0) }
     var scrubDirection by remember { mutableIntStateOf(0) }
@@ -183,6 +207,7 @@ fun TvPlayer(
     val playFocus = remember { FocusRequester() }
     val seekFocus = remember { FocusRequester() }
     val settingsFocus = remember { FocusRequester() }
+    val upNextFocus = remember { FocusRequester() }
     val panelFocus = remember { FocusRequester() }
     val endedFocus = remember { FocusRequester() }
     val errorFocus = remember { FocusRequester() }
@@ -213,12 +238,18 @@ fun TvPlayer(
         onNextEpisodeState.value()
     }
     fun showControls(focus: FocusRequester?) {
+        // Focus recovery: revealing controls from hidden (media keys,
+        // seek) must land focus somewhere, never leave it on the
+        // now-disabled root.
+        if (focus == null && !controlsVisible) pendingFocus = playFocus
         controlsVisible = true
         interaction++
         if (focus != null) pendingFocus = focus
     }
     fun hideControls() {
         controlsVisible = false
+        upNextVisible = false
+        upNextFocusedIndex = -1
         pendingFocus = rootFocus
     }
     fun togglePlay() {
@@ -248,6 +279,7 @@ fun TvPlayer(
         val base = scrubMs ?: player.currentPosition
         scrubMs = (base + direction * step).coerceIn(0L, duration)
         controlsVisible = true
+        upNextVisible = false // scrub preview replaces the shelf
         interaction++
     }
     fun commitScrub() {
@@ -292,6 +324,13 @@ fun TvPlayer(
                 scrubMs = null
                 scrubRepeat = 0
             }
+            upNextVisible -> {
+                // Close only the shelf; controls stay, focus recovers to Play.
+                upNextVisible = false
+                upNextFocusedIndex = -1
+                interaction++
+                pendingFocus = playFocus
+            }
             errorMessage != null -> onBackState.value()
             ended -> onBackState.value()
             controlsVisible -> hideControls()
@@ -311,6 +350,8 @@ fun TvPlayer(
         countdown = null
         countdownCancelled = false
         scrubMs = null
+        upNextVisible = false
+        lastForcedSubtitleKey = null
         settingsOpen = false
         settingsCategory = null
         errorMessage = null
@@ -329,17 +370,31 @@ fun TvPlayer(
                 isPlaying = playing
                 if (playing) ended = false
             }
-            override fun onTracksChanged(t: Tracks) { tracks = t }
+            override fun onTracksChanged(t: Tracks) {
+                tracks = t
+                // Embedded fallback: force-select a text track if the
+                // selector picked none; keep text disabled while the user
+                // chose Off or an external ASS subtitle is selected.
+                lastForcedSubtitleKey = PlayerOptions.ensureSubtitleSelected(
+                    player,
+                    subtitlesOff = subtitlesOffChoice || externalSelectedLang != null,
+                    preferredLanguage = lastSubtitleLanguage
+                        ?: PlayerOptions.languageCode(defaults.subtitle),
+                    lastForcedKey = lastForcedSubtitleKey,
+                )
+            }
             override fun onPlaybackStateChanged(state: Int) {
                 playbackState = state
                 if (state == Player.STATE_ENDED) {
                     ended = true
+                    upNextVisible = false
                     controlsVisible = true
                     pendingFocus = endedFocus
                 }
             }
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 errorMessage = error.localizedMessage ?: error.errorCodeName
+                upNextVisible = false
                 controlsVisible = true
                 pendingFocus = errorFocus
             }
@@ -356,21 +411,28 @@ fun TvPlayer(
     }
 
     LaunchedEffect(player) {
-        var tick = 0
+        var lastProgressSaveAt = 0L
         while (true) {
             position = player.currentPosition.coerceAtLeast(0)
             duration = player.duration.coerceAtLeast(0)
             buffered = player.bufferedPosition.coerceAtLeast(0)
             isLive = player.isCurrentMediaItemLive
-            tick++
-            if (tick % 2 == 0 && position > 0) onProgressState.value(position, duration)
-            delay(500)
+            val now = System.currentTimeMillis()
+            if (position > 0 && now - lastProgressSaveAt >= 1_000) {
+                lastProgressSaveAt = now
+                onProgressState.value(position, duration)
+            }
+            // External ASS cues need a tight position tick to appear on
+            // time; the seek bar alone is happy with a slower one.
+            delay(if (externalDocument != null) 100 else 500)
         }
     }
 
     // Auto-hide controls; never while paused, scrubbing, in settings or ended.
-    LaunchedEffect(controlsVisible, settingsOpen, isPlaying, scrubMs, ended, errorMessage, interaction) {
-        if (controlsVisible && !settingsOpen && isPlaying && scrubMs == null && !ended && errorMessage == null) {
+    LaunchedEffect(controlsVisible, settingsOpen, isPlaying, scrubMs, ended, errorMessage, upNextVisible, upNextFocusedIndex, interaction) {
+        // Never auto-hide while browsing the shelf; once focus leaves it
+        // for the controls, the normal timer (and shelf close) applies.
+        if (controlsVisible && !settingsOpen && isPlaying && scrubMs == null && !ended && errorMessage == null && !(upNextVisible && upNextFocusedIndex >= 0)) {
             delay(5_000)
             hideControls()
         }
@@ -405,6 +467,84 @@ fun TvPlayer(
                 (0 until group.length).firstOrNull { group.isTrackSelected(it) }
                     ?.let { lastSubtitleLanguage = group.getTrackFormat(it).language }
             }
+    }
+
+    // External ASS subtitles: manifest lookup by the detail's admin-bound
+    // subtitleKey (summary key as fallback), else by title, for this
+    // movie/episode. Auto-selects Bangla > English > first (a specific
+    // default subtitle language wins first) unless the user chose Off.
+    val subtitleKey = request.detail.subtitleKey
+        .ifBlank { request.detail.summary.subtitleKey }
+    LaunchedEffect(
+        request.detail.summary.title, subtitleKey,
+        request.detail.isMovie, request.episode?.season, request.episode?.number,
+    ) {
+        externalDocument = null
+        externalSelectedLang = null
+        externalOptions = emptyList()
+        val isMovie = request.detail.isMovie
+        if (!isMovie && request.episode == null) {
+            externalLoading = false
+            return@LaunchedEffect
+        }
+        externalLoading = true
+        val found = try {
+            withContext(Dispatchers.IO) {
+                SubtitleManifest.lookup(
+                    title = request.detail.summary.title,
+                    isMovie = isMovie,
+                    season = request.episode?.season ?: 1,
+                    episode = request.episode?.number ?: 1,
+                    subtitleKey = subtitleKey,
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+        externalOptions = found
+        externalLoading = false
+        if (!subtitlesOffChoice && found.isNotEmpty()) {
+            externalSelectedLang = pickExternalSubtitle(
+                found, PlayerOptions.languageCode(defaults.subtitle),
+            )?.lang
+        }
+    }
+
+    // Fetch + parse the selected external .ass (disk-cached). A failed
+    // fetch/parse clears the selection so embedded tracks take over.
+    LaunchedEffect(externalSelectedLang, externalOptions) {
+        val option = externalOptions.firstOrNull { it.lang == externalSelectedLang }
+        if (option == null) {
+            externalDocument = null
+            return@LaunchedEffect
+        }
+        val parsed = try {
+            val text = withContext(Dispatchers.IO) { loadAssText(context, option.url) }
+            withContext(Dispatchers.Default) { AssParser.parse(text) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (externalSelectedLang == option.lang) {
+            externalDocument = parsed
+            if (parsed == null) externalSelectedLang = null
+        }
+    }
+
+    // Keep embedded selection in sync when the external/Off choice changes
+    // between tracksChanged events (CC toggle, picking a subtitle row,
+    // external fetch failure falling back to embedded).
+    LaunchedEffect(subtitlesOffChoice, externalSelectedLang, tracks) {
+        lastForcedSubtitleKey = PlayerOptions.ensureSubtitleSelected(
+            player,
+            subtitlesOff = subtitlesOffChoice || externalSelectedLang != null,
+            preferredLanguage = lastSubtitleLanguage
+                ?: PlayerOptions.languageCode(defaults.subtitle),
+            lastForcedKey = lastForcedSubtitleKey,
+        )
     }
 
     fun handleKey(event: KeyEvent): Boolean {
@@ -458,7 +598,16 @@ fun TvPlayer(
             }
             AndroidKeyEvent.KEYCODE_DPAD_UP, AndroidKeyEvent.KEYCODE_DPAD_DOWN -> when {
                 !controlsVisible && !settingsOpen && !ended && errorMessage == null -> {
-                    showControls(playFocus)
+                    if (repeat) return true // holding the key must not re-open/move
+                    // Down is the only way the Up Next shelf appears, and
+                    // only from hidden controls; Up/OK/Left/Right show the
+                    // controls alone, with the shelf collapsed.
+                    if (code == AndroidKeyEvent.KEYCODE_DPAD_DOWN && upcoming.isNotEmpty()) {
+                        upNextVisible = true
+                        showControls(upNextFocus)
+                    } else {
+                        showControls(playFocus)
+                    }
                     true
                 }
                 else -> {
@@ -519,8 +668,13 @@ fun TvPlayer(
     val videoOverrideActive = tracks?.groups?.any {
         it.type == C.TRACK_TYPE_VIDEO && params.overrides.containsKey(it.mediaTrackGroup)
     } == true
-    val subtitlesOff = params.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
     val hasTextTracks = trackFormats(C.TRACK_TYPE_TEXT).isNotEmpty()
+    val externalActive = externalDocument != null && !subtitlesOffChoice
+    // CC state follows the track actually showing: external document /
+    // selection, or the selected embedded text track.
+    val subtitlesOn = !subtitlesOffChoice &&
+        (externalActive || externalSelectedLang != null ||
+            selectedFormat(C.TRACK_TYPE_TEXT) != null)
     val selectedVideoBucket = selectedFormat(C.TRACK_TYPE_VIDEO)
         ?.let { PlayerOptions.qualityLabel(it.width, it.height) }
     val qualityValue = when {
@@ -530,32 +684,38 @@ fun TvPlayer(
     }
     val audioValue = selectedFormat(C.TRACK_TYPE_AUDIO)
         ?.let { PlayerOptions.languageLabel(it.label, it.language, "Audio") } ?: "Auto"
-    val subtitleValue = if (subtitlesOff) {
-        "Off"
-    } else {
-        selectedFormat(C.TRACK_TYPE_TEXT)
-            ?.let { PlayerOptions.languageLabel(it.label, it.language, "Subtitles") } ?: "Auto"
+    val subtitleValue = when {
+        subtitlesOffChoice -> "Off"
+        externalSelectedLang != null -> subtitleLangDisplayName(externalSelectedLang!!)
+        else -> selectedFormat(C.TRACK_TYPE_TEXT)
+            ?.let { PlayerOptions.languageLabel(it.label, it.language, "Subtitles") }
+            ?: if (externalLoading) "Loading" else "Auto"
     }
 
     fun toggleSubtitles() {
-        val textTracks = trackFormats(C.TRACK_TYPE_TEXT)
-        if (textTracks.isEmpty()) {
-            hint = "No subtitles in this stream"
+        if (externalOptions.isEmpty() && !hasTextTracks && !externalLoading) {
+            hint = "No subtitles for this title"
             return
         }
-        if (!subtitlesOff) {
+        if (subtitlesOn) {
+            subtitlesOffChoice = true
+            externalSelectedLang = null
+            externalDocument = null
             PlayerOptions.setSubtitlesEnabled(player, false)
             hint = "Subtitles off"
         } else {
-            val remembered = lastSubtitleLanguage?.let { language ->
-                textTracks.firstOrNull { it.third.language == language }
-            }
-            if (remembered != null) {
-                PlayerOptions.selectSubtitle(player, remembered.first, remembered.second)
+            subtitlesOffChoice = false
+            // External first (Bangla > English > first); embedded is the
+            // fallback, force-selected by the ensure effect / tracksChanged.
+            val external = pickExternalSubtitle(externalOptions, null)
+            if (external != null) {
+                externalSelectedLang = external.lang
+                hint = "Subtitles: ${subtitleLangDisplayName(external.lang)}"
             } else {
+                lastForcedSubtitleKey = null
                 PlayerOptions.setSubtitlesEnabled(player, true)
+                hint = "Subtitles on"
             }
-            hint = "Subtitles on"
         }
         interaction++
     }
@@ -628,28 +788,53 @@ fun TvPlayer(
         val rows = mutableListOf(
             PanelRowData(
                 label = "Off",
-                selected = subtitlesOff,
-                attachFocus = subtitlesOff,
+                selected = subtitlesOffChoice,
+                attachFocus = subtitlesOffChoice,
             ) {
+                subtitlesOffChoice = true
+                externalSelectedLang = null
+                externalDocument = null
                 PlayerOptions.selectSubtitle(player, null, -1)
                 backToCategories(SettingsCategory.Subtitles)
             }
         )
-        val formats = trackFormats(C.TRACK_TYPE_TEXT)
-        formats.forEachIndexed { positionInList, (group, index, format) ->
-            val selected = !subtitlesOff && group.isTrackSelected(index)
+        // External ASS subtitles first (primary), then embedded tracks.
+        externalOptions.forEach { option ->
+            val selected = !subtitlesOffChoice && option.lang == externalSelectedLang
             rows += PanelRowData(
-                label = PlayerOptions.languageLabel(format.label, format.language, "Subtitle ${positionInList + 1}"),
+                label = subtitleLangDisplayName(option.lang),
+                sublabel = "External",
                 selected = selected,
                 attachFocus = selected,
             ) {
+                subtitlesOffChoice = false
+                externalSelectedLang = option.lang
+                PlayerOptions.setSubtitlesEnabled(player, false)
+                backToCategories(SettingsCategory.Subtitles)
+            }
+        }
+        val formats = trackFormats(C.TRACK_TYPE_TEXT)
+        formats.forEachIndexed { positionInList, (group, index, format) ->
+            val selected = !subtitlesOffChoice && externalSelectedLang == null &&
+                group.isTrackSelected(index)
+            rows += PanelRowData(
+                label = PlayerOptions.languageLabel(format.label, format.language, "Subtitle ${positionInList + 1}"),
+                sublabel = "Embedded",
+                selected = selected,
+                attachFocus = selected,
+            ) {
+                subtitlesOffChoice = false
+                externalSelectedLang = null
+                externalDocument = null
                 PlayerOptions.selectSubtitle(player, group, index)
                 backToCategories(SettingsCategory.Subtitles)
             }
         }
-        if (formats.isEmpty()) {
-            rows += PanelRowData(label = "No subtitles in this stream", enabled = false)
-            if (!subtitlesOff) rows[0] = rows[0].copy(attachFocus = true)
+        if (externalOptions.isEmpty() && formats.isEmpty()) {
+            rows += PanelRowData(
+                label = if (externalLoading) "Loading subtitles…" else "No subtitles for this title",
+                enabled = false,
+            )
         }
         return rows
     }
@@ -699,13 +884,28 @@ fun TvPlayer(
         )
     }
 
-    fun panelRows(): List<PanelRowData> = when (settingsCategory) {
-        null -> categoryRows()
-        SettingsCategory.Quality -> qualityRows()
-        SettingsCategory.Audio -> audioRows()
-        SettingsCategory.Subtitles -> subtitleRows()
-        SettingsCategory.Speed -> speedRows()
-        SettingsCategory.Aspect -> aspectRows()
+    fun panelRows(): List<PanelRowData> {
+        val rows = when (settingsCategory) {
+            null -> categoryRows()
+            SettingsCategory.Quality -> qualityRows()
+            SettingsCategory.Audio -> audioRows()
+            SettingsCategory.Subtitles -> subtitleRows()
+            SettingsCategory.Speed -> speedRows()
+            SettingsCategory.Aspect -> aspectRows()
+        }
+        // Focus must always have somewhere to land in the panel: if no row
+        // claimed it (e.g. subtitles on but no track selected yet), attach
+        // it to the first enabled row that is not "Off", else the first row.
+        if (rows.none { it.attachFocus }) {
+            val index = rows.indexOfFirst { it.enabled && it.label != "Off" }
+                .takeIf { it >= 0 } ?: rows.indexOfFirst { it.enabled }
+            if (index >= 0) {
+                return rows.mapIndexed { i, row ->
+                    if (i == index) row.copy(attachFocus = true) else row
+                }
+            }
+        }
+        return rows
     }
 
     // Preview thumbnail for a scrub position. Screenshots carry no
@@ -718,13 +918,6 @@ fun TvPlayer(
                 .coerceIn(0, screenshots.lastIndex)
             return screenshots[index]
         }
-        return request.detail.summary.backdrop.ifBlank { request.detail.summary.poster }
-            .takeIf { it.isNotBlank() }
-    }
-
-    fun episodeImage(episode: Episode, indexInRow: Int): String? {
-        val screenshots = request.detail.screenshots.filter { it.isNotBlank() }
-        if (screenshots.isNotEmpty()) return screenshots[indexInRow % screenshots.size]
         return request.detail.summary.backdrop.ifBlank { request.detail.summary.poster }
             .takeIf { it.isNotBlank() }
     }
@@ -751,16 +944,31 @@ fun TvPlayer(
                     useController = false
                     isFocusable = false
                     descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                    PlayerOptions.configureView(this, defaults)
+                    PlayerOptions.configureView(
+                        this, defaults,
+                        typeface = subtitleTypeface,
+                        controlsVisible = showControlsUi,
+                        externalActive = externalActive,
+                    )
                 }
             },
-            update = { view -> view.resizeMode = PlayerOptions.resizeMode(aspectMode) },
+            update = { view ->
+                view.resizeMode = PlayerOptions.resizeMode(aspectMode)
+                // Embedded caption style reacts to controls visibility,
+                // external-subtitle activity and the downloaded BTS font.
+                PlayerOptions.configureView(
+                    view, defaults,
+                    typeface = subtitleTypeface,
+                    controlsVisible = showControlsUi,
+                    externalActive = externalActive,
+                )
+            },
             modifier = Modifier.fillMaxSize(),
         )
 
         if (playbackState == Player.STATE_BUFFERING && !ended && errorMessage == null) {
             CircularProgressIndicator(
-                color = YtRed,
+                color = accent,
                 modifier = Modifier.align(Alignment.Center).size(64.dp),
             )
         }
@@ -805,10 +1013,10 @@ fun TvPlayer(
                     }
                     if (isLive) {
                         Box(
-                            Modifier.background(YtRed, RoundedCornerShape(4.dp))
+                            Modifier.background(accent, RoundedCornerShape(4.dp))
                                 .padding(horizontal = 10.dp, vertical = 3.dp)
                         ) {
-                            Text("LIVE", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            Text("LIVE", color = Color.Black, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -816,34 +1024,49 @@ fun TvPlayer(
                 if (showControlsUi) {
                     Spacer(Modifier.weight(1f))
 
-                    // Up Next row, replaced by the seek preview while scrubbing.
-                    Box(Modifier.fillMaxWidth().height(164.dp)) {
-                        val scrub = scrubMs
-                        if (scrub != null && duration > 0) {
-                            SeekPreview(
-                                fraction = scrub.toFloat() / duration,
-                                imageUrl = previewImage(scrub.toFloat() / duration),
-                                timeLabel = fmtTime(scrub),
-                                modifier = Modifier.align(Alignment.BottomStart),
-                            )
-                        } else if (upcoming.isNotEmpty()) {
-                            UpNextRow(
-                                episodes = upcoming.take(10),
-                                imageFor = ::episodeImage,
-                                onSelect = { episode, isNext ->
-                                    when {
-                                        isNext -> goNext()
-                                        onPlayEpisodeState.value != null -> {
-                                            saveProgressNow()
-                                            onPlayEpisodeState.value?.invoke(episode)
-                                        }
-                                        else -> hint =
-                                            "Episodes play in order. Select the next episode to continue."
+                    // Seek preview while scrubbing; otherwise the Up Next
+                    // shelf, but only when opened with D-pad Down from
+                    // hidden controls. Closed, it takes no space at all.
+                    val scrub = scrubMs
+                    if (scrub != null && duration > 0) {
+                        SeekPreview(
+                            fraction = scrub.toFloat() / duration,
+                            imageUrl = previewImage(scrub.toFloat() / duration),
+                            timeLabel = fmtTime(scrub),
+                        )
+                        Spacer(Modifier.height(10.dp))
+                    } else if (upNextVisible && upcoming.isNotEmpty()) {
+                        UpNextRow(
+                            showTitle = request.detail.summary.title,
+                            episodes = upcoming.take(10),
+                            accent = accent,
+                            firstCardFocus = upNextFocus,
+                            onCardFocusChanged = { index, focused ->
+                                if (focused) {
+                                    upNextFocusedIndex = index
+                                } else if (upNextFocusedIndex == index) {
+                                    upNextFocusedIndex = -1
+                                }
+                            },
+                            onSelect = { episode, isNext ->
+                                upNextVisible = false
+                                upNextFocusedIndex = -1
+                                when {
+                                    isNext -> goNext()
+                                    onPlayEpisodeState.value != null -> {
+                                        saveProgressNow()
+                                        onPlayEpisodeState.value?.invoke(episode)
                                     }
-                                    interaction++
-                                },
-                            )
-                        }
+                                    else -> {
+                                        hint =
+                                            "Episodes play in order. Select the next episode to continue."
+                                        pendingFocus = playFocus // card is gone; recover focus
+                                    }
+                                }
+                                interaction++
+                            },
+                        )
+                        Spacer(Modifier.height(16.dp))
                     }
 
                     SeekBar(
@@ -852,55 +1075,67 @@ fun TvPlayer(
                         bufferedMs = buffered,
                         scrubbing = scrubMs != null,
                         focused = seekFocused,
+                        accent = accent,
                         focusRequester = seekFocus,
                         onFocusChanged = { seekFocused = it },
                         onOk = { togglePlay() },
                     )
 
+                    Spacer(Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         RoundControl(
-                            label = if (isPlaying) "Pause" else "Play",
-                            kind = if (isPlaying) IconKind.Pause else IconKind.Play,
-                            size = 60.dp,
+                            icon = if (isPlaying) TvIcons.Pause else TvIcons.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause" else "Play",
+                            size = 64.dp,
+                            accent = accent,
                             focusRequester = playFocus,
                         ) { togglePlay() }
                         Spacer(Modifier.width(14.dp))
-                        RoundControl("Back 10 seconds", IconKind.Replay10, 50.dp) { seekRelative(-10_000) }
+                        RoundControl(TvIcons.Replay10, "Back 10 seconds", 52.dp, accent) {
+                            seekRelative(-10_000)
+                        }
                         Spacer(Modifier.width(14.dp))
-                        RoundControl("Forward 10 seconds", IconKind.Forward10, 50.dp) { seekRelative(10_000) }
+                        RoundControl(TvIcons.Forward10, "Forward 10 seconds", 52.dp, accent) {
+                            seekRelative(10_000)
+                        }
                         if (hasNext) {
                             Spacer(Modifier.width(14.dp))
-                            RoundControl("Next episode", IconKind.Next, 50.dp) { goNext() }
-                        }
-                        Spacer(Modifier.weight(1f))
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Spacer(Modifier.height(26.dp))
-                            Box(Modifier.height(60.dp), contentAlignment = Alignment.Center) {
-                                Text(
-                                    if (duration > 0) "${fmtTime(displayMs)} / ${fmtTime(duration)}"
-                                    else fmtTime(displayMs),
-                                    color = Color.White,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
+                            RoundControl(TvIcons.SkipNext, "Next episode", 52.dp, accent) {
+                                goNext()
                             }
                         }
-                        Spacer(Modifier.width(18.dp))
-                        PillControl(selectedVideoBucket ?: "Auto") {
+                        Spacer(Modifier.width(22.dp))
+                        Text(
+                            fmtTime(displayMs),
+                            color = Color.White,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (duration > 0) {
+                            Text(
+                                "  /  ${fmtTime(duration)}",
+                                color = Color.White.copy(alpha = 0.65f),
+                                fontSize = 17.sp,
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        PillControl(selectedVideoBucket ?: "Auto", accent) {
                             openSettings(SettingsCategory.Quality)
                         }
                         Spacer(Modifier.width(14.dp))
                         RoundControl(
-                            label = "Subtitles",
-                            kind = IconKind.Cc,
-                            size = 50.dp,
-                            selected = hasTextTracks && !subtitlesOff,
+                            icon = TvIcons.ClosedCaption,
+                            contentDescription = "Subtitles",
+                            size = 52.dp,
+                            accent = accent,
+                            selected = subtitlesOn,
                         ) { toggleSubtitles() }
                         Spacer(Modifier.width(14.dp))
                         RoundControl(
-                            label = "Settings",
-                            kind = IconKind.Settings,
-                            size = 50.dp,
+                            icon = TvIcons.Settings,
+                            contentDescription = "Settings",
+                            size = 52.dp,
+                            accent = accent,
                             focusRequester = settingsFocus,
                         ) { openSettings(null) }
                     }
@@ -908,9 +1143,26 @@ fun TvPlayer(
             }
         }
 
+        // External ASS subtitles above the video and controls gradient
+        // (below hint/settings/end overlays); bottom dialogue lifts
+        // above the controls while they are shown.
+        if (externalActive) {
+            AssSubtitleOverlay(
+                document = externalDocument,
+                positionMs = position,
+                sizeMultiplier = when (defaults.subtitleSize) {
+                    "Small" -> 0.75f
+                    "Large" -> 1.31f
+                    else -> 1f
+                },
+                bottomLiftFraction = if (showControlsUi) 0.14f else 0f,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
         hint?.let { message ->
             Box(
-                Modifier.align(Alignment.BottomCenter).padding(bottom = 170.dp)
+                Modifier.align(Alignment.BottomCenter).padding(bottom = 150.dp)
                     .background(Color.Black.copy(alpha = 0.85f), RoundedCornerShape(20.dp))
                     .padding(horizontal = 20.dp, vertical = 10.dp)
             ) {
@@ -922,6 +1174,7 @@ fun TvPlayer(
             SettingsPanel(
                 title = settingsCategory?.title ?: "Settings",
                 rows = panelRows(),
+                accent = accent,
                 panelFocus = panelFocus,
                 modifier = Modifier.align(Alignment.CenterEnd)
                     .fillMaxHeight()
@@ -931,8 +1184,8 @@ fun TvPlayer(
 
         if (ended && errorMessage == null) {
             EndedOverlay(
+                showTitle = request.detail.summary.title,
                 nextEpisode = nextEpisode,
-                nextImage = nextEpisode?.let { episodeImage(it, 0) },
                 countdown = if (autoNext && !countdownCancelled && hasNext) countdown ?: 5 else null,
                 accent = accent,
                 focusRequester = endedFocus,
@@ -1049,114 +1302,91 @@ fun PlayerButton(
     }
 }
 
-private enum class IconKind { Play, Pause, Replay10, Forward10, Next, Cc, Settings }
-
-/** Round YouTube-style control with a label shown above it while focused. */
+/**
+ * Round YouTube-TV style control with a real vector icon ([TvIcons]).
+ * No focus tooltip or manual label: focus is shown by the white disc,
+ * accent ring and scale alone ([contentDescription] is accessibility-only).
+ * [selected] draws the accent underline (e.g. subtitles on).
+ */
 @Composable
 private fun RoundControl(
-    label: String,
-    kind: IconKind,
+    icon: ImageVector,
+    contentDescription: String,
     size: Dp,
+    accent: Color,
     selected: Boolean = false,
     focusRequester: FocusRequester? = null,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused) 1.1f else 1f, label = "roundControlScale")
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.width(size),
+    val scale by animateFloatAsState(if (focused) 1.12f else 1f, label = "roundControlScale")
+    Box(
+        Modifier
+            .size(size)
+            .graphicsLayer(scaleX = scale, scaleY = scale)
+            .background(
+                if (focused) Color.White else Color.Black.copy(alpha = 0.45f),
+                CircleShape,
+            )
+            .border(
+                if (focused) 3.dp else 1.5.dp,
+                if (focused) accent else Color.White.copy(alpha = 0.25f),
+                CircleShape,
+            )
+            .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
+            .onFocusChanged { focused = it.isFocused }
+            .tvClickable(onClick),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(Modifier.height(26.dp).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            if (focused) {
-                Box(
-                    Modifier.background(Color.Black.copy(alpha = 0.85f), RoundedCornerShape(12.dp))
-                        .padding(horizontal = 10.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        label,
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.wrapContentWidth(unbounded = true),
-                    )
-                }
-            }
-        }
-        Box(
-            Modifier
-                .size(size)
-                .graphicsLayer(scaleX = scale, scaleY = scale)
-                .background(
-                    if (focused) Color.White else Color.Black.copy(alpha = 0.45f),
-                    CircleShape,
-                )
-                .border(
-                    2.dp,
-                    if (focused) Color.White else Color.White.copy(alpha = 0.25f),
-                    CircleShape,
-                )
-                .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
-                .onFocusChanged { focused = it.isFocused }
-                .tvClickable(onClick),
-            contentAlignment = Alignment.Center,
-        ) {
-            val iconColor = if (focused) Color.Black else Color.White
-            PlayerIcon(kind, iconColor, Modifier.size(size * 0.54f))
-            when (kind) {
-                IconKind.Replay10, IconKind.Forward10 -> Text(
-                    "10",
-                    color = iconColor,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                IconKind.Cc -> Text(
-                    "CC",
-                    color = iconColor,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                else -> Unit
-            }
-            if (selected) {
-                Box(
-                    Modifier.align(Alignment.BottomCenter)
-                        .padding(bottom = size * 0.13f)
-                        .width(size * 0.36f)
-                        .height(3.dp)
-                        .background(YtRed, RoundedCornerShape(2.dp))
-                )
-            }
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (focused) Color.Black else Color.White,
+            modifier = Modifier.size(size * 0.56f),
+        )
+        if (selected) {
+            Box(
+                Modifier.align(Alignment.BottomCenter)
+                    .padding(bottom = size * 0.12f)
+                    .width(size * 0.34f)
+                    .height(3.dp)
+                    .background(accent, RoundedCornerShape(2.dp))
+            )
         }
     }
 }
 
 /** Small pill showing the current quality; opens Quality settings. */
 @Composable
-private fun PillControl(label: String, onClick: () -> Unit) {
+private fun PillControl(label: String, accent: Color, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (focused) 1.08f else 1f, label = "pillScale")
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Spacer(Modifier.height(26.dp))
-        Box(
-            Modifier
-                .height(50.dp)
-                .graphicsLayer(scaleX = scale, scaleY = scale)
-                .background(
-                    if (focused) Color.White else Color.Black.copy(alpha = 0.45f),
-                    RoundedCornerShape(25.dp),
-                )
-                .border(
-                    2.dp,
-                    if (focused) Color.White else Color.White.copy(alpha = 0.25f),
-                    RoundedCornerShape(25.dp),
-                )
-                .onFocusChanged { focused = it.isFocused }
-                .tvClickable(onClick)
-                .padding(horizontal = 18.dp),
-            contentAlignment = Alignment.Center,
-        ) {
+    Box(
+        Modifier
+            .height(52.dp)
+            .graphicsLayer(scaleX = scale, scaleY = scale)
+            .background(
+                if (focused) Color.White else Color.Black.copy(alpha = 0.45f),
+                RoundedCornerShape(26.dp),
+            )
+            .border(
+                if (focused) 3.dp else 1.5.dp,
+                if (focused) accent else Color.White.copy(alpha = 0.25f),
+                RoundedCornerShape(26.dp),
+            )
+            .onFocusChanged { focused = it.isFocused }
+            .tvClickable(onClick)
+            .padding(horizontal = 16.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = TvIcons.HighQuality,
+                contentDescription = "Quality",
+                tint = if (focused) Color.Black else Color.White,
+                modifier = Modifier.size(22.dp),
+            )
+            Spacer(Modifier.width(6.dp))
             Text(
                 label,
                 color = if (focused) Color.Black else Color.White,
@@ -1168,90 +1398,7 @@ private fun PillControl(label: String, onClick: () -> Unit) {
     }
 }
 
-/** Canvas-drawn icons (no icon font dependency in the TV app). */
-@Composable
-private fun PlayerIcon(kind: IconKind, color: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier) {
-        val w = size.width
-        val h = size.height
-        fun triangle(points: List<Offset>) {
-            val path = Path().apply {
-                moveTo(points[0].x, points[0].y)
-                points.drop(1).forEach { lineTo(it.x, it.y) }
-                close()
-            }
-            drawPath(path, color)
-        }
-        when (kind) {
-            IconKind.Play -> triangle(
-                listOf(Offset(w * 0.34f, h * 0.20f), Offset(w * 0.34f, h * 0.80f), Offset(w * 0.80f, h * 0.50f))
-            )
-            IconKind.Pause -> {
-                drawRect(color, Offset(w * 0.28f, h * 0.22f), Size(w * 0.15f, h * 0.56f))
-                drawRect(color, Offset(w * 0.57f, h * 0.22f), Size(w * 0.15f, h * 0.56f))
-            }
-            IconKind.Next -> {
-                triangle(
-                    listOf(Offset(w * 0.20f, h * 0.22f), Offset(w * 0.20f, h * 0.78f), Offset(w * 0.62f, h * 0.50f))
-                )
-                drawRect(color, Offset(w * 0.68f, h * 0.22f), Size(w * 0.11f, h * 0.56f))
-            }
-            IconKind.Replay10, IconKind.Forward10 -> {
-                val replay = kind == IconKind.Replay10
-                drawArc(
-                    color = color,
-                    startAngle = if (replay) -50f else 230f,
-                    sweepAngle = if (replay) -280f else 280f,
-                    useCenter = false,
-                    topLeft = Offset(w * 0.16f, h * 0.16f),
-                    size = Size(w * 0.68f, h * 0.68f),
-                    style = Stroke(width = w * 0.09f, cap = StrokeCap.Round),
-                )
-                // Arrowhead at the top of the arc, pointing against playback
-                // direction for replay and with it for forward.
-                if (replay) {
-                    triangle(
-                        listOf(
-                            Offset(w * 0.58f, h * 0.08f),
-                            Offset(w * 0.82f, h * 0.20f),
-                            Offset(w * 0.64f, h * 0.34f),
-                        )
-                    )
-                } else {
-                    triangle(
-                        listOf(
-                            Offset(w * 0.42f, h * 0.08f),
-                            Offset(w * 0.18f, h * 0.20f),
-                            Offset(w * 0.36f, h * 0.34f),
-                        )
-                    )
-                }
-            }
-            IconKind.Cc -> drawRoundRect(
-                color = color,
-                topLeft = Offset(w * 0.08f, h * 0.26f),
-                size = Size(w * 0.84f, h * 0.48f),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.10f, h * 0.10f),
-                style = Stroke(width = w * 0.07f),
-            )
-            IconKind.Settings -> {
-                val rows = listOf(0.30f to 0.64f, 0.50f to 0.36f, 0.70f to 0.58f)
-                rows.forEach { (y, knobX) ->
-                    drawLine(
-                        color,
-                        Offset(w * 0.20f, h * y),
-                        Offset(w * 0.80f, h * y),
-                        strokeWidth = w * 0.07f,
-                        cap = StrokeCap.Round,
-                    )
-                    drawCircle(color, radius = w * 0.10f, center = Offset(w * knobX, h * y))
-                }
-            }
-        }
-    }
-}
-
-/** Red seek bar with buffered portion and an enlarging thumb on focus. */
+/** Accent seek bar with buffered portion and an enlarging thumb on focus. */
 @Composable
 private fun SeekBar(
     displayMs: Long,
@@ -1259,6 +1406,7 @@ private fun SeekBar(
     bufferedMs: Long,
     scrubbing: Boolean,
     focused: Boolean,
+    accent: Color,
     focusRequester: FocusRequester,
     onFocusChanged: (Boolean) -> Unit,
     onOk: () -> Unit,
@@ -1266,8 +1414,8 @@ private fun SeekBar(
     val fraction = if (durationMs > 0) (displayMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
     val bufferedFraction =
         if (durationMs > 0) (bufferedMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
-    val barHeight = if (focused || scrubbing) 6.dp else 4.dp
-    val thumbSize = if (focused || scrubbing) 18.dp else 13.dp
+    val barHeight = if (focused || scrubbing) 7.dp else 4.dp
+    val thumbSize = if (focused || scrubbing) 20.dp else 13.dp
     BoxWithConstraints(
         Modifier
             .fillMaxWidth()
@@ -1301,13 +1449,13 @@ private fun SeekBar(
         )
         Box(
             Modifier.fillMaxWidth(fraction).height(barHeight)
-                .background(YtRed, RoundedCornerShape(3.dp))
+                .background(accent, RoundedCornerShape(3.dp))
         )
         Box(
             Modifier
                 .offset(x = (maxWidth - thumbSize) * fraction)
                 .size(thumbSize)
-                .background(YtRed, CircleShape)
+                .background(accent, CircleShape)
                 .border(
                     if (focused || scrubbing) 2.dp else 0.dp,
                     Color.White,
@@ -1357,22 +1505,32 @@ private fun SeekPreview(
     }
 }
 
-/** "Up Next" episode row shown with the controls. */
+/**
+ * "Up Next" shelf of text-only episode cards (no thumbnails). Only
+ * composed while [upNextVisible] in the player, i.e. after D-pad Down
+ * from hidden controls; otherwise it takes no space.
+ */
 @Composable
 private fun UpNextRow(
+    showTitle: String,
     episodes: List<Episode>,
-    imageFor: (Episode, Int) -> String?,
+    accent: Color,
+    firstCardFocus: FocusRequester,
+    onCardFocusChanged: (Int, Boolean) -> Unit,
     onSelect: (Episode, Boolean) -> Unit,
 ) {
     Column {
-        Text("Up Next", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Text("Up Next", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(10.dp))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             itemsIndexed(episodes) { index, episode ->
                 UpNextCard(
+                    showTitle = showTitle,
                     episode = episode,
                     isNext = index == 0,
-                    imageUrl = imageFor(episode, index),
+                    accent = accent,
+                    focusRequester = if (index == 0) firstCardFocus else null,
+                    onFocusChanged = { focused -> onCardFocusChanged(index, focused) },
                 ) { onSelect(episode, index == 0) }
             }
         }
@@ -1381,67 +1539,84 @@ private fun UpNextRow(
 
 @Composable
 private fun UpNextCard(
+    showTitle: String,
     episode: Episode,
     isNext: Boolean,
-    imageUrl: String?,
+    accent: Color,
+    focusRequester: FocusRequester? = null,
+    onFocusChanged: (Boolean) -> Unit = {},
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused) 1.04f else 1f, label = "upNextScale")
-    Column(Modifier.width(196.dp)) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(104.dp)
-                .graphicsLayer(scaleX = scale, scaleY = scale)
-                .background(Color.White.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
-                .border(
-                    if (focused) 3.dp else 1.dp,
-                    if (focused) Color.White else Color.White.copy(alpha = 0.18f),
-                    RoundedCornerShape(10.dp),
-                )
-                .onFocusChanged { focused = it.isFocused }
-                .tvClickable(onClick),
-        ) {
-            if (imageUrl != null) {
-                AsyncImage(
-                    model = imageUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)),
-                )
+    val scale by animateFloatAsState(if (focused) 1.05f else 1f, label = "upNextScale")
+    val content = if (focused) Color.Black else Color.White
+    Column(
+        Modifier
+            .width(224.dp)
+            .height(104.dp)
+            .graphicsLayer(scaleX = scale, scaleY = scale)
+            .background(
+                if (focused) accent else Color.Black.copy(alpha = 0.55f),
+                RoundedCornerShape(12.dp),
+            )
+            .border(
+                if (focused) 3.dp else 1.dp,
+                if (focused) Color.White else Color.White.copy(alpha = 0.22f),
+                RoundedCornerShape(12.dp),
+            )
+            .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
+            .onFocusChanged {
+                focused = it.isFocused
+                onFocusChanged(it.isFocused)
             }
+            .tvClickable(onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Episode ${episode.number}",
+                color = content,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
             if (isNext) {
+                Spacer(Modifier.width(8.dp))
                 Box(
-                    Modifier.align(Alignment.TopStart).padding(8.dp)
-                        .background(YtRed, RoundedCornerShape(4.dp))
-                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                    Modifier.background(
+                        if (focused) Color.Black else accent,
+                        RoundedCornerShape(4.dp),
+                    ).padding(horizontal = 7.dp, vertical = 2.dp)
                 ) {
-                    Text("NEXT", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-            if (episode.duration.isNotBlank()) {
-                Box(
-                    Modifier.align(Alignment.BottomEnd).padding(8.dp)
-                        .background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(4.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                ) {
-                    Text(episode.duration, color = Color.White, fontSize = 12.sp)
+                    Text(
+                        "NEXT",
+                        color = if (focused) accent else Color.Black,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
             }
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(3.dp))
         Text(
-            buildString {
-                append("S${episode.season} E${episode.number}")
-                if (episode.title.isNotBlank()) append("  ·  ${episode.title}")
-            },
-            color = if (focused) Color.White else Color.White.copy(alpha = 0.85f),
+            "$showTitle S${episode.season.toString().padStart(2, '0')}",
+            color = content.copy(alpha = 0.8f),
             fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        if (episode.duration.isNotBlank()) {
+            Spacer(Modifier.height(3.dp))
+            Text(
+                episode.duration,
+                color = content.copy(alpha = 0.65f),
+                fontSize = 14.sp,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -1450,6 +1625,7 @@ private fun UpNextCard(
 private fun SettingsPanel(
     title: String,
     rows: List<PanelRowData>,
+    accent: Color,
     panelFocus: FocusRequester,
     modifier: Modifier = Modifier,
 ) {
@@ -1467,19 +1643,24 @@ private fun SettingsPanel(
         )
         Spacer(Modifier.height(20.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(rows) { row -> PanelRow(row, panelFocus) }
+            items(rows) { row -> PanelRow(row, accent, panelFocus) }
         }
     }
 }
 
 @Composable
-private fun PanelRow(row: PanelRowData, panelFocus: FocusRequester) {
+private fun PanelRow(row: PanelRowData, accent: Color, panelFocus: FocusRequester) {
     var focused by remember { mutableStateOf(false) }
     Row(
         Modifier
             .fillMaxWidth()
             .background(
                 if (focused && row.enabled) Color.White else Color.Transparent,
+                RoundedCornerShape(10.dp),
+            )
+            .border(
+                if (focused && row.enabled) 2.dp else 0.dp,
+                if (focused && row.enabled) accent else Color.Transparent,
                 RoundedCornerShape(10.dp),
             )
             .then(if (row.attachFocus) Modifier.focusRequester(panelFocus) else Modifier)
@@ -1496,7 +1677,12 @@ private fun PanelRow(row: PanelRowData, panelFocus: FocusRequester) {
     ) {
         Box(Modifier.width(30.dp), contentAlignment = Alignment.Center) {
             if (row.selected) {
-                Text("✓", color = YtRed, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Icon(
+                    imageVector = TvIcons.Check,
+                    contentDescription = "Selected",
+                    tint = accent,
+                    modifier = Modifier.size(20.dp),
+                )
             }
         }
         Column(Modifier.weight(1f)) {
@@ -1535,21 +1721,22 @@ private fun PanelRow(row: PanelRowData, panelFocus: FocusRequester) {
             )
         }
         if (row.chevron) {
-            Text(
-                "›",
-                color = if (focused) Color.Black else Color.White.copy(alpha = 0.65f),
-                fontSize = 22.sp,
-                modifier = Modifier.padding(start = 8.dp),
+            Icon(
+                imageVector = TvIcons.ArrowDropDown,
+                contentDescription = null,
+                tint = if (focused) Color.Black else Color.White.copy(alpha = 0.65f),
+                modifier = Modifier.padding(start = 8.dp).size(24.dp)
+                    .graphicsLayer(rotationZ = -90f),
             )
         }
     }
 }
 
-/** End screen: Up Next card with auto-next countdown, or Finished. */
+/** End screen: Up Next text card with auto-next countdown, or Finished. */
 @Composable
 private fun EndedOverlay(
+    showTitle: String,
     nextEpisode: Episode?,
-    nextImage: String?,
     countdown: Int?,
     accent: Color,
     focusRequester: FocusRequester,
@@ -1571,42 +1758,53 @@ private fun EndedOverlay(
                     fontWeight = FontWeight.Bold,
                 )
                 Spacer(Modifier.height(14.dp))
-                Box(
-                    Modifier.width(340.dp).height(191.dp)
-                        .background(Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
-                        .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(12.dp))
+                // Text-only card, same design as the Up Next shelf.
+                Column(
+                    Modifier.width(340.dp)
+                        .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 22.dp, vertical = 18.dp),
                 ) {
-                    if (nextImage != null) {
-                        AsyncImage(
-                            model = nextImage,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)),
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Episode ${nextEpisode.number}",
+                            color = Color.White,
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
+                        Spacer(Modifier.width(10.dp))
+                        Box(
+                            Modifier.background(accent, RoundedCornerShape(4.dp))
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                "NEXT",
+                                color = Color.Black,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
                     }
-                    Box(
-                        Modifier.align(Alignment.TopStart).padding(10.dp)
-                            .background(YtRed, RoundedCornerShape(4.dp))
-                            .padding(horizontal = 8.dp, vertical = 2.dp)
-                    ) {
-                        Text("NEXT", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-                Spacer(Modifier.height(14.dp))
-                Text(
-                    "Season ${nextEpisode.season}  Episode ${nextEpisode.number}",
-                    color = Color.White,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                if (nextEpisode.title.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
                     Text(
-                        nextEpisode.title,
-                        color = Color.White.copy(alpha = 0.75f),
+                        "$showTitle S${nextEpisode.season.toString().padStart(2, '0')}",
+                        color = Color.White.copy(alpha = 0.8f),
                         fontSize = 17.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (nextEpisode.duration.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            nextEpisode.duration,
+                            color = Color.White.copy(alpha = 0.65f),
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                        )
+                    }
                 }
                 Spacer(Modifier.height(24.dp))
                 Row {
@@ -1644,4 +1842,109 @@ private fun fmtTime(ms: Long): String {
     val m = (totalSec % 3600) / 60
     val s = totalSec % 60
     return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+}
+
+// ---- external subtitle helpers (ported from the phone player) ----
+
+/**
+ * Auto-pick an external subtitle: [preferredCode] first when given, then
+ * Bangla, then English, then the first option.
+ */
+private fun pickExternalSubtitle(
+    options: List<ExternalSubtitle>,
+    preferredCode: String?,
+): ExternalSubtitle? {
+    if (options.isEmpty()) return null
+    val preferred = PlayerOptions.normalizedLanguage(preferredCode)
+    return options.firstOrNull { preferred != null && subtitleLangCode(it.lang) == preferred }
+        ?: options.firstOrNull { subtitleLangCode(it.lang) == "bn" }
+        ?: options.firstOrNull { subtitleLangCode(it.lang) == "en" }
+        ?: options.first()
+}
+
+/** "English"/"eng"/"en" -> "en"; null when the language is unrecognized. */
+private fun subtitleLangCode(lang: String?): String? {
+    val cleaned = lang?.trim()?.lowercase(Locale.US) ?: return null
+    if (cleaned.isEmpty()) return null
+    return when (cleaned) {
+        "english" -> "en"
+        "bangla", "bengali" -> "bn"
+        "hindi" -> "hi"
+        "urdu" -> "ur"
+        "arabic" -> "ar"
+        "tamil" -> "ta"
+        "telugu" -> "te"
+        "malayalam" -> "ml"
+        "kannada" -> "kn"
+        "marathi" -> "mr"
+        "spanish" -> "es"
+        "french" -> "fr"
+        "german" -> "de"
+        "japanese" -> "ja"
+        "korean" -> "ko"
+        "chinese" -> "zh"
+        "indonesian" -> "id"
+        "malay" -> "ms"
+        "thai" -> "th"
+        "vietnamese" -> "vi"
+        "portuguese" -> "pt"
+        "russian" -> "ru"
+        // Codes only ("en", "eng", "bn-BD"); unknown words are not codes.
+        else -> if (cleaned.length <= 3 || '-' in cleaned || '_' in cleaned) {
+            PlayerOptions.normalizedLanguage(cleaned)
+        } else {
+            null
+        }
+    }
+}
+
+/** "en" -> "English"; a full name passes through capitalized. */
+private fun subtitleLangDisplayName(lang: String): String {
+    val code = subtitleLangCode(lang)
+    if (code != null) {
+        val name = runCatching {
+            Locale.forLanguageTag(code).getDisplayLanguage(Locale.ENGLISH)
+        }.getOrNull()
+        if (!name.isNullOrBlank() && !name.equals(code, ignoreCase = true)) {
+            return name.replaceFirstChar { it.titlecase(Locale.ENGLISH) }
+        }
+    }
+    return lang.trim().replaceFirstChar { it.titlecase(Locale.ENGLISH) }
+}
+
+private val subtitleHttpClient: OkHttpClient = OkHttpClient.Builder()
+    .connectTimeout(15, TimeUnit.SECONDS)
+    .readTimeout(20, TimeUnit.SECONDS)
+    .build()
+
+/**
+ * Reads .ass text from a local path / file:// URL, or downloads it over
+ * HTTP with a disk cache (filesDir/subtitle_cache) so replays and the
+ * next episode do not refetch.
+ */
+private fun loadAssText(context: Context, url: String): String {
+    if (!url.startsWith("http://", ignoreCase = true) &&
+        !url.startsWith("https://", ignoreCase = true)
+    ) {
+        return File(url.removePrefix("file://")).readText()
+    }
+    val digest = MessageDigest.getInstance("SHA-256")
+        .digest(url.toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
+    val cacheFile = File(
+        File(context.filesDir, "subtitle_cache").apply { mkdirs() },
+        "$digest.ass",
+    )
+    if (cacheFile.isFile && cacheFile.length() > 0L) {
+        return cacheFile.readText()
+    }
+    val request = Request.Builder().url(url).build()
+    val text = subtitleHttpClient.newCall(request).execute().use { response ->
+        if (!response.isSuccessful) {
+            error("Subtitle download failed: HTTP ${response.code}")
+        }
+        response.body?.string() ?: error("Empty subtitle response")
+    }
+    runCatching { cacheFile.writeText(text) }
+    return text
 }

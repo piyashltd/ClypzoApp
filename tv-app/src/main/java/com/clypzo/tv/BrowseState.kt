@@ -3,8 +3,13 @@ package com.clypzo.tv
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateMap
+import androidx.compose.ui.focus.FocusRequester
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 
 /**
  * Browse state hoisted to the app root (see ClypzoTvApp) so it survives
@@ -13,17 +18,105 @@ import androidx.compose.runtime.setValue
  * position and focused card with NO reload or refetch: screens check
  * these caches before touching the network, and the lazy-list/grid
  * state objects themselves are kept here and handed back in.
+ *
+ * All caches are [mutableStateMapOf] snapshot maps, so a row / catalog /
+ * duration that arrives in the background recomposes exactly the cards
+ * reading it (progressive Home rows, seeded See All, episode durations)
+ * instead of waiting for a whole screen state swap.
  */
 
-/** One tab (or one See All / OTT catalog): section + filter + items. */
-class CatalogBrowseState {
+/** Identity of one catalog card, used in caches and focus keys. */
+internal fun ContentSummary.cardKey(): String = "$type:$id"
+
+/**
+ * Focus identities. Home keys carry the row id first
+ * (`<rowId>|poster:<type>:<id>`, `<rowId>|continue:<type>:<id>`,
+ * `<rowId>|ott:<name>`, `<rowId>|seeall:header|tile`) so the same title
+ * in two rows restores to the row the user actually left from. Grid
+ * screens use `card:<type>:<id>` plus `ui:...` for header controls.
+ */
+internal object FocusKeys {
+    fun homePoster(rowId: String, item: ContentSummary) = "$rowId|poster:${item.cardKey()}"
+    fun homeContinue(rowId: String, type: String, id: String) = "$rowId|continue:$type:$id"
+    fun homeOtt(rowId: String, name: String) = "$rowId|ott:$name"
+    fun homeSeeAllHeader(rowId: String) = "$rowId|seeall:header"
+    fun homeSeeAllTile(rowId: String) = "$rowId|seeall:tile"
+    fun card(item: ContentSummary) = "card:${item.cardKey()}"
+    fun ui(name: String) = "ui:$name"
+}
+
+/**
+ * Restore focus to [requester]: scroll the target into composition
+ * first (only when it is not already visible, so a retained scroll
+ * position is not yanked), then retry `requestFocus()` a few times --
+ * on TV the first attempt often lands before the lazy item is laid out.
+ * Returns true once focus was accepted. Cancellation is never swallowed.
+ */
+internal suspend fun restoreFocus(
+    requester: FocusRequester,
+    scroll: suspend () -> Unit = {},
+): Boolean {
+    repeat(6) { attempt ->
+        try {
+            if (attempt == 0 || attempt == 2) scroll()
+            if (requester.requestFocus()) return true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Target not composed yet; retry after a frame or two.
+        }
+        delay(if (attempt < 2) 60L else 120L)
+    }
+    return false
+}
+
+/** [restoreFocus] for one item of a [LazyListState] (row or column). */
+internal suspend fun restoreListFocus(
+    listState: LazyListState,
+    index: Int,
+    requester: FocusRequester,
+): Boolean {
+    if (index < 0) return false
+    return restoreFocus(requester) {
+        val visible = listState.layoutInfo.visibleItemsInfo.any { it.index == index }
+        if (!visible) listState.scrollToItem(index)
+    }
+}
+
+/** [restoreFocus] for one item of a [LazyGridState]. */
+internal suspend fun restoreGridFocus(
+    gridState: LazyGridState,
+    index: Int,
+    requester: FocusRequester,
+): Boolean {
+    if (index < 0) return false
+    return restoreFocus(requester) {
+        val visible = gridState.layoutInfo.visibleItemsInfo.any { it.index == index }
+        if (!visible) gridState.scrollToItem(index)
+    }
+}
+
+/**
+ * One tab (or one See All / OTT catalog): section + filter + items.
+ *
+ * [itemsByKey], [completeKeys], [loadingKeys] and [knownItems] are
+ * SHARED across every tab and See All (see [BrowseCache]): a catalog
+ * fetched once is instant everywhere its cache key matches, and any
+ * title already loaded on Home / Search / another tab can seed a
+ * not-yet-fetched catalog so it renders immediately while the full
+ * list loads behind it. A seed is partial (e.g. one Home row), so it
+ * never marks the key complete -- the fetch still runs and replaces it.
+ */
+class CatalogBrowseState(
+    val itemsByKey: SnapshotStateMap<String, List<ContentSummary>> = mutableStateMapOf(),
+    val completeKeys: SnapshotStateMap<String, Boolean> = mutableStateMapOf(),
+    val loadingKeys: SnapshotStateMap<String, Boolean> = mutableStateMapOf(),
+    val knownItems: SnapshotStateMap<String, ContentSummary> = mutableStateMapOf(),
+) {
     var sectionId by mutableStateOf<String?>(null)
     var filter by mutableStateOf(CatalogFilterState())
     var panelOpen by mutableStateOf(false)
 
-    /** Fetched items per section cache key (see SectionConfig.cacheKey). */
-    val itemsByKey = mutableMapOf<String, List<ContentSummary>>()
-    var loadingKey by mutableStateOf<String?>(null)
     /** Bumped by Retry so the fetch effect reruns for the same key. */
     var reloadTick by mutableStateOf(0)
     var error by mutableStateOf<String?>(null)
@@ -32,31 +125,106 @@ class CatalogBrowseState {
     val gridState = LazyGridState()
     var focusedKey by mutableStateOf<String?>(null)
 
+    fun isComplete(key: String): Boolean = completeKeys[key] == true
+    fun isLoading(key: String): Boolean = loadingKeys[key] == true
+
     fun invalidate(key: String) {
         itemsByKey.remove(key)
+        completeKeys.remove(key)
         if (errorKey == key) { error = null; errorKey = null }
+    }
+
+    /** Remember titles so other catalogs can seed from them. */
+    fun rememberItems(items: List<ContentSummary>) {
+        items.forEach { knownItems[it.cardKey()] = it }
+    }
+
+    /**
+     * Seed [key] with already-loaded [items] (a Home row, an OTT match)
+     * unless the full catalog is already cached. The seed renders at
+     * once; the normal fetch still runs and replaces it.
+     */
+    fun seed(key: String, items: List<ContentSummary>) {
+        if (items.isEmpty() || isComplete(key)) return
+        val distinct = items.distinctBy { it.cardKey() }
+        val current = itemsByKey[key]
+        if (current == null || distinct.size > current.size) {
+            itemsByKey[key] = distinct
+        }
+        rememberItems(distinct)
+    }
+
+    /**
+     * Seed one section from the shared pool of already-loaded titles,
+     * applying the same matching the server would: type, ANY tag, and
+     * the dedicated filters (Bangla Dubbed = `bangla-dub` /
+     * `bangla-dubbed` tag ONLY; Bangla Movies = Bangla-audio movies).
+     */
+    fun seedFromKnown(type: String?, section: SectionConfig) {
+        val key = section.cacheKey(type)
+        if (isComplete(key) || knownItems.isEmpty()) return
+        val pool = knownItems.values.filter { item ->
+            (type.isNullOrBlank() || item.type.equals(type, ignoreCase = true)) &&
+                when {
+                    section.filter.equals("bangla-dubbed", ignoreCase = true) ->
+                        item.tags.any {
+                            it.equals("bangla-dub", true) ||
+                                it.equals("bangla-dubbed", true)
+                        }
+                    section.filter.equals("bangla-movies", ignoreCase = true) ->
+                        item.type.equals("movies", ignoreCase = true) &&
+                            item.languages.any {
+                                it.equals("Bangla", true) || it.equals("BN", true) ||
+                                    it.equals("Bengali", true)
+                            }
+                    section.tags.isNotEmpty() ->
+                        item.tags.any { tag ->
+                            section.tags.any { it.equals(tag, ignoreCase = true) }
+                        }
+                    else -> true
+                }
+        }
+        seed(key, pool)
     }
 }
 
 data class HomeRowData(val config: HomeRowConfig, val items: List<ContentSummary>)
 
-class HomeBrowseState {
-    var rows by mutableStateOf<List<HomeRowData>>(emptyList())
+class HomeBrowseState(
+    val knownItems: SnapshotStateMap<String, ContentSummary> = mutableStateMapOf(),
+) {
+    /**
+     * Settled data rows by row id. Rows are fetched in parallel and put
+     * here one by one as they land, so Home renders progressively in
+     * config order instead of waiting for the slowest row. An entry
+     * with empty items means "fetched, nothing to show" (row hidden).
+     */
+    val rowsById: SnapshotStateMap<String, HomeRowData> = mutableStateMapOf()
     var hero by mutableStateOf<ContentSummary?>(null)
+    /** True once every data row for [configSignature] has settled. */
     var loaded by mutableStateOf(false)
     var loading by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
 
-    /** Config the rows were fetched for; refetch only if JSON changes. */
+    /** Config the rows in [rowsById] belong to; refetch only if it changes. */
     var configSignature by mutableStateOf<String?>(null)
     /** Bumped by Retry so the fetch effect reruns. */
     var reloadTick by mutableStateOf(0)
 
     val listState = LazyListState()
+
+    /** Per-row horizontal scroll, hoisted so Back restores each row. */
+    private val rowListStates = mutableMapOf<String, LazyListState>()
+    fun rowState(rowId: String): LazyListState =
+        rowListStates.getOrPut(rowId) { LazyListState() }
+
+    /** Full focus identity (see [FocusKeys]), not just the card id. */
     var focusedKey by mutableStateOf<String?>(null)
 }
 
-class SearchBrowseState {
+class SearchBrowseState(
+    val knownItems: SnapshotStateMap<String, ContentSummary> = mutableStateMapOf(),
+) {
     var query by mutableStateOf("")
     var type by mutableStateOf("All")
     var genre by mutableStateOf("All")
@@ -76,13 +244,40 @@ class SearchBrowseState {
     var focusedKey by mutableStateOf<String?>(null)
 }
 
-class WatchlistBrowseState {
+class WatchlistBrowseState(
+    val knownItems: SnapshotStateMap<String, ContentSummary> = mutableStateMapOf(),
+) {
     var type by mutableStateOf("All")
     var genre by mutableStateOf("All")
     var sort by mutableStateOf(CatalogSort.Latest)
     var panelOpen by mutableStateOf(false)
     val gridState = LazyGridState()
     var focusedKey by mutableStateOf<String?>(null)
+    /** Bumped after Remove so focus lands on the neighbouring card. */
+    var restoreTick by mutableStateOf(0)
+}
+
+/**
+ * Detail-screen state for one title, hoisted so returning from the
+ * player keeps the selected season, scroll positions and the episode
+ * the user launched from (instead of resetting to Play / season 1).
+ */
+class DetailBrowseState {
+    /** Selected season; null until the screen picks its default. */
+    var season by mutableStateOf<Int?>(null)
+    /** `play` / `back` / `mylist` / `season:<n>` / `episode:<s>:<n>` /
+     *  `related:<type>:<id>` -- whatever held focus when we left. */
+    var focusedKey by mutableStateOf<String?>(null)
+    /** True after first entry: first entry focuses Play, later entries
+     *  (player Back, related Back) restore [focusedKey]. */
+    var entered by mutableStateOf(false)
+
+    val listState = LazyListState()
+    val relatedState = LazyListState()
+    val seasonRowState = LazyListState()
+    private val episodeRowStates = mutableMapOf<Int, LazyListState>()
+    fun episodeRowState(season: Int): LazyListState =
+        episodeRowStates.getOrPut(season) { LazyListState() }
 }
 
 /** A See All / OTT catalog opened from Home. */
@@ -91,17 +286,74 @@ data class SeeAllRequest(
     val title: String,
     val type: String?,
     val section: SectionConfig,
+    /** Items already on screen (the Home row) to seed the catalog with. */
+    val seedItems: List<ContentSummary> = emptyList(),
 )
 
 /** Root-owned cache for every browse surface. */
 class BrowseCache {
-    val home = HomeBrowseState()
-    val search = SearchBrowseState()
-    val watchlist = WatchlistBrowseState()
+    /** Every title loaded anywhere this session, by `type:id`. */
+    val knownItems: SnapshotStateMap<String, ContentSummary> = mutableStateMapOf()
+    /** Shared catalog lists + completeness/loading, across tabs/See All. */
+    private val catalogItems: SnapshotStateMap<String, List<ContentSummary>> =
+        mutableStateMapOf()
+    private val catalogComplete: SnapshotStateMap<String, Boolean> = mutableStateMapOf()
+    private val catalogLoading: SnapshotStateMap<String, Boolean> = mutableStateMapOf()
+
+    val home = HomeBrowseState(knownItems)
+    val search = SearchBrowseState(knownItems)
+    val watchlist = WatchlistBrowseState(knownItems)
     private val tabs = mutableMapOf<String, CatalogBrowseState>()
     private val seeAllStates = mutableMapOf<String, CatalogBrowseState>()
 
-    fun tab(type: String): CatalogBrowseState = tabs.getOrPut(type) { CatalogBrowseState() }
+    /** Full detail payloads by `type:id`: reopening a title is instant. */
+    val detailByKey: SnapshotStateMap<String, ContentDetail> = mutableStateMapOf()
+    private val detailStates = mutableMapOf<String, DetailBrowseState>()
+
+    /**
+     * Episode durations probed from m3u8 playlists, by stream URL.
+     * Shared across titles/seasons; cards reading a URL recompose the
+     * moment its duration lands.
+     */
+    val durationByUrl: SnapshotStateMap<String, String> = mutableStateMapOf()
+    val durationPending: SnapshotStateMap<String, Boolean> = mutableStateMapOf()
+    val durationFailed: SnapshotStateMap<String, Boolean> = mutableStateMapOf()
+
+    fun tab(type: String): CatalogBrowseState = tabs.getOrPut(type) { newCatalogState() }
     fun seeAll(key: String): CatalogBrowseState =
-        seeAllStates.getOrPut(key) { CatalogBrowseState() }
+        seeAllStates.getOrPut(key) { newCatalogState() }
+
+    private fun newCatalogState() = CatalogBrowseState(
+        itemsByKey = catalogItems,
+        completeKeys = catalogComplete,
+        loadingKeys = catalogLoading,
+        knownItems = knownItems,
+    )
+
+    fun rememberItems(items: List<ContentSummary>) {
+        items.forEach { knownItems[it.cardKey()] = it }
+    }
+
+    fun rememberDetail(detail: ContentDetail) {
+        detailByKey[detail.summary.cardKey()] = detail
+        rememberItems(listOf(detail.summary) + detail.related)
+    }
+
+    fun detailState(detail: ContentDetail): DetailBrowseState =
+        detailStates.getOrPut(detail.summary.cardKey()) { DetailBrowseState() }
+
+    /** Seed a See All catalog from its Home row + the shared pool. */
+    fun seedSeeAll(request: SeeAllRequest) {
+        val state = seeAll(request.key)
+        state.seed(request.key, request.seedItems)
+        state.seedFromKnown(request.type, request.section)
+    }
+
+    /** Seed a tab's current section from the shared pool before showing it. */
+    fun seedTab(type: String, sections: List<SectionConfig>) {
+        val state = tab(type)
+        val section = sections.firstOrNull { it.id == state.sectionId }
+            ?: sections.firstOrNull() ?: return
+        state.seedFromKnown(type, section)
+    }
 }

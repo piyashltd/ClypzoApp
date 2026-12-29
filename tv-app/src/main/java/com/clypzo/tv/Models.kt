@@ -23,11 +23,36 @@ data class ContentSummary(
     val subtitles: List<String> = emptyList(),
     val tags: List<String> = emptyList(),
     val country: String = "",
+    /**
+     * Content runtime as a human string ("1h 5m" / "45m"), parsed from
+     * the payload's `runtime` / `duration` / `duration_minutes` fields
+     * (see ApiClient). "" when the API carries no length -- episode
+     * cards then probe their m3u8 playlist instead.
+     */
+    val runtime: String = "",
 ) {
     /** Permanent slug when present, otherwise the rotating token. */
     val id: String get() = slug?.takeIf { it.isNotBlank() } ?: token.orEmpty()
     val year: String get() = releaseDate.take(4).filter { it.isDigit() }
 }
+
+/** "1h 5m" / "45m" / "<1m" for a length in minutes; "" when unknown. */
+internal fun formatRuntimeMinutes(minutes: Double): String {
+    if (minutes <= 0 || minutes > 24 * 60) return ""
+    val total = kotlin.math.round(minutes).toInt()
+    if (total < 1) return "<1m"
+    val hours = total / 60
+    val rest = total % 60
+    return when {
+        hours == 0 -> "${rest}m"
+        rest == 0 -> "${hours}h"
+        else -> "${hours}h ${rest}m"
+    }
+}
+
+/** Same, for a probed playlist length in seconds. */
+internal fun formatDurationSeconds(seconds: Double): String =
+    if (seconds <= 0) "" else formatRuntimeMinutes(seconds / 60.0)
 
 data class Episode(
     val season: Int,

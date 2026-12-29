@@ -1,11 +1,14 @@
 package com.clypzo.tv
 
+import android.graphics.Typeface
+import android.view.View
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import java.util.Locale
 
@@ -34,13 +37,66 @@ data class PlayerDefaults(
 }
 
 object PlayerOptions {
+    /**
+     * Settings language name -> 2-letter code. Preferred-language matching
+     * must use 2-letter codes ("bn"/"en", like the phone app): HLS subtitle
+     * renditions carry LANGUAGE="bn"/"en", and a 3-letter preference
+     * ("ben"/"eng") can fail to match, leaving no text track selected and
+     * no subtitles on screen at all.
+     */
     private val languageCodes = mapOf(
-        "Bengali" to "ben",
-        "Hindi" to "hin",
-        "English" to "eng",
-        "Korean" to "kor",
-        "Telugu" to "tel",
+        "Bangla" to "bn",
+        "Bengali" to "bn",
+        "Hindi" to "hi",
+        "English" to "en",
+        "Korean" to "ko",
+        "Telugu" to "te",
     )
+
+    /** "ben"/"bn"/"bn-BD" -> "bn"; null for missing/undetermined codes. */
+    fun normalizedLanguage(code: String?): String? {
+        val cleaned = code?.trim()?.lowercase(Locale.US)
+            ?.substringBefore('-')?.substringBefore('_')
+        if (cleaned.isNullOrBlank() || cleaned == "und" || cleaned == "unknown") {
+            return null
+        }
+        return when (cleaned) {
+            "ben" -> "bn"
+            "eng" -> "en"
+            "hin" -> "hi"
+            "tam" -> "ta"
+            "tel" -> "te"
+            "mal" -> "ml"
+            "kan" -> "kn"
+            "mar" -> "mr"
+            "urd" -> "ur"
+            "ara" -> "ar"
+            "spa" -> "es"
+            "fra", "fre" -> "fr"
+            "deu", "ger" -> "de"
+            "jpn" -> "ja"
+            "kor" -> "ko"
+            "zho", "chi" -> "zh"
+            "ind" -> "id"
+            "msa", "may" -> "ms"
+            "tha" -> "th"
+            "vie" -> "vi"
+            "por" -> "pt"
+            "rus" -> "ru"
+            else -> cleaned
+        }
+    }
+
+    /** Preferred text languages: [first] (if any), then Bangla, then English. */
+    fun preferredTextLanguages(first: String? = null): Array<String> =
+        listOfNotNull(normalizedLanguage(first), "bn", "en").distinct().toTypedArray()
+
+    /** 2-letter code for a settings language name ("Bangla" -> "bn"), or null. */
+    fun languageCode(name: String?): String? = name?.let {
+        // "Auto"/"Off" are not languages; only names and short codes map.
+        languageCodes[it] ?: it.takeIf { code -> code.length <= 3 }
+            ?.let { code -> normalizedLanguage(code) }
+    }
 
     /** Aspect choices shown in the player settings panel. */
     val aspectModes = listOf("Fit", "Fill", "Zoom")
@@ -53,22 +109,66 @@ object PlayerOptions {
         val builder = player.trackSelectionParameters.buildUpon()
             .setMaxVideoSize(Int.MAX_VALUE, maxHeight(defaults))
         languageCodes[defaults.audio]?.let { builder.setPreferredAudioLanguage(it) }
-        when (defaults.subtitle) {
-            "Off" -> builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-            "Auto" -> builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-            else -> {
-                builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                languageCodes[defaults.subtitle]?.let { builder.setPreferredTextLanguage(it) }
-            }
-        }
+        // Subtitles: without a preferred text language, HLS renditions that
+        // are not marked DEFAULT select no text track and nothing renders.
+        // Always prefer Bangla then English (a specific default language
+        // first), allow undetermined-language tracks, and only disable the
+        // type when the default is Off (preferences stay set so turning
+        // subtitles back on re-selects immediately).
+        builder.setSelectUndeterminedTextLanguage(true)
+        builder.setPreferredTextLanguages(
+            *preferredTextLanguages(languageCodes[defaults.subtitle])
+        )
+        builder.setTrackTypeDisabled(
+            C.TRACK_TYPE_TEXT, defaults.subtitle == "Off",
+        )
         player.trackSelectionParameters = builder.build()
     }
 
-    fun configureView(view: PlayerView, defaults: PlayerDefaults) {
+    /**
+     * Embedded-subtitle appearance on the [PlayerView]'s SubtitleView.
+     * Embedded cue styles/sizes are ignored so subtitles are always white
+     * with a black outline in the BTSPro-Sub font ([typeface], downloaded
+     * at runtime; platform default until it arrives). Bottom padding lifts
+     * cues above the controls while they are visible. While an external
+     * ASS subtitle is active the native view is hidden entirely, so the
+     * two never render on top of each other.
+     *
+     * Called from the AndroidView factory and update; the applied state is
+     * cached in the view tag so the position tick does not restyle cues
+     * several times a second.
+     */
+    fun configureView(
+        view: PlayerView,
+        defaults: PlayerDefaults,
+        typeface: Typeface? = null,
+        controlsVisible: Boolean = false,
+        externalActive: Boolean = false,
+    ) {
         view.resizeMode = resizeMode(defaults.aspectMode)
         // The Compose overlay draws its own buffering spinner.
         view.setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
-        view.subtitleView?.setFixedTextSize(
+        val subtitleView = view.subtitleView ?: return
+        val styleKey = listOf(
+            defaults.subtitleSize, controlsVisible, externalActive,
+            typeface?.hashCode() ?: 0,
+        ).joinToString("|")
+        if (subtitleView.tag == styleKey) return
+        subtitleView.tag = styleKey
+        subtitleView.visibility = if (externalActive) View.GONE else View.VISIBLE
+        subtitleView.setApplyEmbeddedStyles(false)
+        subtitleView.setApplyEmbeddedFontSizes(false)
+        subtitleView.setStyle(
+            CaptionStyleCompat(
+                android.graphics.Color.WHITE,
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT,
+                CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                android.graphics.Color.BLACK,
+                typeface ?: Typeface.DEFAULT,
+            )
+        )
+        subtitleView.setFixedTextSize(
             android.util.TypedValue.COMPLEX_UNIT_SP,
             when (defaults.subtitleSize) {
                 "Small" -> 18f
@@ -76,8 +176,9 @@ object PlayerOptions {
                 else -> 24f
             },
         )
-        view.subtitleView?.setApplyEmbeddedStyles(true)
-        view.subtitleView?.setApplyEmbeddedFontSizes(false)
+        subtitleView.setBottomPaddingFraction(
+            if (controlsVisible) 0.18f else 0.08f
+        )
     }
 
     fun resizeMode(mode: String): Int = when (mode) {
@@ -119,6 +220,10 @@ object PlayerOptions {
             builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
         } else {
             builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            builder.setSelectUndeterminedTextLanguage(true)
+            builder.setPreferredTextLanguages(
+                *preferredTextLanguages(group.getTrackFormat(index).language)
+            )
             builder.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, listOf(index)))
         }
         player.trackSelectionParameters = builder.build()
@@ -128,8 +233,92 @@ object PlayerOptions {
     fun setSubtitlesEnabled(player: ExoPlayer, enabled: Boolean) {
         val builder = player.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !enabled)
-        if (enabled) builder.clearOverridesOfType(C.TRACK_TYPE_TEXT)
+        if (enabled) {
+            builder.clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            builder.setSelectUndeterminedTextLanguage(true)
+            if (player.trackSelectionParameters.preferredTextLanguages.isEmpty()) {
+                builder.setPreferredTextLanguages(*preferredTextLanguages())
+            }
+        }
         player.trackSelectionParameters = builder.build()
+    }
+
+    /**
+     * Force-selects an embedded subtitle track when one exists but none is
+     * selected (preferred language, then Bangla, then English, then
+     * DEFAULT/FORCED, then first) — the phone app's fix for HLS renditions
+     * the selector otherwise leaves unselected. When [subtitlesOff] (user
+     * Off, or an external ASS subtitle is showing) the text type is kept
+     * disabled instead. Returns the key of the last forced track so a
+     * track that still does not select is not re-applied in a loop; the
+     * key resets once a track is selected or tracks disappear, so the
+     * next episode force-selects again. Call on every tracksChanged.
+     */
+    fun ensureSubtitleSelected(
+        player: ExoPlayer,
+        subtitlesOff: Boolean,
+        preferredLanguage: String?,
+        lastForcedKey: String?,
+    ): String? {
+        return try {
+            if (subtitlesOff) {
+                if (!player.trackSelectionParameters.disabledTrackTypes
+                        .contains(C.TRACK_TYPE_TEXT)
+                ) {
+                    setSubtitlesEnabled(player, false)
+                }
+                return null
+            }
+            val options = mutableListOf<Triple<Tracks.Group, Int, androidx.media3.common.Format>>()
+            for (group in player.currentTracks.groups) {
+                if (group.type != C.TRACK_TYPE_TEXT) continue
+                for (index in 0 until group.length) {
+                    if (group.isTrackSupported(index)) {
+                        options += Triple(group, index, group.getTrackFormat(index))
+                    }
+                }
+            }
+            if (options.isEmpty()) return null
+            // A manual pick (override) wins even before tracksChanged
+            // reflects it; never force a different track over it.
+            val hasTextOverride = player.trackSelectionParameters.overrides.keys
+                .any { it.type == C.TRACK_TYPE_TEXT }
+            if (hasTextOverride ||
+                options.any { (group, index, _) -> group.isTrackSelected(index) }
+            ) {
+                if (player.trackSelectionParameters.disabledTrackTypes
+                        .contains(C.TRACK_TYPE_TEXT)
+                ) {
+                    setSubtitlesEnabled(player, true)
+                }
+                return null
+            }
+            fun rank(format: androidx.media3.common.Format): Int {
+                val language = normalizedLanguage(format.language)
+                val label = format.label?.lowercase(Locale.US).orEmpty()
+                val preferred = normalizedLanguage(preferredLanguage)
+                return when {
+                    preferred != null && language == preferred -> 0
+                    language == "bn" || "bangla" in label || "bengali" in label -> 1
+                    language == "en" || "english" in label -> 2
+                    format.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0 -> 3
+                    format.selectionFlags and C.SELECTION_FLAG_FORCED != 0 -> 4
+                    else -> 5
+                }
+            }
+            val chosen = options.minWithOrNull(
+                compareBy<Triple<Tracks.Group, Int, androidx.media3.common.Format>> {
+                    rank(it.third)
+                }.thenBy { it.second }
+            ) ?: return null
+            val key = chosen.first.mediaTrackGroup.id + ":" + chosen.second +
+                ":" + (chosen.third.id ?: "")
+            if (key == lastForcedKey) return key
+            selectSubtitle(player, chosen.first, chosen.second)
+            key
+        } catch (_: Exception) {
+            lastForcedKey
+        }
     }
 
     fun setSpeed(player: ExoPlayer, speed: Float) {
