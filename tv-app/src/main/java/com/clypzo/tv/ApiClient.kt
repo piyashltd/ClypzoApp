@@ -63,6 +63,19 @@ object ApiClient {
         return json.optJSONArray("data").toSummaries()
     }
 
+    /** Fetch every page for one section so TV filters can work locally. */
+    suspend fun allContents(type: String? = null, filter: String? = null): List<ContentSummary> {
+        val all = mutableListOf<ContentSummary>()
+        var page = 1
+        while (page <= 10) {
+            val batch = contents(type = type, page = page, limit = 100, filter = filter)
+            all += batch
+            if (batch.size < 100) break
+            page++
+        }
+        return all.distinctBy { it.type + ":" + it.id }
+    }
+
     suspend fun trending(limit: Int = 12): Pair<List<ContentSummary>, List<ContentSummary>> {
         val json = getJson("/api/v1/search/trending?limit=$limit")
         return json.optJSONArray("popular").toSummaries() to
@@ -158,6 +171,9 @@ object ApiClient {
         languages = obj.stringList("languages"),
         views = obj.optLong("views", 0),
         subtitleKey = obj.str("subtitle_key").ifBlank { obj.str("subtitleKey") }.trim(),
+        subtitles = obj.stringList("subtitles"),
+        tags = obj.stringList("tags"),
+        country = obj.str("country"),
     )
 
     private fun parseDetail(

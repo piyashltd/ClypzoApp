@@ -42,13 +42,13 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import kotlinx.coroutines.launch
 
-private val Bg = Color(0xFF050607)
-private val Panel = Color(0xCC15181D)
-private val Amber = Color(0xFFF5B544)
-private val Teal = Color(0xFF2DD4BF)
-private val Muted = Color(0xFFB8BDC7)
+internal val Bg = Color(0xFF050607)
+internal val Panel = Color(0xCC15181D)
+internal val Amber = Color(0xFFF5B544)
+internal val Teal = Color(0xFF2DD4BF)
+internal val Muted = Color(0xFFB8BDC7)
 
-private enum class Screen { Home, Drama, Movies, Search, Watchlist, Settings }
+private enum class Screen { Home, Drama, Series, Movies, Anime, Search, Watchlist, Settings }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -103,6 +103,7 @@ private fun ClypzoTvApp() {
                 val req = playRequest!!
                 TvPlayer(
                     request = req, accent = accent, autoNext = store.autoNext,
+                    defaults = PlayerDefaults.from(store),
                     onProgress = { pos, dur ->
                         store.saveProgress(
                             ProgressItem(
@@ -135,15 +136,13 @@ private fun ClypzoTvApp() {
                 Box(Modifier.weight(1f).fillMaxHeight()) {
                     when (screen) {
                         Screen.Home -> HomeScreen(accent, store, onOpen = ::openDetail)
-                        Screen.Drama -> CatalogScreen("Drama", accent, onOpen = ::openDetail) {
-                            ApiClient.contents(type = "drama", limit = 48)
-                        }
-                        Screen.Movies -> CatalogScreen("Movies", accent, onOpen = ::openDetail) {
-                            ApiClient.contents(type = "movies", limit = 48)
-                        }
-                        Screen.Search -> SearchScreen(accent, onOpen = ::openDetail)
-                        Screen.Watchlist -> WatchlistScreen(accent, store, onOpen = ::openDetail)
-                        Screen.Settings -> SettingsScreen(accent, store) { accent = it }
+                        Screen.Drama -> CategoryScreen("Drama", "drama", accent, onOpen = ::openDetail)
+                        Screen.Series -> CategoryScreen("Series", "series", accent, onOpen = ::openDetail)
+                        Screen.Movies -> CategoryScreen("Movies", "movies", accent, onOpen = ::openDetail)
+                        Screen.Anime -> CategoryScreen("Anime", "anime", accent, onOpen = ::openDetail)
+                        Screen.Search -> TvSearchScreen(accent, onOpen = ::openDetail)
+                        Screen.Watchlist -> TvWatchlistScreen(accent, store, onOpen = ::openDetail)
+                        Screen.Settings -> TvSettingsScreen(accent, store) { accent = it }
                     }
                 }
             }
@@ -171,16 +170,17 @@ private fun ClypzoTvApp() {
 @Composable
 private fun SideMenu(current: Screen, accent: Color, onSelect: (Screen) -> Unit) {
     Column(
-        Modifier.width(118.dp).fillMaxHeight().padding(start = 22.dp, top = 34.dp, bottom = 34.dp)
-            .background(Panel, RoundedCornerShape(24.dp)).padding(vertical = 22.dp, horizontal = 10.dp),
+        Modifier.width(118.dp).fillMaxHeight().padding(start = 22.dp, top = 24.dp, bottom = 24.dp)
+            .background(Panel, RoundedCornerShape(24.dp)).padding(vertical = 16.dp, horizontal = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text("C", color = accent, fontSize = 38.sp, fontWeight = FontWeight.Black)
         Text("CLYPZO", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
         Text("TV", color = accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(28.dp))
+        Spacer(Modifier.height(18.dp))
         listOf(
-            Screen.Home to "Home", Screen.Drama to "Drama", Screen.Movies to "Movies",
+            Screen.Home to "Home", Screen.Drama to "Drama", Screen.Series to "Series",
+            Screen.Movies to "Movies", Screen.Anime to "Anime",
             Screen.Search to "Search", Screen.Watchlist to "My List", Screen.Settings to "Settings",
         ).forEach { (screen, label) ->
             MenuItem(label, selected = current == screen, accent = accent) { onSelect(screen) }
@@ -197,7 +197,7 @@ private fun MenuItem(label: String, selected: Boolean, accent: Color, onClick: (
             .background(if (focused) accent else if (selected) accent.copy(alpha = 0.22f) else Color.Transparent, RoundedCornerShape(12.dp))
             .onFocusChanged { focused = it.isFocused }
             .focusable().clickable { onClick() }
-            .padding(vertical = 12.dp),
+            .padding(vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(label, color = if (focused) Color.Black else Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
@@ -221,13 +221,17 @@ private fun HomeScreen(accent: Color, store: Store, onOpen: (ContentSummary) -> 
             val latest = ApiClient.contents(limit = 24)
             val bangla = runCatching { ApiClient.contents(filter = "bangla-dubbed", limit = 24) }.getOrDefault(emptyList())
             val drama = ApiClient.contents(type = "drama", limit = 24)
+            val series = ApiClient.contents(type = "series", limit = 24)
             val movies = ApiClient.contents(type = "movies", limit = 24)
+            val anime = runCatching { ApiClient.contents(type = "anime", limit = 24) }.getOrDefault(emptyList())
             listOf(
                 RowData("Trending Now", trending.first),
                 RowData("Latest Added", latest),
                 RowData("Bangla Dubbed", bangla),
                 RowData("Drama", drama),
+                RowData("Series", series),
                 RowData("Movies", movies),
+                RowData("Anime", anime),
             ).filter { it.items.isNotEmpty() }
         }.onSuccess { rows = it; hero = it.firstOrNull()?.items?.firstOrNull() }
             .onFailure { loadError = it.message ?: "Could not load the catalog" }
@@ -320,7 +324,7 @@ private fun HomeScreen(accent: Color, store: Store, onOpen: (ContentSummary) -> 
 }
 
 @Composable
-private fun PosterCard(item: ContentSummary, accent: Color, onFocused: () -> Unit = {}, onClick: () -> Unit) {
+internal fun PosterCard(item: ContentSummary, accent: Color, onFocused: () -> Unit = {}, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     Column(
         Modifier.width(154.dp)
@@ -373,170 +377,6 @@ private fun ContinueCard(p: ProgressItem, accent: Color, onClick: () -> Unit) {
 }
 
 @Composable
-private fun CatalogScreen(title: String, accent: Color, onOpen: (ContentSummary) -> Unit, load: suspend () -> List<ContentSummary>) {
-    var items by remember { mutableStateOf<List<ContentSummary>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    LaunchedEffect(title) {
-        loading = true
-        items = runCatching { load() }.getOrDefault(emptyList())
-        loading = false
-    }
-    Column(Modifier.fillMaxSize().padding(start = 42.dp, top = 42.dp, end = 42.dp)) {
-        Text(title, color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.Black)
-        Spacer(Modifier.height(22.dp))
-        if (loading) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = accent) }
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(6),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalArrangement = Arrangement.spacedBy(22.dp),
-                contentPadding = PaddingValues(bottom = 42.dp),
-            ) {
-                gridItems(items) { item -> PosterCard(item, accent) { onOpen(item) } }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SearchScreen(accent: Color, onOpen: (ContentSummary) -> Unit) {
-    var query by remember { mutableStateOf("") }
-    var results by remember { mutableStateOf<List<ContentSummary>>(emptyList()) }
-    var searching by remember { mutableStateOf(false) }
-    LaunchedEffect(query) {
-        if (query.length < 2) { results = emptyList(); return@LaunchedEffect }
-        searching = true
-        kotlinx.coroutines.delay(350)
-        results = runCatching { ApiClient.suggest(query, 24) }.getOrDefault(emptyList())
-        searching = false
-    }
-    Row(Modifier.fillMaxSize().padding(42.dp)) {
-        Column(Modifier.width(430.dp)) {
-            Text("Search", color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.Black)
-            Spacer(Modifier.height(18.dp))
-            Box(
-                Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(14.dp))
-                    .border(2.dp, accent, RoundedCornerShape(14.dp)).padding(18.dp),
-            ) {
-                Text(query.ifBlank { "Type a title..." }, color = if (query.isBlank()) Muted else Color.White, fontSize = 22.sp)
-            }
-            Spacer(Modifier.height(20.dp))
-            val keys = listOf("ABCDEFG", "HIJKLMN", "OPQRSTU", "VWXYZ12", "3456789")
-            keys.forEach { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    row.forEach { ch ->
-                        KeyButton(ch.toString(), accent) { query += ch }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                KeyButton("Space", accent, wide = true) { query += " " }
-                KeyButton("Delete", accent, wide = true) { query = query.dropLast(1) }
-                KeyButton("Clear", accent, wide = true) { query = "" }
-            }
-        }
-        Spacer(Modifier.width(36.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                when {
-                    searching -> "Searching..."
-                    query.length < 2 -> "Popular titles will appear here"
-                    results.isEmpty() -> "No results for \"$query\""
-                    else -> "${results.size} results"
-                },
-                color = Muted, fontSize = 17.sp,
-            )
-            Spacer(Modifier.height(18.dp))
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(4),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalArrangement = Arrangement.spacedBy(22.dp),
-            ) {
-                gridItems(results) { item -> PosterCard(item, accent) { onOpen(item) } }
-            }
-        }
-    }
-}
-
-@Composable
-private fun KeyButton(label: String, accent: Color, wide: Boolean = false, onClick: () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
-    Box(
-        Modifier.width(if (wide) 132.dp else 52.dp).height(52.dp)
-            .background(if (focused) accent else Panel, RoundedCornerShape(10.dp))
-            .onFocusChanged { focused = it.isFocused }
-            .focusable().clickable { onClick() },
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(label, color = if (focused) Color.Black else Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-    }
-}
-
-@Composable
-private fun WatchlistScreen(accent: Color, store: Store, onOpen: (ContentSummary) -> Unit) {
-    val items = remember { store.watchlist() }
-    Column(Modifier.fillMaxSize().padding(42.dp)) {
-        Text("My List", color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.Black)
-        Spacer(Modifier.height(22.dp))
-        if (items.isEmpty()) {
-            Text("Your watchlist is empty. Add titles from the details screen.", color = Muted, fontSize = 18.sp)
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(6),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalArrangement = Arrangement.spacedBy(22.dp),
-            ) {
-                gridItems(items) { item -> PosterCard(item, accent) { onOpen(item) } }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SettingsScreen(accent: Color, store: Store, onAccentChange: (Color) -> Unit) {
-    var autoNext by remember { mutableStateOf(store.autoNext) }
-    var lowRam by remember { mutableStateOf(store.lowRam) }
-    Column(Modifier.fillMaxSize().padding(56.dp)) {
-        Text("Settings", color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.Black)
-        Spacer(Modifier.height(30.dp))
-        SettingRow("Auto-play next episode", if (autoNext) "On" else "Off", accent) {
-            autoNext = !autoNext; store.autoNext = autoNext
-        }
-        SettingRow("Low-RAM mode", if (lowRam) "On" else "Off", accent) {
-            lowRam = !lowRam; store.lowRam = lowRam
-        }
-        SettingRow("Accent colour", if (accent == Amber) "Amber" else "Teal", accent) {
-            val next = if (accent == Amber) Teal else Amber
-            store.accentAmber = next == Amber
-            onAccentChange(next)
-        }
-        SettingRow("Clear watch history", "Clear", accent) { store.clearHistory() }
-        Spacer(Modifier.height(28.dp))
-        Text("Clypzo TV 1.0.0  •  Android 7.0 and newer", color = Muted, fontSize = 15.sp)
-    }
-}
-
-@Composable
-private fun SettingRow(title: String, value: String, accent: Color, onClick: () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
-    Row(
-        Modifier.width(720.dp)
-            .background(if (focused) accent.copy(alpha = 0.22f) else Panel, RoundedCornerShape(14.dp))
-            .border(if (focused) 2.dp else 0.dp, accent, RoundedCornerShape(14.dp))
-            .onFocusChanged { focused = it.isFocused }
-            .focusable().clickable { onClick() }
-            .padding(horizontal = 22.dp, vertical = 18.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(title, color = Color.White, fontSize = 18.sp, modifier = Modifier.weight(1f))
-        Text(value, color = accent, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-    }
-    Spacer(Modifier.height(12.dp))
-}
-
-@Composable
 private fun DetailScreen(
     detail: ContentDetail,
     accent: Color,
@@ -573,6 +413,13 @@ private fun DetailScreen(
                     Text(metaLine(summary), color = accent, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                     if (summary.genres.isNotEmpty()) {
                         Text(summary.genres.joinToString("  •  "), color = Muted, fontSize = 15.sp)
+                    }
+                    if (summary.languages.isNotEmpty()) {
+                        Text("Audio: ${summary.languages.joinToString(", ")}", color = Muted, fontSize = 15.sp)
+                    }
+                    val subtitleLanguages = detail.subtitles.ifEmpty { summary.subtitles }
+                    if (subtitleLanguages.isNotEmpty()) {
+                        Text("Subtitles: ${subtitleLanguages.joinToString(", ")}", color = Muted, fontSize = 15.sp)
                     }
                     if (detail.storyline.isNotBlank()) {
                         Spacer(Modifier.height(16.dp))
@@ -681,7 +528,7 @@ private fun EpisodeButton(episode: Episode, accent: Color, onClick: () -> Unit) 
     }
 }
 
-private fun metaLine(item: ContentSummary): String {
+internal fun metaLine(item: ContentSummary): String {
     val parts = mutableListOf<String>()
     if (item.year.isNotBlank()) parts += item.year
     if (item.rating > 0) parts += "★ %.1f".format(item.rating)

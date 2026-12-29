@@ -25,6 +25,27 @@ class Store(context: Context) {
     var accentAmber: Boolean
         get() = prefs.getBoolean("accent_amber", true)
         set(v) = prefs.edit().putBoolean("accent_amber", v).apply()
+    var defaultQuality: String
+        get() = prefs.getString("default_quality", "Auto") ?: "Auto"
+        set(v) = prefs.edit().putString("default_quality", v).apply()
+    var defaultAudio: String
+        get() = prefs.getString("default_audio", "Auto") ?: "Auto"
+        set(v) = prefs.edit().putString("default_audio", v).apply()
+    var defaultSubtitle: String
+        get() = prefs.getString("default_subtitle", "Auto") ?: "Auto"
+        set(v) = prefs.edit().putString("default_subtitle", v).apply()
+    var defaultSpeed: Float
+        get() = prefs.getFloat("default_speed", 1f)
+        set(v) = prefs.edit().putFloat("default_speed", v).apply()
+    var aspectMode: String
+        get() = prefs.getString("aspect_mode", "Fit") ?: "Fit"
+        set(v) = prefs.edit().putString("aspect_mode", v).apply()
+    var subtitleSize: String
+        get() = prefs.getString("subtitle_size", "Medium") ?: "Medium"
+        set(v) = prefs.edit().putString("subtitle_size", v).apply()
+    var dataSaver: Boolean
+        get() = prefs.getBoolean("data_saver", false)
+        set(v) = prefs.edit().putBoolean("data_saver", v).apply()
 
     fun watchlist(): List<ContentSummary> {
         val arr = JSONArray(prefs.getString("watchlist", "[]") ?: "[]")
@@ -35,8 +56,14 @@ class Store(context: Context) {
                 token = null, type = o.optString("type", "movies"),
                 poster = o.optString("poster"), backdrop = o.optString("backdrop"),
                 rating = o.optDouble("rating", 0.0), quality = o.optString("quality"),
-                releaseDate = o.optString("releaseDate"), genres = emptyList(),
-                status = "", languages = emptyList(),
+                releaseDate = o.optString("releaseDate"),
+                genres = o.optJSONArray("genres").strings(),
+                status = o.optString("status"),
+                languages = o.optJSONArray("languages").strings(),
+                views = o.optLong("views", 0),
+                subtitles = o.optJSONArray("subtitles").strings(),
+                tags = o.optJSONArray("tags").strings(),
+                country = o.optString("country"),
             )
         }
     }
@@ -54,7 +81,10 @@ class Store(context: Context) {
                 put("title", s.title); put("id", s.id); put("type", s.type)
                 put("poster", s.poster); put("backdrop", s.backdrop)
                 put("rating", s.rating); put("quality", s.quality)
-                put("releaseDate", s.releaseDate)
+                put("releaseDate", s.releaseDate); put("status", s.status)
+                put("views", s.views); put("country", s.country)
+                put("genres", JSONArray(s.genres)); put("languages", JSONArray(s.languages))
+                put("subtitles", JSONArray(s.subtitles)); put("tags", JSONArray(s.tags))
             })
         }
         prefs.edit().putString("watchlist", arr.toString()).apply()
@@ -98,4 +128,10 @@ class Store(context: Context) {
     }
 
     fun clearHistory() = prefs.edit().remove("progress").apply()
+    fun clearWatchlist() = prefs.edit().remove("watchlist").apply()
+
+    private fun JSONArray?.strings(): List<String> =
+        if (this == null) emptyList() else (0 until length()).mapNotNull {
+            optString(it).takeIf { value -> value.isNotBlank() && value != "null" }
+        }
 }

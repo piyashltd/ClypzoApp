@@ -28,6 +28,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
@@ -46,18 +47,29 @@ fun TvPlayer(
     request: PlayRequest,
     accent: Color,
     autoNext: Boolean,
+    defaults: PlayerDefaults,
     onProgress: (Long, Long) -> Unit,
     onNextEpisode: () -> Unit,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
     val player = remember {
-        ExoPlayer.Builder(context).build().apply {
+        val builder = ExoPlayer.Builder(context)
+        if (defaults.lowRam) {
+            builder.setLoadControl(
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(15_000, 30_000, 1_500, 3_000)
+                    .build()
+            )
+        }
+        builder.build().apply {
+            PlayerOptions.apply(this, defaults)
             setMediaItem(MediaItem.fromUri(request.url))
             if (request.startPositionMs > 0) seekTo(request.startPositionMs)
             prepare(); playWhenReady = true
         }
     }
+    var aspectMode by remember { mutableStateOf(defaults.aspectMode) }
     var controlsVisible by remember { mutableStateOf(true) }
     var panel by remember { mutableStateOf<String?>(null) } // quality|audio|subtitle|speed
     var isPlaying by remember { mutableStateOf(true) }
@@ -123,8 +135,10 @@ fun TvPlayer(
                     this.player = player
                     useController = false
                     setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                    PlayerOptions.configureView(this, defaults)
                 }
             },
+            update = { view -> view.resizeMode = PlayerOptions.resizeMode(aspectMode) },
             modifier = Modifier.fillMaxSize(),
         )
 
@@ -161,7 +175,7 @@ fun TvPlayer(
                 }
                 Spacer(Modifier.height(12.dp))
                 Row {
-                    listOf("Quality", "Audio", "Subtitles", "Speed").forEach { name ->
+                    listOf("Quality", "Audio", "Subtitles", "Speed", "Aspect").forEach { name ->
                         PlayerButton(name, accent, selected = panel == name.lowercase()) {
                             panel = if (panel == name.lowercase()) null else name.lowercase()
                         }
@@ -170,7 +184,7 @@ fun TvPlayer(
                 }
                 panel?.let { p ->
                     Spacer(Modifier.height(14.dp))
-                    TrackPanel(p, tracks, player, accent) { panel = null }
+                    TrackPanel(p, tracks, player, accent, aspectMode) { mode -> aspectMode = mode; panel = null }
                 }
             }
         }
@@ -193,12 +207,27 @@ fun TvPlayer(
 }
 
 @Composable
-private fun TrackPanel(panel: String, tracks: Tracks?, player: ExoPlayer, accent: Color, onDone: () -> Unit) {
+private fun TrackPanel(
+    panel: String,
+    tracks: Tracks?,
+    player: ExoPlayer,
+    accent: Color,
+    aspectMode: String,
+    onAspect: (String) -> Unit,
+) {
+    if (panel == "aspect") {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(PlayerOptions.aspectModes) { mode ->
+                PlayerButton(mode, accent, selected = mode == aspectMode) { onAspect(mode) }
+            }
+        }
+        return
+    }
     if (panel == "speed") {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             items(listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)) { speed ->
                 PlayerButton("${speed}x", accent) {
-                    player.playbackParameters = PlaybackParameters(speed); onDone()
+                    player.playbackParameters = PlaybackParameters(speed); onAspect(aspectMode)
                 }
             }
         }
@@ -218,7 +247,7 @@ private fun TrackPanel(panel: String, tracks: Tracks?, player: ExoPlayer, accent
                 if (!group.isTrackSupported(i)) continue
                 val format = group.getTrackFormat(i)
                 val label = when (panel) {
-                    "quality" -> if (format.height > 0) "${format.height}p" else "Video"
+                    "quality" -> qualityLabel(format.width, format.height)
                     "audio" -> format.label ?: format.language ?: "Audio ${i + 1}"
                     else -> format.label ?: format.language ?: "Subtitle ${i + 1}"
                 }
@@ -245,7 +274,7 @@ private fun TrackPanel(panel: String, tracks: Tracks?, player: ExoPlayer, accent
                     )
                 }
                 player.trackSelectionParameters = builder.build()
-                onDone()
+                onAspect(aspectMode)
             }
         }
     }
@@ -275,4 +304,20 @@ private fun fmtTime(ms: Long): String {
     val totalSec = ms / 1000
     val h = totalSec / 3600; val m = (totalSec % 3600) / 60; val s = totalSec % 60
     return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+}
+
+
+private fun qualityLabel(width: Int, height: Int): String {
+    val bucket = when {
+        width >= 3200 || height >= 1600 -> 2160
+        width >= 2200 || height >= 1200 -> 1440
+        width >= 1700 || height >= 900 -> 1080
+        width >= 1100 || height >= 620 -> 720
+        width >= 850 || height >= 500 -> 540
+        width >= 640 || height >= 400 -> 480
+        width >= 480 || height >= 320 -> 360
+        width > 0 || height > 0 -> 270
+        else -> 0
+    }
+    return if (bucket > 0) "${bucket}p" else "Video"
 }

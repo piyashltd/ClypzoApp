@@ -20,6 +20,9 @@ data class ContentSummary(
      * unbound. When set it wins over the title-derived manifest key.
      */
     val subtitleKey: String = "",
+    val subtitles: List<String> = emptyList(),
+    val tags: List<String> = emptyList(),
+    val country: String = "",
 ) {
     /** Permanent slug when present, otherwise the rotating token. */
     val id: String get() = slug?.takeIf { it.isNotBlank() } ?: token.orEmpty()
