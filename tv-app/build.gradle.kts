@@ -54,8 +54,10 @@ tasks.register<Copy>("copyTvApkToAppArtifact") {
     into(rootProject.layout.projectDirectory.dir("app/build/outputs/apk/release"))
     rename { "clypzo-tv-release.apk" }
 }
-tasks.named("assembleRelease") { finalizedBy("copyTvApkToAppArtifact") }
-tasks.named("bundleRelease") { enabled = false }
+tasks.configureEach {
+    if (name == "assembleRelease") finalizedBy("copyTvApkToAppArtifact")
+    if (name == "bundleRelease") enabled = false
+}
 
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2024.09.00")
