@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
@@ -36,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -43,6 +45,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -273,21 +276,14 @@ private fun ClypzoTvApp() {
                     }
                 }
               }
-              // Layout structure follows the preset: Ambient Glass
-              // floats a centered top pill bar; Cinema Dark and
-              // Otaku Grid keep a left rail (collapsible labels vs
-              // icon-only). Browse/detail/player state lives above
+              // Every preset uses the clean icon-only sidebar (no
+              // visible text); Ambient Glass is the default.
+              // Browse/detail/player state lives above
               // this, so switching presets keeps tab and backstack.
               CompositionLocalProvider(LocalUiPreset provides UiPresets.configFor(preset)) {
-                when (UiPresets.configFor(preset).navStyle) {
-                    TvNavStyle.FLOATING_TOP_PILL -> Column(Modifier.fillMaxSize()) {
-                        TopPillMenu(screen, accent) { selectScreen(it) }
-                        Box(Modifier.weight(1f).fillMaxWidth()) { content() }
-                    }
-                    else -> Row(Modifier.fillMaxSize()) {
-                        SideMenu(screen, accent, preset) { selectScreen(it) }
-                        Box(Modifier.weight(1f).fillMaxHeight()) { content() }
-                    }
+                Row(Modifier.fillMaxSize()) {
+                    SideMenu(screen, accent, preset) { selectScreen(it) }
+                    Box(Modifier.weight(1f).fillMaxHeight()) { content() }
                 }
               }
             }
@@ -314,113 +310,95 @@ private fun ClypzoTvApp() {
     }
 }
 
+private data class NavItem(val screen: Screen, val label: String, val iconRes: Int)
+
 private val NavItems = listOf(
-    Screen.Home to "Home", Screen.Drama to "Drama", Screen.Series to "Series",
-    Screen.Movies to "Movies", Screen.Anime to "Anime",
-    Screen.Search to "Search", Screen.Watchlist to "My List", Screen.Settings to "Settings",
+    NavItem(Screen.Home, "Home", R.drawable.ic_nav_home),
+    NavItem(Screen.Drama, "Drama", R.drawable.ic_nav_drama),
+    NavItem(Screen.Series, "Series", R.drawable.ic_nav_series),
+    NavItem(Screen.Movies, "Movies", R.drawable.ic_nav_movies),
+    NavItem(Screen.Anime, "Anime", R.drawable.ic_nav_anime),
+    NavItem(Screen.Search, "Search", R.drawable.ic_nav_search),
+    NavItem(Screen.Watchlist, "My List", R.drawable.ic_nav_watchlist),
+    NavItem(Screen.Settings, "Settings", R.drawable.ic_nav_settings),
 )
 
 /**
- * Left navigation rail. Cinema Dark: collapsible translucent rail --
- * icons only until focus enters, then labels expand. Otaku Grid:
- * ultra-slim icon-only rail that never expands, maximising the
- * browsing width. Ambient Glass does not use this (top pill bar).
+ * Clean icon-only glass sidebar for every preset (Ambient Glass is
+ * the default): high-quality vector/SVG icons, no visible text, a
+ * selected indicator bar, and a soft focus halo. Labels remain as
+ * accessibility content descriptions only.
  */
 @Composable
 private fun SideMenu(current: Screen, accent: Color, preset: UiPreset, onSelect: (Screen) -> Unit) {
-    val layout = LocalTvLayout.current
-    val iconOnly = preset == UiPreset.OTAKU_GRID
-    var menuFocused by remember { mutableStateOf(false) }
-    val expanded = !iconOnly && menuFocused
-    val width by androidx.compose.animation.core.animateDpAsState(
-        when {
-            iconOnly -> 72.dp
-            expanded -> layout.menuWidth + 44.dp
-            else -> 84.dp
-        },
-        tween(220), label = "railWidth",
-    )
+    val glass = preset == UiPreset.AMBIENT_GLASS
     Column(
-        Modifier.width(width).fillMaxHeight()
-            .padding(start = 14.dp, top = 18.dp, bottom = 18.dp)
-            .background(Panel, RoundedCornerShape(presetCorner(24.dp)))
-            .onFocusChanged { menuFocused = it.hasFocus }
-            .padding(vertical = 16.dp, horizontal = 8.dp),
+        Modifier.width(if (glass) 96.dp else 88.dp).fillMaxHeight()
+            .padding(start = 16.dp, top = 20.dp, bottom = 20.dp)
+            .shadow(if (glass) 18.dp else 8.dp, RoundedCornerShape(presetCorner(28.dp)))
+            .background(Panel, RoundedCornerShape(presetCorner(28.dp)))
+            .border(1.dp, Color.White.copy(alpha = if (glass) 0.18f else 0.08f), RoundedCornerShape(presetCorner(28.dp)))
+            .padding(vertical = 18.dp, horizontal = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text("C", color = accent, fontSize = 34.sp, fontWeight = FontWeight.Black)
-        if (expanded) {
-            Text("CLYPZO TV", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-        }
-        Spacer(Modifier.height(18.dp))
-        NavItems.forEach { (screen, label) ->
-            MenuItem(
-                label, selected = current == screen, accent = accent,
-                showLabel = expanded,
-            ) { onSelect(screen) }
-            Spacer(Modifier.height(8.dp))
-        }
-    }
-}
-
-/** Ambient Glass: floating centered top pill navigation bar. */
-@Composable
-private fun TopPillMenu(current: Screen, accent: Color, onSelect: (Screen) -> Unit) {
-    Box(Modifier.fillMaxWidth().padding(top = 16.dp), contentAlignment = Alignment.Center) {
-        Row(
-            Modifier.background(Panel, RoundedCornerShape(50))
-                .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(50))
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Box(
+            Modifier.size(52.dp)
+                .background(accent, RoundedCornerShape(presetCorner(18.dp))),
+            contentAlignment = Alignment.Center,
         ) {
-            Text("C", color = accent, fontSize = 22.sp, fontWeight = FontWeight.Black,
-                modifier = Modifier.padding(horizontal = 8.dp))
-            NavItems.forEach { (screen, label) ->
-                MenuItem(label, selected = current == screen, accent = accent, pill = true) {
-                    onSelect(screen)
-                }
+            Icon(
+                TvIcons.PlayArrow, contentDescription = "Clypzo TV",
+                tint = Color.Black, modifier = Modifier.size(30.dp),
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        NavItems.forEach { item ->
+            MenuItem(item, selected = current == item.screen, accent = accent) {
+                onSelect(item.screen)
             }
         }
     }
 }
 
 @Composable
-private fun MenuItem(
-    label: String,
-    selected: Boolean,
-    accent: Color,
-    showLabel: Boolean = true,
-    pill: Boolean = false,
-    onClick: () -> Unit,
-) {
+private fun MenuItem(item: NavItem, selected: Boolean, accent: Color, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val cfg = UiPresetState.config
-    val scale by animateFloatAsState(
-        if (focused) cfg.focusScale else 1f, tween(160), label = "menuScale",
-    )
+    val scale by animateFloatAsState(if (focused) 1.10f else 1f, tween(160), label = "menuScale")
     val background by animateColorAsState(
-        if (focused) accent else if (selected) accent.copy(alpha = 0.22f) else Color.Transparent,
+        when {
+            focused -> accent
+            selected -> accent.copy(alpha = 0.24f)
+            else -> Color.Transparent
+        },
         tween(160), label = "menuBackground",
     )
     Box(
-        Modifier.then(if (pill) Modifier else Modifier.fillMaxWidth())
-            .scale(scale)
-            .background(
-                background,
-                if (pill) RoundedCornerShape(50) else RoundedCornerShape(presetCorner(12.dp)),
+        Modifier.size(58.dp).scale(scale)
+            .shadow(if (focused) 14.dp else 0.dp, RoundedCornerShape(presetCorner(20.dp)))
+            .background(background, RoundedCornerShape(presetCorner(20.dp)))
+            .border(
+                if (focused) cfg.focusBorder else if (selected) 1.dp else 0.dp,
+                if (focused) Color.White else accent.copy(alpha = 0.55f),
+                RoundedCornerShape(presetCorner(20.dp)),
             )
             .onFocusChanged { focused = it.isFocused }
-            .focusable().clickable { onClick() }
-            .padding(vertical = 10.dp, horizontal = if (pill) 16.dp else 4.dp),
+            .focusable().clickable { onClick() },
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            if (showLabel) label else label.take(1),
-            color = if (focused) Color.Black else Color.White,
-            fontSize = if (showLabel) 14.sp else 17.sp,
-            fontWeight = FontWeight.SemiBold, maxLines = 1,
+        Icon(
+            painter = painterResource(item.iconRes),
+            contentDescription = item.label,
+            tint = if (focused) Color.Black else if (selected) accent else cfg.textPrimary,
+            modifier = Modifier.size(31.dp),
         )
+        if (selected && !focused) {
+            Box(
+                Modifier.align(Alignment.CenterStart).width(4.dp).height(26.dp)
+                    .background(accent, RoundedCornerShape(50))
+            )
+        }
     }
 }
 
@@ -1020,8 +998,9 @@ private fun OttCard(
  * Catalog card, shaped by the active preset:
  * - Cinema Dark: portrait poster shelf card; focused card previews
  *   genre metadata inline.
- * - Ambient Glass: 16:9 landscape backdrop card, frosted-glass
- *   border, title/meta cleanly below the artwork.
+ * - Ambient Glass: original vertical TMDB/IMDb poster card with a
+ *   frosted-glass border; 16:9 artwork is reserved for hero and
+ *   Continue Watching only.
  * - Otaku Grid: compact portrait poster with corner badges drawn
  *   strictly from existing metadata (SUB/DUB/quality/rating) --
  *   missing fields show no badge, nothing is hardcoded.
@@ -1051,11 +1030,10 @@ internal fun PosterCard(
         },
         tween(170), label = "posterBorder",
     )
-    val landscape = cfg.cardStyle == TvCardStyle.LANDSCAPE_GLASS
-    val cardWidth = when {
-        landscape -> layout.posterWidth * 1.55f
-        cfg.cardStyle == TvCardStyle.COMPACT_POSTER_GRID -> layout.posterWidth * 0.94f
-        else -> layout.posterWidth
+    val cardWidth = if (cfg.cardStyle == TvCardStyle.COMPACT_POSTER_GRID) {
+        layout.posterWidth * 0.94f
+    } else {
+        layout.posterWidth
     }
     Column(
         modifier
@@ -1066,13 +1044,8 @@ internal fun PosterCard(
     ) {
         Box(
             Modifier.fillMaxWidth()
-                .then(
-                    when {
-                        landscape -> Modifier.aspectRatio(16f / 9f)
-                        fillWidth -> Modifier.aspectRatio(1f / 1.4f)
-                        else -> Modifier.height(layout.posterHeight * 0.94f)
-                    }
-                )
+                .aspectRatio(2f / 3f)
+                .shadow(if (focused) 16.dp else 0.dp, RoundedCornerShape(presetCorner(14.dp)))
                 .clip(RoundedCornerShape(presetCorner(14.dp)))
                 .background(Panel)
                 .border(
@@ -1081,7 +1054,7 @@ internal fun PosterCard(
                 ),
         ) {
             AsyncImage(
-                if (landscape) item.backdrop.ifBlank { item.poster } else item.poster,
+                item.poster.ifBlank { item.backdrop },
                 contentDescription = item.title,
                 modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
             )
@@ -1123,7 +1096,7 @@ internal fun PosterCard(
             item.title,
             color = if (focused) accent else cfg.textPrimary,
             fontSize = layout.cardTitleSize, fontWeight = FontWeight.SemiBold,
-            maxLines = if (landscape) 1 else 2, overflow = TextOverflow.Ellipsis,
+            maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
         Text(metaLine(item), color = Muted, fontSize = layout.cardMetaSize, maxLines = 1)
         // Cinema Dark: inline metadata preview on the focused card.

@@ -407,10 +407,10 @@ fun CategoryScreen(
                 else -> LazyVerticalGrid(userScrollEnabled = false, 
                     columns = GridCells.Fixed(
                         when (UiPresetState.config.preset) {
-                            // Airy landscape cards need fewer columns;
-                            // compact Otaku posters pack 5-6+ across.
-                            UiPreset.AMBIENT_GLASS ->
-                                (layout.gridColumns - 2).coerceAtLeast(3)
+                            // Ambient Glass now uses original vertical
+                            // posters, so it gets the full clean grid;
+                            // compact Otaku posters pack one more across.
+                            UiPreset.AMBIENT_GLASS -> layout.gridColumns
                             UiPreset.OTAKU_GRID ->
                                 (layout.gridColumns + 1).coerceAtLeast(5)
                             UiPreset.CINEMA_DARK -> layout.gridColumns

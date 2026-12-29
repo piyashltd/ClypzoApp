@@ -18,7 +18,7 @@ import androidx.compose.ui.unit.dp
  *
  * The selected preset persists in SharedPreferences via [Store]
  * (`ui_preset`); first installs and unknown values fall back to
- * [UiPreset.CINEMA_DARK]. Switching is a live state update: the
+ * [UiPreset.AMBIENT_GLASS]. Switching is a live state update: the
  * whole composition (including the player HUD accent) re-renders
  * with the new tokens, tab/backstack/browse state is preserved
  * because it lives above the themed surfaces.
@@ -27,7 +27,7 @@ enum class UiPreset { CINEMA_DARK, AMBIENT_GLASS, OTAKU_GRID }
 
 enum class TvNavStyle { COLLAPSIBLE_LEFT_RAIL, FLOATING_TOP_PILL, ICON_ONLY_LEFT_RAIL }
 
-enum class TvCardStyle { POSTER_SHELF, LANDSCAPE_GLASS, COMPACT_POSTER_GRID }
+enum class TvCardStyle { POSTER_SHELF, GLASS_POSTER, COMPACT_POSTER_GRID }
 
 data class UiPresetConfig(
     val preset: UiPreset,
@@ -88,7 +88,7 @@ object UiPresets {
     val ambientGlass = UiPresetConfig(
         preset = UiPreset.AMBIENT_GLASS,
         displayName = "Ambient Glass",
-        description = "Minimal glass: floating top pill, widescreen cards",
+        description = "Default glass: icon sidebar, original vertical posters",
         background = Color(0xFF0D1321),
         // Frosted glass: white 8% fill (border drawn at 16% in cards).
         surface = Color(0x14FFFFFF),
@@ -99,8 +99,8 @@ object UiPresets {
         corner = 16.dp,
         focusScale = 1.06f,
         focusBorder = 2.dp,
-        navStyle = TvNavStyle.FLOATING_TOP_PILL,
-        cardStyle = TvCardStyle.LANDSCAPE_GLASS,
+        navStyle = TvNavStyle.ICON_ONLY_LEFT_RAIL,
+        cardStyle = TvCardStyle.GLASS_POSTER,
     )
 
     val otakuGrid = UiPresetConfig(
@@ -125,9 +125,9 @@ object UiPresets {
     fun configFor(preset: UiPreset): UiPresetConfig =
         all.first { it.preset == preset }
 
-    /** Stored value -> preset; unknown/missing falls back to Cinema Dark. */
+    /** Stored value -> preset; unknown/missing falls back to Ambient Glass. */
     fun fromStored(value: String?): UiPreset =
-        UiPreset.values().firstOrNull { it.name == value } ?: UiPreset.CINEMA_DARK
+        UiPreset.values().firstOrNull { it.name == value } ?: UiPreset.AMBIENT_GLASS
 }
 
 /**
@@ -136,7 +136,7 @@ object UiPresets {
  * screen, detail and player HUD included, with no Activity recreate.
  */
 object UiPresetState {
-    var config: UiPresetConfig by mutableStateOf(UiPresets.cinemaDark)
+    var config: UiPresetConfig by mutableStateOf(UiPresets.ambientGlass)
         private set
 
     fun apply(preset: UiPreset) {
@@ -144,7 +144,7 @@ object UiPresetState {
     }
 }
 
-val LocalUiPreset = compositionLocalOf { UiPresets.cinemaDark }
+val LocalUiPreset = compositionLocalOf { UiPresets.ambientGlass }
 
 /** Preset-scaled corner radius for an existing hardcoded radius. */
 internal fun presetCorner(base: Dp): Dp = UiPresetState.config.cornerFor(base)
