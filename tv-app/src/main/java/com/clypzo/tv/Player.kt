@@ -1191,7 +1191,7 @@ fun TvPlayer(
                     }
                     if (isLive) {
                         Box(
-                            Modifier.background(accent, RoundedCornerShape(4.dp))
+                            Modifier.background(accent, RoundedCornerShape(presetCorner(4.dp)))
                                 .padding(horizontal = 10.dp, vertical = 3.dp)
                         ) {
                             Text("LIVE", color = Color.Black, fontSize = 14.sp, fontWeight = FontWeight.Bold)
@@ -1338,7 +1338,7 @@ fun TvPlayer(
         hint?.let { message ->
             Box(
                 Modifier.align(Alignment.BottomCenter).padding(bottom = 150.dp)
-                    .background(Color.Black.copy(alpha = 0.85f), RoundedCornerShape(20.dp))
+                    .background(Color.Black.copy(alpha = 0.85f), RoundedCornerShape(presetCorner(20.dp)))
                     .padding(horizontal = 20.dp, vertical = 10.dp)
             ) {
                 Text(message, color = Color.White, fontSize = 16.sp)
@@ -1349,8 +1349,8 @@ fun TvPlayer(
         volumeOverlay?.let { message ->
             Box(
                 Modifier.align(Alignment.TopCenter).padding(top = 36.dp)
-                    .background(Color.Black.copy(alpha = 0.85f), RoundedCornerShape(20.dp))
-                    .border(1.dp, accent.copy(alpha = 0.7f), RoundedCornerShape(20.dp))
+                    .background(Color.Black.copy(alpha = 0.85f), RoundedCornerShape(presetCorner(20.dp)))
+                    .border(1.dp, accent.copy(alpha = 0.7f), RoundedCornerShape(presetCorner(20.dp)))
                     .padding(horizontal = 22.dp, vertical = 10.dp)
             ) {
                 Text(
@@ -1475,9 +1475,9 @@ fun PlayerButton(
                     selected -> accent.copy(alpha = 0.35f)
                     else -> Color.White.copy(alpha = 0.14f)
                 },
-                RoundedCornerShape(10.dp),
+                RoundedCornerShape(presetCorner(10.dp)),
             )
-            .border(2.dp, if (focused) Color.White else Color.Transparent, RoundedCornerShape(10.dp))
+            .border(2.dp, if (focused) Color.White else Color.Transparent, RoundedCornerShape(presetCorner(10.dp)))
             .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
             .onFocusChanged { focused = it.isFocused }
             .tvClickable(onClick)
@@ -1540,7 +1540,7 @@ private fun RoundControl(
                     .padding(bottom = size * 0.12f)
                     .width(size * 0.34f)
                     .height(3.dp)
-                    .background(accent, RoundedCornerShape(2.dp))
+                    .background(accent, RoundedCornerShape(presetCorner(2.dp)))
             )
         }
     }
@@ -1557,12 +1557,12 @@ private fun PillControl(label: String, accent: Color, onClick: () -> Unit) {
             .graphicsLayer(scaleX = scale, scaleY = scale)
             .background(
                 if (focused) Color.White else Color.Black.copy(alpha = 0.45f),
-                RoundedCornerShape(26.dp),
+                RoundedCornerShape(presetCorner(26.dp)),
             )
             .border(
                 if (focused) 3.dp else 1.5.dp,
                 if (focused) accent else Color.White.copy(alpha = 0.25f),
-                RoundedCornerShape(26.dp),
+                RoundedCornerShape(presetCorner(26.dp)),
             )
             .onFocusChanged { focused = it.isFocused }
             .tvClickable(onClick)
@@ -1631,15 +1631,15 @@ private fun SeekBar(
     ) {
         Box(
             Modifier.fillMaxWidth().height(barHeight)
-                .background(Color.White.copy(alpha = 0.32f), RoundedCornerShape(3.dp))
+                .background(Color.White.copy(alpha = 0.32f), RoundedCornerShape(presetCorner(3.dp)))
         )
         Box(
             Modifier.fillMaxWidth(bufferedFraction).height(barHeight)
-                .background(Color.White.copy(alpha = 0.55f), RoundedCornerShape(3.dp))
+                .background(Color.White.copy(alpha = 0.55f), RoundedCornerShape(presetCorner(3.dp)))
         )
         Box(
             Modifier.fillMaxWidth(fraction).height(barHeight)
-                .background(accent, RoundedCornerShape(3.dp))
+                .background(accent, RoundedCornerShape(presetCorner(3.dp)))
         )
         Box(
             Modifier
@@ -1669,8 +1669,8 @@ private fun SeekPreview(
             Modifier
                 .offset(x = (maxWidth - bubbleWidth) * fraction.coerceIn(0f, 1f))
                 .width(bubbleWidth)
-                .background(Color.Black.copy(alpha = 0.88f), RoundedCornerShape(10.dp))
-                .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
+                .background(Color.Black.copy(alpha = 0.88f), RoundedCornerShape(presetCorner(10.dp)))
+                .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(presetCorner(10.dp)))
                 .padding(6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -1680,7 +1680,7 @@ private fun SeekPreview(
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxWidth().height(92.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(presetCorner(6.dp)))
                         .background(Color.White.copy(alpha = 0.08f)),
                 )
             }
@@ -1747,12 +1747,12 @@ private fun UpNextCard(
             .graphicsLayer(scaleX = scale, scaleY = scale)
             .background(
                 if (focused) accent else Color.Black.copy(alpha = 0.55f),
-                RoundedCornerShape(12.dp),
+                RoundedCornerShape(presetCorner(12.dp)),
             )
             .border(
                 if (focused) 3.dp else 1.dp,
                 if (focused) Color.White else Color.White.copy(alpha = 0.22f),
-                RoundedCornerShape(12.dp),
+                RoundedCornerShape(presetCorner(12.dp)),
             )
             .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
             .onFocusChanged {
@@ -1778,7 +1778,7 @@ private fun UpNextCard(
                 Box(
                     Modifier.background(
                         if (focused) Color.Black else accent,
-                        RoundedCornerShape(4.dp),
+                        RoundedCornerShape(presetCorner(4.dp)),
                     ).padding(horizontal = 7.dp, vertical = 2.dp)
                 ) {
                     Text(
@@ -1846,12 +1846,12 @@ private fun PanelRow(row: PanelRowData, accent: Color, panelFocus: FocusRequeste
             .fillMaxWidth()
             .background(
                 if (focused && row.enabled) Color.White else Color.Transparent,
-                RoundedCornerShape(10.dp),
+                RoundedCornerShape(presetCorner(10.dp)),
             )
             .border(
                 if (focused && row.enabled) 2.dp else 0.dp,
                 if (focused && row.enabled) accent else Color.Transparent,
-                RoundedCornerShape(10.dp),
+                RoundedCornerShape(presetCorner(10.dp)),
             )
             .then(if (row.attachFocus) Modifier.focusRequester(panelFocus) else Modifier)
             .onFocusChanged { focused = it.isFocused }
@@ -1951,8 +1951,8 @@ private fun EndedOverlay(
                 // Text-only card, same design as the Up Next shelf.
                 Column(
                     Modifier.width(340.dp)
-                        .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
-                        .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(12.dp))
+                        .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(presetCorner(12.dp)))
+                        .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(presetCorner(12.dp)))
                         .padding(horizontal = 22.dp, vertical = 18.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1967,7 +1967,7 @@ private fun EndedOverlay(
                         )
                         Spacer(Modifier.width(10.dp))
                         Box(
-                            Modifier.background(accent, RoundedCornerShape(4.dp))
+                            Modifier.background(accent, RoundedCornerShape(presetCorner(4.dp)))
                                 .padding(horizontal = 8.dp, vertical = 2.dp)
                         ) {
                             Text(

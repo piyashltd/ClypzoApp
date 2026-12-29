@@ -85,7 +85,7 @@ internal fun FilterPanel(
         ) {
         Column(
             Modifier.align(Alignment.CenterEnd).fillMaxHeight().widthIn(min = 480.dp, max = 620.dp).fillMaxWidth(0.62f)
-                .background(Color(0xFF101318), RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp))
+                .background(Color(0xFF101318), RoundedCornerShape(topStart = presetCorner(24.dp), bottomStart = presetCorner(24.dp)))
                 .padding(32.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -332,6 +332,52 @@ fun CategoryScreen(
                 Spacer(Modifier.height(16.dp))
             }
 
+            if (UiPresetState.config.preset == UiPreset.OTAKU_GRID) {
+                // Otaku Grid: prominent top filter chips. Sub/Dub map
+                // onto the existing subtitle/audio filter state; the
+                // full Filter panel stays available as before.
+                val subActive = filterState.subtitle != "All"
+                val dubActive = filterState.audio != "All"
+                LazyRow(
+                    userScrollEnabled = false,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    item {
+                        PlayerButton("All", accent, selected = !subActive && !dubActive) {
+                            state.filter = filterState.copy(audio = "All", subtitle = "All")
+                        }
+                    }
+                    item {
+                        PlayerButton("Sub", accent, selected = subActive) {
+                            val options = CatalogFilters.subtitleLanguages(allItems.orEmpty())
+                            val next = options.firstOrNull { it != "All" } ?: "All"
+                            state.filter = filterState.copy(
+                                subtitle = if (subActive) "All" else next,
+                            )
+                        }
+                    }
+                    item {
+                        PlayerButton("Dub", accent, selected = dubActive) {
+                            val options = CatalogFilters.audioLanguages(allItems.orEmpty())
+                            val next = options.firstOrNull {
+                                it.equals("Bengali", true) || it.equals("Hindi", true)
+                            } ?: options.firstOrNull { it != "All" } ?: "All"
+                            state.filter = filterState.copy(
+                                audio = if (dubActive) "All" else next,
+                            )
+                        }
+                    }
+                    items(CatalogFilters.genres(allItems.orEmpty()).filter { it != "All" }.take(8), key = { "genre:$it" }) { genre ->
+                        PlayerButton(genre, accent, selected = filterState.genre == genre) {
+                            state.filter = filterState.copy(
+                                genre = if (filterState.genre == genre) "All" else genre,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+
             when {
                 loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = accent)
@@ -359,7 +405,17 @@ fun CategoryScreen(
                     }
                 }
                 else -> LazyVerticalGrid(userScrollEnabled = false, 
-                    columns = GridCells.Fixed(layout.gridColumns),
+                    columns = GridCells.Fixed(
+                        when (UiPresetState.config.preset) {
+                            // Airy landscape cards need fewer columns;
+                            // compact Otaku posters pack 5-6+ across.
+                            UiPreset.AMBIENT_GLASS ->
+                                (layout.gridColumns - 2).coerceAtLeast(3)
+                            UiPreset.OTAKU_GRID ->
+                                (layout.gridColumns + 1).coerceAtLeast(5)
+                            UiPreset.CINEMA_DARK -> layout.gridColumns
+                        }
+                    ),
                     state = state.gridState,
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                     verticalArrangement = Arrangement.spacedBy(22.dp),

@@ -22,7 +22,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 
 @Composable
-fun TvSettingsScreen(accent: Color, store: Store, onAccentChange: (Color) -> Unit) {
+fun TvSettingsScreen(accent: Color, store: Store, preset: UiPreset, onPresetChange: (UiPreset) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var autoNext by remember { mutableStateOf(store.autoNext) }
@@ -53,6 +53,23 @@ fun TvSettingsScreen(accent: Color, store: Store, onAccentChange: (Color) -> Uni
         item {
             Text("Settings", color = Color.White, fontSize = layout.titleSize, fontWeight = FontWeight.Black)
             Spacer(Modifier.height(18.dp))
+            Text("Interface & Theme", color = accent, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Changes the layout and theme together. Applies instantly and is saved.",
+                color = Muted, fontSize = 15.sp,
+            )
+            Spacer(Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                UiPresets.all.forEach { cfg ->
+                    PresetPreviewCard(
+                        cfg = cfg,
+                        active = cfg.preset == preset,
+                        modifier = Modifier.weight(1f),
+                    ) { onPresetChange(cfg.preset) }
+                }
+            }
+            Spacer(Modifier.height(22.dp))
             Text("Playback", color = accent, fontSize = 20.sp, fontWeight = FontWeight.Bold)
         }
         item {
@@ -120,13 +137,6 @@ fun TvSettingsScreen(accent: Color, store: Store, onAccentChange: (Color) -> Uni
             }
         }
         item {
-            TvSettingRow("Accent colour", if (accent == Amber) "Amber" else "Teal", accent) {
-                val nextAccent = if (accent == Amber) Teal else Amber
-                store.accentAmber = nextAccent == Amber
-                onAccentChange(nextAccent)
-            }
-        }
-        item {
             TvSettingRow("Clear watch history", "Clear", accent) { store.clearHistory() }
         }
         item {
@@ -175,8 +185,8 @@ private fun TvSettingRow(title: String, value: String, accent: Color, onClick: (
     var focused by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth(0.82f)
-            .background(if (focused) accent.copy(alpha = 0.22f) else Panel, RoundedCornerShape(14.dp))
-            .border(if (focused) 2.dp else 0.dp, accent, RoundedCornerShape(14.dp))
+            .background(if (focused) accent.copy(alpha = 0.22f) else Panel, RoundedCornerShape(presetCorner(14.dp)))
+            .border(if (focused) 2.dp else 0.dp, accent, RoundedCornerShape(presetCorner(14.dp)))
             .onFocusChanged { focused = it.isFocused }
             .focusable().clickable { onClick() }
             .padding(horizontal = 22.dp, vertical = 18.dp),
@@ -184,5 +194,124 @@ private fun TvSettingRow(title: String, value: String, accent: Color, onClick: (
     ) {
         Text(title, color = Color.White, fontSize = 18.sp, modifier = Modifier.weight(1f))
         Text(value, color = accent, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+/**
+ * One Interface & Theme preset preview: miniature layout schematic
+ * (nav position + card style), colour swatches, name, description
+ * and an Active badge. D-pad focusable; selecting applies the
+ * preset immediately (persisted by the caller via Store).
+ */
+@Composable
+private fun PresetPreviewCard(
+    cfg: UiPresetConfig,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    Column(
+        modifier
+            .background(cfg.background, RoundedCornerShape(presetCorner(16.dp)))
+            .border(
+                if (focused) 3.dp else if (active) 2.dp else 1.dp,
+                if (focused || active) cfg.accent else Color.White.copy(alpha = 0.18f),
+                RoundedCornerShape(presetCorner(16.dp)),
+            )
+            .onFocusChanged { focused = it.isFocused }
+            .focusable().clickable { onClick() }
+            .padding(16.dp),
+    ) {
+        // Miniature layout schematic.
+        Box(
+            Modifier.fillMaxWidth().height(92.dp)
+                .background(cfg.surface, RoundedCornerShape(presetCorner(10.dp)))
+                .padding(8.dp),
+        ) {
+            when (cfg.navStyle) {
+                TvNavStyle.FLOATING_TOP_PILL -> Column {
+                    Row(
+                        Modifier.align(Alignment.CenterHorizontally)
+                            .background(Color.White.copy(alpha = 0.10f), RoundedCornerShape(50))
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        repeat(4) {
+                            Box(Modifier.size(16.dp, 6.dp).background(
+                                if (it == 0) cfg.accent else cfg.textSecondary,
+                                RoundedCornerShape(50),
+                            ))
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        repeat(3) {
+                            Box(Modifier.weight(1f).height(34.dp).background(
+                                Color.White.copy(alpha = 0.10f),
+                                RoundedCornerShape(presetCorner(12.dp)),
+                            ))
+                        }
+                    }
+                }
+                else -> Row {
+                    Column(
+                        Modifier.width(if (cfg.navStyle == TvNavStyle.ICON_ONLY_LEFT_RAIL) 14.dp else 30.dp)
+                            .fillMaxHeight()
+                            .background(Color.White.copy(alpha = 0.08f), RoundedCornerShape(presetCorner(8.dp)))
+                            .padding(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        repeat(5) {
+                            Box(Modifier.fillMaxWidth().height(6.dp).background(
+                                if (it == 0) cfg.accent else cfg.textSecondary,
+                                RoundedCornerShape(presetCorner(4.dp)),
+                            ))
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(Modifier.fillMaxWidth().height(30.dp).background(
+                            cfg.accent.copy(alpha = 0.35f),
+                            RoundedCornerShape(presetCorner(8.dp)),
+                        ))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            repeat(if (cfg.preset == UiPreset.OTAKU_GRID) 5 else 4) {
+                                Box(Modifier.weight(1f).height(30.dp).background(
+                                    Color.White.copy(alpha = 0.10f),
+                                    RoundedCornerShape(presetCorner(8.dp)),
+                                ))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(cfg.displayName, color = cfg.textPrimary, fontSize = 19.sp,
+                fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            if (active) {
+                Text(
+                    "Active", color = Color.Black, fontSize = 12.sp,
+                    fontWeight = FontWeight.Black,
+                    modifier = Modifier.background(cfg.accent, RoundedCornerShape(50))
+                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(cfg.description, color = cfg.textSecondary, fontSize = 13.sp, minLines = 2)
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(cfg.background, cfg.surface, cfg.accent, cfg.secondaryAccent, cfg.textPrimary)
+                .forEach { swatch ->
+                    Box(
+                        Modifier.size(20.dp)
+                            .background(swatch, RoundedCornerShape(presetCorner(6.dp)))
+                            .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(presetCorner(6.dp))),
+                    )
+                }
+        }
     }
 }

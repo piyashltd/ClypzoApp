@@ -157,8 +157,8 @@ fun TvSearchScreen(accent: Color, state: SearchBrowseState, onOpen: (ContentSumm
             Text("Search", color = Color.White, fontSize = layout.titleSize, fontWeight = FontWeight.Black)
             Spacer(Modifier.height(18.dp))
             Box(
-                Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(14.dp))
-                    .border(2.dp, accent, RoundedCornerShape(14.dp)).padding(18.dp),
+                Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(presetCorner(14.dp)))
+                    .border(2.dp, accent, RoundedCornerShape(presetCorner(14.dp))).padding(18.dp),
             ) {
                 Text(
                     query.ifBlank { "Type a title..." },
@@ -288,7 +288,7 @@ private fun SearchKey(
     var focused by remember { mutableStateOf(false) }
     Box(
         modifier.width(if (wide) 132.dp else 52.dp).height(52.dp)
-            .background(if (focused) accent else Panel, RoundedCornerShape(10.dp))
+            .background(if (focused) accent else Panel, RoundedCornerShape(presetCorner(10.dp)))
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
             .focusable().clickable { onClick() },
         contentAlignment = Alignment.Center,

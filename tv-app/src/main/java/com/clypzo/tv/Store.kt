@@ -25,6 +25,10 @@ class Store(context: Context) {
     var accentAmber: Boolean
         get() = prefs.getBoolean("accent_amber", true)
         set(v) = prefs.edit().putBoolean("accent_amber", v).apply()
+    /** Selected interface & theme preset; survives restarts. */
+    var uiPreset: UiPreset
+        get() = UiPresets.fromStored(prefs.getString("ui_preset", null))
+        set(v) = prefs.edit().putString("ui_preset", v.name).apply()
     var defaultQuality: String
         get() = prefs.getString("default_quality", "Auto") ?: "Auto"
         set(v) = prefs.edit().putString("default_quality", v).apply()
