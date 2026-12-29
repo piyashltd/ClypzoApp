@@ -68,6 +68,19 @@ private fun ClypzoTvApp() {
     val store = remember { Store(context) }
     var accent by remember { mutableStateOf(if (store.accentAmber) Amber else Teal) }
     var screen by remember { mutableStateOf(Screen.Home) }
+    // JSON-configurable sections/Home rows/OTT: bundled or last cached
+    // remote copy first, then refreshed from GitHub in the background
+    // so the owner can change them without an app update.
+    var config by remember { mutableStateOf(TvConfigLoader.initial(context)) }
+    LaunchedEffect(Unit) {
+        TvConfigLoader.fetchRemote(context)?.let { remote ->
+            if (remote.signature != config.signature) config = remote
+        }
+    }
+    // Hoisted browse cache: tab/section/filter/scroll/focus survive
+    // Detail, Player and See All, so Back returns with no refetch.
+    val browse = remember { BrowseCache() }
+    var seeAll by remember { mutableStateOf<SeeAllRequest?>(null) }
     var detail by remember { mutableStateOf<ContentDetail?>(null) }
     var playRequest by remember { mutableStateOf<PlayRequest?>(null) }
     var loadingDetail by remember { mutableStateOf(false) }
@@ -95,7 +108,8 @@ private fun ClypzoTvApp() {
     }
 
     BackHandler(enabled = playRequest == null && detail != null) { detail = null }
-    BackHandler(enabled = playRequest == null && detail == null && screen != Screen.Home) { screen = Screen.Home }
+    BackHandler(enabled = playRequest == null && detail == null && seeAll != null) { seeAll = null }
+    BackHandler(enabled = playRequest == null && detail == null && seeAll == null && screen != Screen.Home) { screen = Screen.Home }
 
     Box(Modifier.fillMaxSize().background(Bg)) {
         when {
@@ -123,6 +137,7 @@ private fun ClypzoTvApp() {
                         if (next != null) play(req.detail, next) else playRequest = null
                     },
                     onBack = { playRequest = null },
+                    onPlayEpisode = { ep -> play(req.detail, ep) },
                 )
             }
             detail != null -> DetailScreen(
@@ -132,16 +147,44 @@ private fun ClypzoTvApp() {
                 onBack = { detail = null },
             )
             else -> Row(Modifier.fillMaxSize()) {
-                SideMenu(screen, accent) { screen = it }
+                SideMenu(screen, accent) { screen = it; seeAll = null }
                 Box(Modifier.weight(1f).fillMaxHeight()) {
-                    when (screen) {
-                        Screen.Home -> HomeScreen(accent, store, onOpen = ::openDetail)
-                        Screen.Drama -> CategoryScreen("Drama", "drama", accent, onOpen = ::openDetail)
-                        Screen.Series -> CategoryScreen("Series", "series", accent, onOpen = ::openDetail)
-                        Screen.Movies -> CategoryScreen("Movies", "movies", accent, onOpen = ::openDetail)
-                        Screen.Anime -> CategoryScreen("Anime", "anime", accent, onOpen = ::openDetail)
-                        Screen.Search -> TvSearchScreen(accent, onOpen = ::openDetail)
-                        Screen.Watchlist -> TvWatchlistScreen(accent, store, onOpen = ::openDetail)
+                    val seeAllRequest = seeAll
+                    if (seeAllRequest != null) {
+                        CategoryScreen(
+                            title = seeAllRequest.title,
+                            type = seeAllRequest.type,
+                            sections = listOf(seeAllRequest.section),
+                            state = browse.seeAll(seeAllRequest.key),
+                            accent = accent,
+                            onOpen = ::openDetail,
+                            fixedSection = seeAllRequest.section,
+                            onBack = { seeAll = null },
+                        )
+                    } else when (screen) {
+                        Screen.Home -> HomeScreen(
+                            accent, store, config, browse.home,
+                            onOpen = ::openDetail,
+                            onSeeAll = { seeAll = it },
+                        )
+                        Screen.Drama -> CategoryScreen(
+                            "Drama", "drama", config.sectionsFor("drama"),
+                            browse.tab("drama"), accent, onOpen = ::openDetail,
+                        )
+                        Screen.Series -> CategoryScreen(
+                            "Series", "series", config.sectionsFor("series"),
+                            browse.tab("series"), accent, onOpen = ::openDetail,
+                        )
+                        Screen.Movies -> CategoryScreen(
+                            "Movies", "movies", config.sectionsFor("movies"),
+                            browse.tab("movies"), accent, onOpen = ::openDetail,
+                        )
+                        Screen.Anime -> CategoryScreen(
+                            "Anime", "anime", config.sectionsFor("anime"),
+                            browse.tab("anime"), accent, onOpen = ::openDetail,
+                        )
+                        Screen.Search -> TvSearchScreen(accent, browse.search, onOpen = ::openDetail)
+                        Screen.Watchlist -> TvWatchlistScreen(accent, store, browse.watchlist, onOpen = ::openDetail)
                         Screen.Settings -> TvSettingsScreen(accent, store) { accent = it }
                     }
                 }
@@ -204,38 +247,61 @@ private fun MenuItem(label: String, selected: Boolean, accent: Color, onClick: (
     }
 }
 
-private data class RowData(val title: String, val items: List<ContentSummary>)
-
+/**
+ * Home rows come from the JSON config (`homeRows`): Continue Watching,
+ * Browse by OTT, then Latest Movies / Drama / Series / Anime and
+ * Bangla Dubbed by default -- title, order and enabled are all
+ * editable without an app update. Every data row is horizontal with
+ * a See All button. [state] is hoisted to the app root, so Back from
+ * Detail/Player/See All restores rows, hero, scroll and focus with
+ * no refetch (rows refetch only when the config JSON changes).
+ */
 @Composable
-private fun HomeScreen(accent: Color, store: Store, onOpen: (ContentSummary) -> Unit) {
-    var rows by remember { mutableStateOf<List<RowData>>(emptyList()) }
-    var hero by remember { mutableStateOf<ContentSummary?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    var loadError by remember { mutableStateOf<String?>(null) }
-    var reload by remember { mutableIntStateOf(0) }
-
-    LaunchedEffect(reload) {
-        loading = true; loadError = null
+private fun HomeScreen(
+    accent: Color,
+    store: Store,
+    config: TvConfig,
+    state: HomeBrowseState,
+    onOpen: (ContentSummary) -> Unit,
+    onSeeAll: (SeeAllRequest) -> Unit,
+) {
+    LaunchedEffect(config.signature, state.reloadTick) {
+        if (state.loaded && state.configSignature == config.signature) return@LaunchedEffect
+        state.loading = true
+        state.error = null
         runCatching {
-            val trending = ApiClient.trending(16)
-            val latest = ApiClient.contents(limit = 24)
-            val bangla = runCatching { ApiClient.contents(filter = "bangla-dubbed", limit = 24) }.getOrDefault(emptyList())
-            val drama = ApiClient.contents(type = "drama", limit = 24)
-            val series = ApiClient.contents(type = "series", limit = 24)
-            val movies = ApiClient.contents(type = "movies", limit = 24)
-            val anime = runCatching { ApiClient.contents(type = "anime", limit = 24) }.getOrDefault(emptyList())
-            listOf(
-                RowData("Trending Now", trending.first),
-                RowData("Latest Added", latest),
-                RowData("Bangla Dubbed", bangla),
-                RowData("Drama", drama),
-                RowData("Series", series),
-                RowData("Movies", movies),
-                RowData("Anime", anime),
-            ).filter { it.items.isNotEmpty() }
-        }.onSuccess { rows = it; hero = it.firstOrNull()?.items?.firstOrNull() }
-            .onFailure { loadError = it.message ?: "Could not load the catalog" }
-        loading = false
+            config.enabledHomeRows.filter { it.isDataRow }.map { row ->
+                val items = runCatching {
+                    when (row.kind) {
+                        "trending" -> ApiClient.trending(row.limit).first
+                        "latest" -> ApiClient.rowContents(null, row.tags, row.filter, row.limit)
+                        else -> ApiClient.rowContents(
+                            row.type.ifBlank { null }, row.tags, row.filter, row.limit,
+                        )
+                    }
+                }.getOrDefault(emptyList())
+                HomeRowData(row, items)
+            }.filter { it.items.isNotEmpty() }
+        }.onSuccess { rows ->
+            state.rows = rows
+            if (state.hero == null) {
+                state.hero = rows.firstOrNull()?.items?.firstOrNull()
+            }
+            state.loaded = true
+            state.configSignature = config.signature
+        }.onFailure {
+            state.error = it.message ?: "Could not load the catalog"
+        }
+        state.loading = false
+    }
+
+    val hero = state.hero
+    val restoreCardFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        if (state.focusedKey != null) {
+            kotlinx.coroutines.delay(80)
+            runCatching { restoreCardFocus.requestFocus() }
+        }
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -256,20 +322,21 @@ private fun HomeScreen(accent: Color, store: Store, onOpen: (ContentSummary) -> 
             )
         }
         when {
-            loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            state.loading && !state.loaded -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = accent)
             }
-            loadError != null -> Column(
+            state.error != null && !state.loaded -> Column(
                 Modifier.fillMaxSize().padding(56.dp),
                 verticalArrangement = Arrangement.Center,
             ) {
                 Text("Something went wrong", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-                Text(loadError!!, color = Muted, fontSize = 17.sp)
+                Text(state.error.orEmpty(), color = Muted, fontSize = 17.sp)
                 Spacer(Modifier.height(20.dp))
-                PlayerButton("Retry", accent) { reload++ }
+                PlayerButton("Retry", accent) { state.reloadTick++ }
             }
             else -> LazyColumn(
                 Modifier.fillMaxSize(),
+                state = state.listState,
                 contentPadding = PaddingValues(start = 42.dp, top = 42.dp, bottom = 48.dp),
                 verticalArrangement = Arrangement.spacedBy(26.dp),
             ) {
@@ -290,30 +357,85 @@ private fun HomeScreen(accent: Color, store: Store, onOpen: (ContentSummary) -> 
                     }
                 }
                 val progress = store.progress()
-                if (progress.isNotEmpty()) {
-                    item {
-                        Column {
-                            Text("Continue Watching", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.height(12.dp))
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(end = 42.dp)) {
-                                items(progress) { p ->
-                                    ContinueCard(p, accent) {
-                                        onOpen(
-                                            ContentSummary(p.title, p.id, null, p.type, p.poster, p.backdrop, 0.0, "", "", emptyList(), "", emptyList())
-                                        )
+                items(config.enabledHomeRows, key = { it.id }) { row ->
+                    when (row.kind) {
+                        "continue" -> if (progress.isNotEmpty()) {
+                            Column {
+                                Text(row.title, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(12.dp))
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(end = 42.dp)) {
+                                    items(progress, key = { it.type + ":" + it.id }) { p ->
+                                        ContinueCard(p, accent) {
+                                            onOpen(
+                                                ContentSummary(p.title, p.id, null, p.type, p.poster, p.backdrop, 0.0, "", "", emptyList(), "", emptyList())
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                }
-                items(rows) { row ->
-                    Column {
-                        Text(row.title, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(12.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(end = 42.dp)) {
-                            items(row.items) { item ->
-                                PosterCard(item, accent, onFocused = { hero = item }) { onOpen(item) }
+                        "ott" -> if (config.enabledOtt.isNotEmpty()) {
+                            Column {
+                                Text(row.title, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(12.dp))
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(end = 42.dp)) {
+                                    items(config.enabledOtt, key = { it.name }) { ott ->
+                                        OttCard(ott, accent) {
+                                            val section = ott.asSection()
+                                            onSeeAll(
+                                                SeeAllRequest(
+                                                    key = section.cacheKey(null),
+                                                    title = ott.name,
+                                                    type = null,
+                                                    section = section,
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        else -> {
+                            val data = state.rows.firstOrNull { it.config.id == row.id }
+                            if (data != null && data.items.isNotEmpty()) {
+                                Column {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(end = 42.dp),
+                                    ) {
+                                        Text(
+                                            row.title, color = Color.White, fontSize = 24.sp,
+                                            fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
+                                        )
+                                        PlayerButton("See All", accent) {
+                                            val section = row.asSection()
+                                            onSeeAll(
+                                                SeeAllRequest(
+                                                    key = section.cacheKey(row.type.ifBlank { null }),
+                                                    title = row.title,
+                                                    type = row.type.ifBlank { null },
+                                                    section = section,
+                                                )
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(12.dp))
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(end = 42.dp)) {
+                                        items(data.items, key = { it.type + ":" + it.id }) { item ->
+                                            val key = item.type + ":" + item.id
+                                            PosterCard(
+                                                item, accent,
+                                                modifier = if (key == state.focusedKey) {
+                                                    Modifier.focusRequester(restoreCardFocus)
+                                                } else Modifier,
+                                                onFocused = {
+                                                    state.hero = item
+                                                    state.focusedKey = key
+                                                },
+                                            ) { onOpen(item) }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -323,11 +445,48 @@ private fun HomeScreen(accent: Color, store: Store, onOpen: (ContentSummary) -> 
     }
 }
 
+/** One Browse-by-OTT platform tile: logo image when configured, else name. */
 @Composable
-internal fun PosterCard(item: ContentSummary, accent: Color, onFocused: () -> Unit = {}, onClick: () -> Unit) {
+private fun OttCard(ott: OttConfig, accent: Color, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        Modifier.width(190.dp).height(108.dp)
+            .scale(if (focused) 1.05f else 1f)
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (focused) accent else Panel)
+            .border(if (focused) 3.dp else 0.dp, Color.White, RoundedCornerShape(16.dp))
+            .onFocusChanged { focused = it.isFocused }
+            .focusable().clickable { onClick() }
+            .padding(16.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (ott.logo.isNotBlank()) {
+            AsyncImage(
+                model = ott.logo, contentDescription = ott.name,
+                modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
+            )
+        } else {
+            Text(
+                ott.name,
+                color = if (focused) Color.Black else Color.White,
+                fontSize = 21.sp, fontWeight = FontWeight.Black,
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun PosterCard(
+    item: ContentSummary,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onFocused: () -> Unit = {},
+    onClick: () -> Unit,
+) {
     var focused by remember { mutableStateOf(false) }
     Column(
-        Modifier.width(154.dp)
+        modifier.width(154.dp)
             .scale(if (focused) 1.06f else 1f)
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
             .focusable().clickable { onClick() },
@@ -337,14 +496,8 @@ internal fun PosterCard(item: ContentSummary, accent: Color, onFocused: () -> Un
                 .background(Color(0xFF1A1E25))
                 .border(if (focused) 3.dp else 0.dp, accent, RoundedCornerShape(14.dp)),
         ) {
+            // No poster quality badge anywhere.
             AsyncImage(item.poster, contentDescription = item.title, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            if (item.quality.isNotBlank()) {
-                Text(
-                    item.quality, color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
-                        .background(accent, RoundedCornerShape(6.dp)).padding(horizontal = 7.dp, vertical = 3.dp),
-                )
-            }
         }
         Spacer(Modifier.height(8.dp))
         Text(item.title, color = if (focused) accent else Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -460,7 +613,7 @@ private fun DetailScreen(
                         val episodes = detail.episodesOf(season).sortedByDescending { it.number }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             items(episodes) { ep ->
-                                EpisodeButton(ep, accent) { onPlay(ep) }
+                                EpisodeButton(ep, summary.title, accent) { onPlay(ep) }
                             }
                         }
                     }
@@ -508,7 +661,7 @@ private fun DetailScreen(
 }
 
 @Composable
-private fun EpisodeButton(episode: Episode, accent: Color, onClick: () -> Unit) {
+private fun EpisodeButton(episode: Episode, showTitle: String, accent: Color, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     Column(
         Modifier.width(190.dp)
@@ -518,13 +671,17 @@ private fun EpisodeButton(episode: Episode, accent: Color, onClick: () -> Unit) 
             .focusable().clickable { onClick() }
             .padding(16.dp),
     ) {
+        // Uniform episode card: Episode X / Show Name S0X / Duration.
         Text("Episode ${episode.number}", color = if (focused) Color.Black else Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-        if (episode.title.isNotBlank()) {
-            Text(episode.title, color = if (focused) Color.Black.copy(alpha = 0.75f) else Muted, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
-        if (episode.duration.isNotBlank()) {
-            Text(episode.duration, color = if (focused) Color.Black else accent, fontSize = 12.sp)
-        }
+        Text(
+            "$showTitle S${episode.season.toString().padStart(2, '0')}",
+            color = if (focused) Color.Black.copy(alpha = 0.75f) else Muted,
+            fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            episode.duration.ifBlank { "—" },
+            color = if (focused) Color.Black else accent, fontSize = 12.sp,
+        )
     }
 }
 
@@ -532,7 +689,6 @@ internal fun metaLine(item: ContentSummary): String {
     val parts = mutableListOf<String>()
     if (item.year.isNotBlank()) parts += item.year
     if (item.rating > 0) parts += "★ %.1f".format(item.rating)
-    if (item.quality.isNotBlank()) parts += item.quality
     parts += item.type.replaceFirstChar { it.uppercase() }
     if (item.languages.isNotEmpty()) parts += item.languages.take(3).joinToString(", ")
     return parts.joinToString("  •  ")

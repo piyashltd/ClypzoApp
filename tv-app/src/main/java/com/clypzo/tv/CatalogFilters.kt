@@ -8,18 +8,21 @@ enum class CatalogSort(val label: String) {
     TitleAZ("Title: A-Z"),
 }
 
+/**
+ * Local (client-side) filters applied from the single Filter panel:
+ * audio, subtitles, genre, year, minimum rating and sort. There is
+ * deliberately no quality filter and no poster quality badge.
+ */
 data class CatalogFilterState(
     val genre: String = "All",
     val audio: String = "All",
     val subtitle: String = "All",
     val year: String = "All",
-    val quality: String = "All",
-    val status: String = "All",
     val minRating: Double = 0.0,
     val sort: CatalogSort = CatalogSort.Latest,
 ) {
     val activeCount: Int
-        get() = listOf(genre, audio, subtitle, year, quality, status).count { it != "All" } +
+        get() = listOf(genre, audio, subtitle, year).count { it != "All" } +
             if (minRating > 0) 1 else 0
 }
 
@@ -42,20 +45,12 @@ object CatalogFilters {
         listOf("All") + items.map { it.year }.filter { it.length == 4 }
             .distinct().sortedDescending()
 
-    fun qualities(items: List<ContentSummary>): List<String> =
-        options(items.map { it.quality })
-
-    fun statuses(items: List<ContentSummary>): List<String> =
-        options(items.map { it.status })
-
     fun apply(items: List<ContentSummary>, state: CatalogFilterState): List<ContentSummary> {
         val filtered = items.filter { item ->
             (state.genre == "All" || item.genres.any { it.equals(state.genre, true) }) &&
                 (state.audio == "All" || item.languages.any { it.equals(state.audio, true) }) &&
                 (state.subtitle == "All" || item.subtitles.any { it.equals(state.subtitle, true) }) &&
                 (state.year == "All" || item.year == state.year) &&
-                (state.quality == "All" || item.quality.equals(state.quality, true)) &&
-                (state.status == "All" || item.status.equals(state.status, true)) &&
                 item.rating >= state.minRating
         }
         return when (state.sort) {

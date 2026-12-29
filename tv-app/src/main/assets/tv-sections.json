@@ -1,0 +1,426 @@
+{
+  "version": 1,
+  "_comment": "Edit this file on GitHub (main branch) to change Clypzo TV sections, Home rows and OTT platforms without an app update. title = label shown, tags = catalog tag ids (a title matching ANY listed tag is included), filter = special server filter (bangla-dubbed = only bangla-dub/bangla-dubbed tags; bangla-movies = Bangla-audio movies), order = sort order (lower first), enabled = false hides it. OTT logo = image URL (blank shows the name tile).",
+  "tabs": {
+    "drama": [
+      {
+        "id": "all",
+        "title": "All",
+        "tags": [],
+        "order": 1,
+        "enabled": true
+      },
+      {
+        "id": "korean-drama",
+        "title": "Korean Drama",
+        "tags": [
+          "k-drama"
+        ],
+        "order": 2,
+        "enabled": true
+      },
+      {
+        "id": "chinese-drama",
+        "title": "Chinese Drama",
+        "tags": [
+          "c-drama"
+        ],
+        "order": 3,
+        "enabled": true
+      },
+      {
+        "id": "japanese-drama",
+        "title": "Japanese Drama",
+        "tags": [
+          "j-drama",
+          "japanese-drama"
+        ],
+        "order": 4,
+        "enabled": true
+      },
+      {
+        "id": "turkish-drama",
+        "title": "Turkish Drama",
+        "tags": [
+          "turkish"
+        ],
+        "order": 5,
+        "enabled": true
+      },
+      {
+        "id": "bengali-drama",
+        "title": "Bengali Drama",
+        "tags": [
+          "bangla"
+        ],
+        "order": 6,
+        "enabled": true
+      },
+      {
+        "id": "hindi-dubbed",
+        "title": "Hindi Dubbed",
+        "tags": [
+          "hindi-dubbed"
+        ],
+        "order": 7,
+        "enabled": true
+      },
+      {
+        "id": "bangla-dubbed",
+        "title": "Bangla Dubbed",
+        "tags": [],
+        "order": 8,
+        "enabled": true,
+        "filter": "bangla-dubbed"
+      }
+    ],
+    "series": [
+      {
+        "id": "all",
+        "title": "All",
+        "tags": [],
+        "order": 1,
+        "enabled": true
+      },
+      {
+        "id": "south-indian",
+        "title": "South Indian Series",
+        "tags": [
+          "south-indian"
+        ],
+        "order": 2,
+        "enabled": true
+      },
+      {
+        "id": "netflix",
+        "title": "Netflix Originals",
+        "tags": [
+          "netflix"
+        ],
+        "order": 3,
+        "enabled": true
+      },
+      {
+        "id": "hindi-dubbed",
+        "title": "Hindi Dubbed",
+        "tags": [
+          "hindi-dubbed"
+        ],
+        "order": 4,
+        "enabled": true
+      },
+      {
+        "id": "bangla",
+        "title": "Bangla Series & Natok",
+        "tags": [
+          "bangla"
+        ],
+        "order": 5,
+        "enabled": true
+      },
+      {
+        "id": "bangla-dubbed",
+        "title": "Bangla Dubbed",
+        "tags": [],
+        "order": 6,
+        "enabled": true,
+        "filter": "bangla-dubbed"
+      },
+      {
+        "id": "ongoing",
+        "title": "Ongoing Series",
+        "tags": [
+          "ongoing"
+        ],
+        "order": 7,
+        "enabled": true
+      }
+    ],
+    "movies": [
+      {
+        "id": "all",
+        "title": "All",
+        "tags": [],
+        "order": 1,
+        "enabled": true
+      },
+      {
+        "id": "bengali-movies",
+        "title": "Bengali Movies",
+        "tags": [],
+        "order": 2,
+        "enabled": true,
+        "filter": "bangla-movies"
+      },
+      {
+        "id": "bangla-dubbed",
+        "title": "Bangla Dubbed",
+        "tags": [],
+        "order": 3,
+        "enabled": true,
+        "filter": "bangla-dubbed"
+      },
+      {
+        "id": "bollywood",
+        "title": "Bollywood",
+        "tags": [
+          "bollywood"
+        ],
+        "order": 4,
+        "enabled": true
+      },
+      {
+        "id": "south-indian",
+        "title": "South Indian",
+        "tags": [
+          "south-indian"
+        ],
+        "order": 5,
+        "enabled": true
+      },
+      {
+        "id": "hollywood",
+        "title": "Hollywood",
+        "tags": [
+          "hollywood"
+        ],
+        "order": 6,
+        "enabled": true
+      },
+      {
+        "id": "hindi-dubbed",
+        "title": "Hindi Dubbed",
+        "tags": [
+          "hindi-dubbed"
+        ],
+        "order": 7,
+        "enabled": true
+      },
+      {
+        "id": "dual-audio",
+        "title": "Dual Audio",
+        "tags": [
+          "dual-audio"
+        ],
+        "order": 8,
+        "enabled": true
+      }
+    ],
+    "anime": [
+      {
+        "id": "all",
+        "title": "All",
+        "tags": [],
+        "order": 1,
+        "enabled": true
+      },
+      {
+        "id": "hindi-dubbed",
+        "title": "Hindi Dubbed Anime",
+        "tags": [
+          "hindi-dubbed"
+        ],
+        "order": 2,
+        "enabled": true
+      },
+      {
+        "id": "bangla-dubbed",
+        "title": "Bangla Dubbed",
+        "tags": [],
+        "order": 3,
+        "enabled": true,
+        "filter": "bangla-dubbed"
+      },
+      {
+        "id": "sub",
+        "title": "Subbed Anime",
+        "tags": [
+          "sub"
+        ],
+        "order": 4,
+        "enabled": true
+      },
+      {
+        "id": "ongoing",
+        "title": "Ongoing Anime",
+        "tags": [
+          "ongoing"
+        ],
+        "order": 5,
+        "enabled": true
+      },
+      {
+        "id": "action",
+        "title": "Action & Shonen",
+        "tags": [
+          "action"
+        ],
+        "order": 6,
+        "enabled": true
+      }
+    ]
+  },
+  "homeRows": [
+    {
+      "id": "continue-watching",
+      "title": "Continue Watching",
+      "kind": "continue",
+      "order": 1,
+      "enabled": true
+    },
+    {
+      "id": "browse-by-ott",
+      "title": "Browse by OTT",
+      "kind": "ott",
+      "order": 2,
+      "enabled": true
+    },
+    {
+      "id": "latest-movies",
+      "title": "Latest Movies",
+      "kind": "type",
+      "type": "movies",
+      "order": 3,
+      "enabled": true,
+      "limit": 20
+    },
+    {
+      "id": "latest-drama",
+      "title": "Latest Drama",
+      "kind": "type",
+      "type": "drama",
+      "order": 4,
+      "enabled": true,
+      "limit": 20
+    },
+    {
+      "id": "latest-series",
+      "title": "Latest Series",
+      "kind": "type",
+      "type": "series",
+      "order": 5,
+      "enabled": true,
+      "limit": 20
+    },
+    {
+      "id": "latest-anime",
+      "title": "Latest Anime",
+      "kind": "type",
+      "type": "anime",
+      "order": 6,
+      "enabled": true,
+      "limit": 20
+    },
+    {
+      "id": "bangla-dubbed",
+      "title": "Bangla Dubbed",
+      "kind": "filter",
+      "filter": "bangla-dubbed",
+      "order": 7,
+      "enabled": true,
+      "limit": 20
+    }
+  ],
+  "ott": [
+    {
+      "name": "Netflix",
+      "tag": "netflix",
+      "logo": "",
+      "order": 1,
+      "enabled": true
+    },
+    {
+      "name": "Prime Video",
+      "tags": [
+        "prime-video",
+        "amazon-prime",
+        "prime"
+      ],
+      "logo": "",
+      "order": 2,
+      "enabled": true
+    },
+    {
+      "name": "Hoichoi",
+      "tag": "hoichoi",
+      "logo": "",
+      "order": 3,
+      "enabled": true
+    },
+    {
+      "name": "Chorki",
+      "tag": "chorki",
+      "logo": "",
+      "order": 4,
+      "enabled": true
+    },
+    {
+      "name": "Bongo",
+      "tag": "bongo",
+      "logo": "",
+      "order": 5,
+      "enabled": true
+    },
+    {
+      "name": "Disney+ Hotstar",
+      "tags": [
+        "hotstar",
+        "disney-hotstar"
+      ],
+      "logo": "",
+      "order": 6,
+      "enabled": true
+    },
+    {
+      "name": "Zee5",
+      "tag": "zee5",
+      "logo": "",
+      "order": 7,
+      "enabled": true
+    },
+    {
+      "name": "SonyLIV",
+      "tags": [
+        "sonyliv",
+        "sony-liv"
+      ],
+      "logo": "",
+      "order": 8,
+      "enabled": true
+    },
+    {
+      "name": "Hulu",
+      "tag": "hulu",
+      "logo": "",
+      "order": 9,
+      "enabled": true
+    },
+    {
+      "name": "Max",
+      "tags": [
+        "hbo-max",
+        "max"
+      ],
+      "logo": "",
+      "order": 10,
+      "enabled": true
+    },
+    {
+      "name": "Apple TV+",
+      "tags": [
+        "apple-tv",
+        "apple-tv-plus"
+      ],
+      "logo": "",
+      "order": 11,
+      "enabled": true
+    },
+    {
+      "name": "Crunchyroll",
+      "tag": "crunchyroll",
+      "logo": "",
+      "order": 12,
+      "enabled": true
+    }
+  ]
+}

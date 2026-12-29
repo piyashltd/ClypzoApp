@@ -64,16 +64,82 @@ object ApiClient {
     }
 
     /** Fetch every page for one section so TV filters can work locally. */
-    suspend fun allContents(type: String? = null, filter: String? = null): List<ContentSummary> {
+    suspend fun allContents(
+        type: String? = null,
+        filter: String? = null,
+        tag: String? = null,
+    ): List<ContentSummary> {
         val all = mutableListOf<ContentSummary>()
         var page = 1
         while (page <= 10) {
-            val batch = contents(type = type, page = page, limit = 100, filter = filter)
+            val batch = contents(type = type, page = page, limit = 100, filter = filter, tag = tag)
             all += batch
             if (batch.size < 100) break
             page++
         }
         return all.distinctBy { it.type + ":" + it.id }
+    }
+
+    /**
+     * Every title for one JSON-configured section: a dedicated server
+     * `filter=` wins; otherwise titles matching ANY of `tags` (one
+     * `tag=` request per tag, merged); no tags/filter = whole type.
+     */
+    suspend fun sectionContents(
+        type: String?,
+        tags: List<String>,
+        filter: String,
+    ): List<ContentSummary> {
+        val items = when {
+            filter.isNotBlank() -> allContents(type = type, filter = filter)
+            tags.isEmpty() -> allContents(type = type)
+            tags.size == 1 -> allContents(type = type, tag = tags.first())
+            else -> tags.flatMap { tag ->
+                runCatching { allContents(type = type, tag = tag) }.getOrDefault(emptyList())
+            }.distinctBy { it.type + ":" + it.id }
+        }
+        return enforceBanglaDubbedRule(filter, items)
+    }
+
+    /** First [limit] titles for one Home row (same matching as sections). */
+    suspend fun rowContents(
+        type: String?,
+        tags: List<String>,
+        filter: String,
+        limit: Int,
+    ): List<ContentSummary> {
+        val items = when {
+            filter.isNotBlank() -> contents(type = type, filter = filter, limit = limit)
+            tags.isEmpty() -> contents(type = type, limit = limit)
+            tags.size == 1 -> contents(type = type, tag = tags.first(), limit = limit)
+            else -> tags.flatMap { tag ->
+                runCatching { contents(type = type, tag = tag, limit = limit) }
+                    .getOrDefault(emptyList())
+            }.distinctBy { it.type + ":" + it.id }.take(limit)
+        }
+        return enforceBanglaDubbedRule(filter, items)
+    }
+
+    /**
+     * Bangla Dubbed means ONLY the `bangla-dub`/`bangla-dubbed` tags --
+     * a Bangla audio track alone never qualifies. The server
+     * `filter=bangla-dubbed` already applies this; when the payload
+     * carries tags we re-check locally so the rule holds even if the
+     * server filter ever loosens. If no item carries a matching tag
+     * (tags absent from the payload) the server result is kept as-is
+     * instead of blanking the section.
+     */
+    private fun enforceBanglaDubbedRule(
+        filter: String,
+        items: List<ContentSummary>,
+    ): List<ContentSummary> {
+        if (!filter.equals("bangla-dubbed", ignoreCase = true)) return items
+        val tagged = items.filter { item ->
+            item.tags.any {
+                it.equals("bangla-dub", true) || it.equals("bangla-dubbed", true)
+            }
+        }
+        return tagged.ifEmpty { items }
     }
 
     suspend fun trending(limit: Int = 12): Pair<List<ContentSummary>, List<ContentSummary>> {

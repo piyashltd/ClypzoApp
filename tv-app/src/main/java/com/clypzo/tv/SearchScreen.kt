@@ -25,18 +25,23 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
 @Composable
-fun TvSearchScreen(accent: Color, onOpen: (ContentSummary) -> Unit) {
-    var query by remember { mutableStateOf("") }
-    var type by remember { mutableStateOf("All") }
-    var genre by remember { mutableStateOf("All") }
-    var sort by remember { mutableStateOf(CatalogSort.Latest) }
-    var results by remember { mutableStateOf<List<ContentSummary>>(emptyList()) }
-    var popular by remember { mutableStateOf<List<ContentSummary>>(emptyList()) }
-    var searching by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+fun TvSearchScreen(accent: Color, state: SearchBrowseState, onOpen: (ContentSummary) -> Unit) {
+    // State is hoisted to the app root: Back from Detail returns to the
+    // same query, filter, results and scroll with no refetch.
+    var query by state::query
+    var type by state::type
+    var genre by state::genre
+    var sort by state::sort
+    var results by state::results
+    var popular by state::popular
+    var searching by state::searching
+    var error by state::error
 
     LaunchedEffect(Unit) {
-        popular = runCatching { ApiClient.trending(24).first }.getOrDefault(emptyList())
+        if (!state.popularLoaded) {
+            popular = runCatching { ApiClient.trending(24).first }.getOrDefault(emptyList())
+            state.popularLoaded = true
+        }
     }
     LaunchedEffect(query, type) {
         if (query.trim().length < 2) {
@@ -44,6 +49,9 @@ fun TvSearchScreen(accent: Color, onOpen: (ContentSummary) -> Unit) {
             searching = false
             error = null
             return@LaunchedEffect
+        }
+        if (state.fetchedQuery == query.trim() && state.fetchedType == type) {
+            return@LaunchedEffect // already have these results cached
         }
         searching = true
         delay(350)
@@ -61,6 +69,8 @@ fun TvSearchScreen(accent: Color, onOpen: (ContentSummary) -> Unit) {
         }.onSuccess {
             results = it
             error = null
+            state.fetchedQuery = query.trim()
+            state.fetchedType = type
         }.onFailure {
             results = emptyList()
             error = it.message ?: "Search failed"
@@ -83,6 +93,7 @@ fun TvSearchScreen(accent: Color, onOpen: (ContentSummary) -> Unit) {
         CatalogFilters.apply(source, CatalogFilterState(genre = genre, sort = sort))
     }
 
+    Box(Modifier.fillMaxSize()) {
     Row(
         Modifier.fillMaxSize().padding(42.dp)
             .onPreviewKeyEvent { event ->
@@ -131,16 +142,18 @@ fun TvSearchScreen(accent: Color, onOpen: (ContentSummary) -> Unit) {
         }
         Spacer(Modifier.width(36.dp))
         Column(Modifier.weight(1f)) {
-            FilterChipRow(
-                "Type",
-                listOf("All", "Drama", "Series", "Movies", "Anime"),
-                type,
-                accent,
-            ) { type = it; genre = "All" }
-            FilterChipRow("Genre", CatalogFilters.genres(source), genre, accent) { genre = it }
-            FilterChipRow("Sort", CatalogSort.entries.map { it.label }, sort.label, accent) { label ->
-                sort = CatalogSort.entries.first { it.label == label }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val active = listOf(type, genre).count { it != "All" }
+                Text(
+                    if (type == "All") "All types" else type,
+                    color = Muted, fontSize = 15.sp, modifier = Modifier.weight(1f),
+                )
+                PlayerButton(
+                    if (active > 0) "Filter ($active)" else "Filter",
+                    accent, selected = active > 0,
+                ) { state.panelOpen = true }
             }
+            Spacer(Modifier.height(10.dp))
             Text(
                 when {
                     searching -> "Searching..."
@@ -155,15 +168,38 @@ fun TvSearchScreen(accent: Color, onOpen: (ContentSummary) -> Unit) {
             Spacer(Modifier.height(18.dp))
             LazyVerticalGrid(
                 columns = GridCells.Fixed(4),
+                state = state.gridState,
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalArrangement = Arrangement.spacedBy(22.dp),
                 contentPadding = PaddingValues(bottom = 42.dp),
             ) {
                 gridItems(visible, key = { it.type + ":" + it.id }) { item ->
-                    PosterCard(item, accent) { onOpen(item) }
+                    PosterCard(
+                        item, accent,
+                        onFocused = { state.focusedKey = item.type + ":" + item.id },
+                    ) { onOpen(item) }
                 }
             }
         }
+    }
+    if (state.panelOpen) {
+        FilterPanel(
+            groups = listOf(
+                FilterGroup("Type", listOf("All", "Drama", "Series", "Movies", "Anime"), type) {
+                    type = it; genre = "All"
+                },
+                FilterGroup("Genre", CatalogFilters.genres(source), genre) { genre = it },
+                FilterGroup("Sort", CatalogSort.values().map { it.label }, sort.label) { label ->
+                    sort = CatalogSort.values().first { it.label == label }
+                },
+            ),
+            accent = accent,
+            onClear = if (type != "All" || genre != "All") {
+                { type = "All"; genre = "All" }
+            } else null,
+            onClose = { state.panelOpen = false },
+        )
+    }
     }
 }
 

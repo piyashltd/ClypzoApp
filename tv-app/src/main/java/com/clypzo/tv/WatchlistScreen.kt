@@ -14,11 +14,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 @Composable
-fun TvWatchlistScreen(accent: Color, store: Store, onOpen: (ContentSummary) -> Unit) {
+fun TvWatchlistScreen(
+    accent: Color,
+    store: Store,
+    state: WatchlistBrowseState,
+    onOpen: (ContentSummary) -> Unit,
+) {
+    // Filter/scroll state hoisted to the app root (Back from Detail
+    // restores it); the list itself is local and re-read on entry so
+    // Add/Remove from Detail is reflected.
     var items by remember { mutableStateOf(store.watchlist()) }
-    var type by remember { mutableStateOf("All") }
-    var genre by remember { mutableStateOf("All") }
-    var sort by remember { mutableStateOf(CatalogSort.Latest) }
+    var type by state::type
+    var genre by state::genre
+    var sort by state::sort
     var confirmClear by remember { mutableStateOf(false) }
 
     val typed = items.filter {
@@ -28,6 +36,7 @@ fun TvWatchlistScreen(accent: Color, store: Store, onOpen: (ContentSummary) -> U
         CatalogFilters.apply(typed, CatalogFilterState(genre = genre, sort = sort))
     }
 
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().padding(42.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -35,6 +44,12 @@ fun TvWatchlistScreen(accent: Color, store: Store, onOpen: (ContentSummary) -> U
                 Text("${visible.size} of ${items.size} titles", color = Muted, fontSize = 15.sp)
             }
             if (items.isNotEmpty()) {
+                val active = listOf(type, genre).count { it != "All" }
+                PlayerButton(
+                    if (active > 0) "Filter ($active)" else "Filter",
+                    accent, selected = active > 0,
+                ) { state.panelOpen = true }
+                Spacer(Modifier.width(10.dp))
                 PlayerButton(if (confirmClear) "Tap Again to Clear" else "Clear My List", accent) {
                     if (confirmClear) {
                         store.clearWatchlist()
@@ -52,22 +67,13 @@ fun TvWatchlistScreen(accent: Color, store: Store, onOpen: (ContentSummary) -> U
                 fontSize = 18.sp,
             )
         } else {
-            FilterChipRow(
-                "Type",
-                listOf("All", "Drama", "Series", "Movies", "Anime"),
-                type,
-                accent,
-            ) { type = it; genre = "All" }
-            FilterChipRow("Genre", CatalogFilters.genres(typed), genre, accent) { genre = it }
-            FilterChipRow("Sort", CatalogSort.entries.map { it.label }, sort.label, accent) { label ->
-                sort = CatalogSort.entries.first { it.label == label }
-            }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(4.dp))
             if (visible.isEmpty()) {
                 Text("No titles match these filters.", color = Muted, fontSize = 18.sp)
             } else {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(6),
+                    state = state.gridState,
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                     verticalArrangement = Arrangement.spacedBy(22.dp),
                     contentPadding = PaddingValues(bottom = 42.dp),
@@ -75,7 +81,10 @@ fun TvWatchlistScreen(accent: Color, store: Store, onOpen: (ContentSummary) -> U
                 ) {
                     gridItems(visible, key = { it.type + ":" + it.id }) { item ->
                         Column {
-                            PosterCard(item, accent) { onOpen(item) }
+                            PosterCard(
+                                item, accent,
+                                onFocused = { state.focusedKey = item.type + ":" + item.id },
+                            ) { onOpen(item) }
                             Spacer(Modifier.height(6.dp))
                             PlayerButton("Remove", accent) {
                                 store.toggleWatchlist(item)
@@ -87,4 +96,23 @@ fun TvWatchlistScreen(accent: Color, store: Store, onOpen: (ContentSummary) -> U
             }
         }
     }
+    if (state.panelOpen) {
+        FilterPanel(
+            groups = listOf(
+                FilterGroup("Type", listOf("All", "Drama", "Series", "Movies", "Anime"), type) {
+                    type = it; genre = "All"
+                },
+                FilterGroup("Genre", CatalogFilters.genres(typed), genre) { genre = it },
+                FilterGroup("Sort", CatalogSort.values().map { it.label }, sort.label) { label ->
+                    sort = CatalogSort.values().first { it.label == label }
+                },
+            ),
+            accent = accent,
+            onClear = if (type != "All" || genre != "All") {
+                { type = "All"; genre = "All" }
+            } else null,
+            onClose = { state.panelOpen = false },
+        )
+    }
+}
 }
