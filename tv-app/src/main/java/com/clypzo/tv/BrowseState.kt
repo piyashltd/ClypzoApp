@@ -201,6 +201,8 @@ class HomeBrowseState(
      */
     val rowsById: SnapshotStateMap<String, HomeRowData> = mutableStateMapOf()
     var hero by mutableStateOf<ContentSummary?>(null)
+    /** Idle hero rotation position, kept across Detail/Player Back. */
+    var heroIndex by mutableStateOf(0)
     /** True once every data row for [configSignature] has settled. */
     var loaded by mutableStateOf(false)
     var loading by mutableStateOf(false)

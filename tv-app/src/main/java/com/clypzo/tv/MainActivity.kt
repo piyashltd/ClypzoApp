@@ -6,6 +6,15 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -41,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -152,6 +162,12 @@ private fun ClypzoTvApp() {
     }
 
     BackHandler(enabled = playRequest == null && detail != null) { detail = null }
+    // Responsive density: metrics follow the actual TV window size.
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val layout = remember(maxWidth, maxHeight) {
+        tvLayoutMetrics(maxWidth.value, maxHeight.value)
+    }
+    CompositionLocalProvider(LocalTvLayout provides layout) {
     BackHandler(enabled = playRequest == null && detail == null && seeAll != null) { seeAll = null }
     BackHandler(enabled = playRequest == null && detail == null && seeAll == null && screen != Screen.Home) { screen = Screen.Home }
 
@@ -182,6 +198,10 @@ private fun ClypzoTvApp() {
                     },
                     onBack = { playRequest = null },
                     onPlayEpisode = { ep -> play(req.detail, ep) },
+                    onSubtitleStyleChange = { size, position ->
+                        store.subtitleSize = size
+                        store.subtitlePosition = position
+                    },
                 )
             }
             detail != null -> {
@@ -261,12 +281,16 @@ private fun ClypzoTvApp() {
             }
         }
     }
+    }
+    }
 }
 
 @Composable
 private fun SideMenu(current: Screen, accent: Color, onSelect: (Screen) -> Unit) {
+    val layout = LocalTvLayout.current
     Column(
-        Modifier.width(118.dp).fillMaxHeight().padding(start = 22.dp, top = 24.dp, bottom = 24.dp)
+        Modifier.width(layout.menuWidth).fillMaxHeight()
+            .padding(start = 18.dp, top = 20.dp, bottom = 20.dp)
             .background(Panel, RoundedCornerShape(24.dp)).padding(vertical = 16.dp, horizontal = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -288,9 +312,15 @@ private fun SideMenu(current: Screen, accent: Color, onSelect: (Screen) -> Unit)
 @Composable
 private fun MenuItem(label: String, selected: Boolean, accent: Color, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(if (focused) 1.06f else 1f, tween(160), label = "menuScale")
+    val background by animateColorAsState(
+        if (focused) accent else if (selected) accent.copy(alpha = 0.22f) else Color.Transparent,
+        tween(160), label = "menuBackground",
+    )
     Box(
         Modifier.fillMaxWidth()
-            .background(if (focused) accent else if (selected) accent.copy(alpha = 0.22f) else Color.Transparent, RoundedCornerShape(12.dp))
+            .scale(scale)
+            .background(background, RoundedCornerShape(12.dp))
             .onFocusChanged { focused = it.isFocused }
             .focusable().clickable { onClick() }
             .padding(vertical = 10.dp),
@@ -392,8 +422,30 @@ private fun HomeScreen(
         }
     }
 
+    val layout = LocalTvLayout.current
     val hero = state.hero
     val progress = store.progress()
+    // Idle hero rotation: latest titles cycle with a crossfade while
+    // Home is at the top and focus is on the hero (or nowhere yet).
+    // Browsing any row pauses it -- the focused poster owns the
+    // backdrop -- and scrolling down pauses it too.
+    val heroCandidates = remember(state.rowsById.values.toList()) {
+        val latest = config.enabledHomeRows
+            .filter { it.kind == "latest" || it.kind == "trending" }
+            .flatMap { state.rowsById[it.id]?.items.orEmpty() }
+        latest.distinctBy { it.cardKey() }.take(6)
+    }
+    val heroIdle = (state.focusedKey == null || state.focusedKey!!.startsWith("hero|")) &&
+        state.listState.firstVisibleItemIndex == 0 &&
+        !state.listState.isScrollInProgress
+    LaunchedEffect(heroCandidates, heroIdle) {
+        if (!heroIdle || heroCandidates.size < 2) return@LaunchedEffect
+        while (true) {
+            delay(7_000)
+            state.heroIndex = (state.heroIndex + 1) % heroCandidates.size
+            state.hero = heroCandidates[state.heroIndex]
+        }
+    }
     val restoreCardFocus = remember { FocusRequester() }
     var focusRestored by remember { mutableStateOf(false) }
     // Restore the exact item left from: scroll the column to its row
@@ -454,10 +506,17 @@ private fun HomeScreen(
 
     Box(Modifier.fillMaxSize()) {
         hero?.let { item ->
-            AsyncImage(
-                model = item.backdrop.ifBlank { item.poster }, contentDescription = null,
-                modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
-            )
+            Crossfade(
+                targetState = item,
+                animationSpec = tween(900),
+                label = "heroBackdrop",
+            ) { current ->
+                AsyncImage(
+                    model = current.backdrop.ifBlank { current.poster },
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
+                )
+            }
             Box(
                 Modifier.fillMaxSize().background(
                     Brush.horizontalGradient(listOf(Bg, Bg.copy(alpha = 0.72f), Color.Transparent))
@@ -490,17 +549,41 @@ private fun HomeScreen(
             LazyColumn(
                 Modifier.fillMaxSize(),
                 state = state.listState,
-                contentPadding = PaddingValues(start = 42.dp, top = 42.dp, bottom = 48.dp),
-                verticalArrangement = Arrangement.spacedBy(26.dp),
+                // D-pad focus moves the list; nothing scrolls on its
+                // own (no touch fling, no auto-scroll while idle).
+                userScrollEnabled = false,
+                contentPadding = PaddingValues(
+                    start = layout.pagePadding, top = layout.pagePadding,
+                    bottom = layout.pagePadding,
+                ),
+                verticalArrangement = Arrangement.spacedBy(24.dp),
             ) {
                 item {
                     val item = hero
                     if (item != null) {
-                        Column(Modifier.width(620.dp)) {
+                        Column(Modifier.width(layout.heroTextWidth)) {
                             Text("FEATURED", color = accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                            Text(item.title, color = Color.White, fontSize = 46.sp, lineHeight = 50.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Spacer(Modifier.height(10.dp))
-                            Text(metaLine(item), color = Muted, fontSize = 16.sp)
+                            AnimatedContent(
+                                targetState = item,
+                                transitionSpec = {
+                                    (fadeIn(tween(600)) + slideInVertically(tween(600)) { it / 6 })
+                                        .togetherWith(fadeOut(tween(400)))
+                                },
+                                label = "heroTitle",
+                            ) { current ->
+                                Column {
+                                    Text(
+                                        current.title, color = Color.White,
+                                        fontSize = layout.heroTitleSize,
+                                        lineHeight = layout.heroTitleSize * 1.08f,
+                                        fontWeight = FontWeight.Black, maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.height(layout.heroTitleSize.value.dp * 2.2f),
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                    Text(metaLine(current), color = Muted, fontSize = 16.sp, maxLines = 1)
+                                }
+                            }
                             Spacer(Modifier.height(18.dp))
                             Row {
                                 listOf("hero|play" to "Play", "hero|details" to "Details")
@@ -528,7 +611,7 @@ private fun HomeScreen(
                             }
                         }
                     } else if (state.loading) {
-                        Column(Modifier.width(620.dp)) {
+                        Column(Modifier.width(layout.heroTextWidth)) {
                             Text("CLYPZO TV", color = accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(10.dp))
                             Text("Loading...", color = Muted, fontSize = 20.sp)
@@ -540,20 +623,22 @@ private fun HomeScreen(
                     when (row.kind) {
                         "continue" -> if (progress.isNotEmpty()) {
                             Column {
-                                Text(row.title, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                                Text(row.title, color = Color.White, fontSize = layout.rowTitleSize, fontWeight = FontWeight.Bold)
                                 Spacer(Modifier.height(12.dp))
-                                LazyRow(
+                                LazyRow(userScrollEnabled = false, 
                                     state = state.rowState(row.id),
                                     horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                    contentPadding = PaddingValues(end = 42.dp),
+                                    contentPadding = PaddingValues(end = layout.pagePadding),
                                 ) {
                                     items(progress, key = { it.type + ":" + it.id }) { p ->
                                         val key = FocusKeys.homeContinue(row.id, p.type, p.id)
                                         ContinueCard(
                                             p, accent,
-                                            modifier = if (key == state.focusedKey) {
-                                                Modifier.focusRequester(restoreCardFocus)
-                                            } else Modifier,
+                                            modifier = Modifier.animateItem().then(
+                                                if (key == state.focusedKey) {
+                                                    Modifier.focusRequester(restoreCardFocus)
+                                                } else Modifier
+                                            ),
                                             onFocused = { state.focusedKey = key },
                                         ) {
                                             state.focusedKey = key
@@ -567,20 +652,22 @@ private fun HomeScreen(
                         }
                         "ott" -> if (config.enabledOtt.isNotEmpty()) {
                             Column {
-                                Text(row.title, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                                Text(row.title, color = Color.White, fontSize = layout.rowTitleSize, fontWeight = FontWeight.Bold)
                                 Spacer(Modifier.height(12.dp))
-                                LazyRow(
+                                LazyRow(userScrollEnabled = false, 
                                     state = state.rowState(row.id),
                                     horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                    contentPadding = PaddingValues(end = 42.dp),
+                                    contentPadding = PaddingValues(end = layout.pagePadding),
                                 ) {
                                     items(config.enabledOtt, key = { it.name }) { ott ->
                                         val key = FocusKeys.homeOtt(row.id, ott.name)
                                         OttCard(
                                             ott, accent,
-                                            modifier = if (key == state.focusedKey) {
-                                                Modifier.focusRequester(restoreCardFocus)
-                                            } else Modifier,
+                                            modifier = Modifier.animateItem().then(
+                                                if (key == state.focusedKey) {
+                                                    Modifier.focusRequester(restoreCardFocus)
+                                                } else Modifier
+                                            ),
                                             onFocused = { state.focusedKey = key },
                                         ) {
                                             state.focusedKey = key
@@ -605,12 +692,12 @@ private fun HomeScreen(
                                     // Still loading: placeholder holds the
                                     // row's place until it lands.
                                     Column {
-                                        Text(row.title, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                                        Text(row.title, color = Color.White, fontSize = layout.rowTitleSize, fontWeight = FontWeight.Bold)
                                         Spacer(Modifier.height(12.dp))
-                                        LazyRow(
+                                        LazyRow(userScrollEnabled = false, 
                                             state = state.rowState(row.id),
                                             horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                            contentPadding = PaddingValues(end = 42.dp),
+                                            contentPadding = PaddingValues(end = layout.pagePadding),
                                         ) {
                                             items(5) { PlaceholderCard() }
                                         }
@@ -632,10 +719,10 @@ private fun HomeScreen(
                                     Column {
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.padding(end = 42.dp),
+                                            modifier = Modifier.padding(end = layout.pagePadding),
                                         ) {
                                             Text(
-                                                row.title, color = Color.White, fontSize = 24.sp,
+                                                row.title, color = Color.White, fontSize = layout.rowTitleSize,
                                                 fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
                                             )
                                             val headerKey = FocusKeys.homeSeeAllHeader(row.id)
@@ -659,18 +746,20 @@ private fun HomeScreen(
                                             }
                                         }
                                         Spacer(Modifier.height(12.dp))
-                                        LazyRow(
+                                        LazyRow(userScrollEnabled = false, 
                                             state = state.rowState(row.id),
                                             horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                            contentPadding = PaddingValues(end = 42.dp),
+                                            contentPadding = PaddingValues(end = layout.pagePadding),
                                         ) {
                                             items(data.items, key = { it.type + ":" + it.id }) { item ->
                                                 val key = FocusKeys.homePoster(row.id, item)
                                                 PosterCard(
                                                     item, accent,
-                                                    modifier = if (key == state.focusedKey) {
-                                                        Modifier.focusRequester(restoreCardFocus)
-                                                    } else Modifier,
+                                                    modifier = Modifier.animateItem().then(
+                                                        if (key == state.focusedKey) {
+                                                            Modifier.focusRequester(restoreCardFocus)
+                                                        } else Modifier
+                                                    ),
                                                     onFocused = {
                                                         state.hero = item
                                                         state.focusedKey = key
@@ -708,9 +797,10 @@ private fun HomeScreen(
 /** Grey stand-in while a Home row is still loading. */
 @Composable
 private fun PlaceholderCard() {
-    Column(Modifier.width(154.dp)) {
+    val layout = LocalTvLayout.current
+    Column(Modifier.width(layout.posterWidth)) {
         Box(
-            Modifier.width(154.dp).height(216.dp)
+            Modifier.width(layout.posterWidth).height(layout.posterHeight)
                 .clip(RoundedCornerShape(14.dp)).background(Panel),
         )
         Spacer(Modifier.height(8.dp))
@@ -736,14 +826,17 @@ private fun SeeAllTile(
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
+    val layout = LocalTvLayout.current
+    val scale by animateFloatAsState(if (focused) 1.06f else 1f, tween(170), label = "seeAllScale")
     Column(
-        modifier.width(154.dp)
-            .scale(if (focused) 1.06f else 1f)
+        modifier.width(layout.posterWidth)
+            .scale(scale)
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
             .focusable().clickable { onClick() },
     ) {
         Box(
-            Modifier.width(154.dp).height(216.dp).clip(RoundedCornerShape(14.dp))
+            Modifier.width(layout.posterWidth).height(layout.posterHeight)
+                .clip(RoundedCornerShape(14.dp))
                 .background(if (focused) accent else Panel)
                 .border(if (focused) 3.dp else 0.dp, Color.White, RoundedCornerShape(14.dp)),
             contentAlignment = Alignment.Center,
@@ -781,9 +874,11 @@ private fun OttCard(
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
+    val layout = LocalTvLayout.current
+    val scale by animateFloatAsState(if (focused) 1.05f else 1f, tween(170), label = "ottScale")
     Box(
-        modifier.width(190.dp).height(108.dp)
-            .scale(if (focused) 1.05f else 1f)
+        modifier.width(layout.ottWidth).height(layout.ottHeight)
+            .scale(scale)
             .clip(RoundedCornerShape(16.dp))
             .background(if (focused) accent else Panel)
             .border(if (focused) 3.dp else 0.dp, Color.White, RoundedCornerShape(16.dp))
@@ -813,27 +908,39 @@ internal fun PosterCard(
     item: ContentSummary,
     accent: Color,
     modifier: Modifier = Modifier,
+    fillWidth: Boolean = false,
     onFocused: () -> Unit = {},
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
+    val layout = LocalTvLayout.current
+    val scale by animateFloatAsState(if (focused) 1.06f else 1f, tween(170), label = "posterScale")
+    val borderColor by animateColorAsState(
+        if (focused) accent else Color.Transparent, tween(170), label = "posterBorder",
+    )
     Column(
-        modifier.width(154.dp)
-            .scale(if (focused) 1.06f else 1f)
+        modifier
+            .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier.width(layout.posterWidth))
+            .scale(scale)
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
             .focusable().clickable { onClick() },
     ) {
         Box(
-            Modifier.width(154.dp).height(216.dp).clip(RoundedCornerShape(14.dp))
+            Modifier.fillMaxWidth()
+                .then(
+                    if (fillWidth) Modifier.aspectRatio(1f / 1.4f)
+                    else Modifier.height(layout.posterHeight)
+                )
+                .clip(RoundedCornerShape(14.dp))
                 .background(Color(0xFF1A1E25))
-                .border(if (focused) 3.dp else 0.dp, accent, RoundedCornerShape(14.dp)),
+                .border(3.dp, borderColor, RoundedCornerShape(14.dp)),
         ) {
             // No poster quality badge anywhere.
             AsyncImage(item.poster, contentDescription = item.title, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
         Spacer(Modifier.height(8.dp))
-        Text(item.title, color = if (focused) accent else Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Text(metaLine(item), color = Muted, fontSize = 12.sp, maxLines = 1)
+        Text(item.title, color = if (focused) accent else Color.White, fontSize = layout.cardTitleSize, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(metaLine(item), color = Muted, fontSize = layout.cardMetaSize, maxLines = 1)
     }
 }
 
@@ -846,13 +953,16 @@ private fun ContinueCard(
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
+    val layout = LocalTvLayout.current
+    val scale by animateFloatAsState(if (focused) 1.04f else 1f, tween(170), label = "continueScale")
     Column(
-        modifier.width(270.dp)
+        modifier.width(layout.continueWidth).scale(scale)
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
             .focusable().clickable { onClick() },
     ) {
         Box(
-            Modifier.width(270.dp).height(152.dp).clip(RoundedCornerShape(14.dp))
+            Modifier.width(layout.continueWidth).height(layout.continueHeight)
+                .clip(RoundedCornerShape(14.dp))
                 .background(Color(0xFF1A1E25))
                 .border(if (focused) 3.dp else 0.dp, accent, RoundedCornerShape(14.dp)),
         ) {
@@ -891,6 +1001,7 @@ private fun DetailScreen(
     onOpenRelated: (ContentSummary) -> Unit,
     onBack: () -> Unit,
 ) {
+    val layout = LocalTvLayout.current
     val summary = detail.summary
     var season by remember(summary.cardKey()) {
         mutableIntStateOf(
@@ -1019,12 +1130,13 @@ private fun DetailScreen(
 
         LazyColumn(
             Modifier.fillMaxSize(),
+            userScrollEnabled = false,
             state = state.listState,
-            contentPadding = PaddingValues(56.dp),
-            verticalArrangement = Arrangement.spacedBy(24.dp),
+            contentPadding = PaddingValues(layout.pagePadding),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             item {
-                Column(Modifier.width(760.dp)) {
+                Column(Modifier.width(layout.detailTextWidth)) {
                     Box(
                         Modifier
                             .then(
@@ -1038,9 +1150,15 @@ private fun DetailScreen(
                     ) {
                         PlayerButton("Back", accent) { onBack() }
                     }
-                    Spacer(Modifier.height(26.dp))
-                    Text(summary.title, color = Color.White, fontSize = 52.sp, lineHeight = 56.sp, fontWeight = FontWeight.Black)
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(18.dp))
+                    Text(
+                        summary.title, color = Color.White,
+                        fontSize = layout.detailTitleSize,
+                        lineHeight = layout.detailTitleSize * 1.08f,
+                        fontWeight = FontWeight.Black, maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(10.dp))
                     Text(metaLine(summary), color = accent, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                     if (detail.isMovie && summary.runtime.isBlank()) {
                         val probed = browse.durationByUrl[detail.movieM3u8Url]
@@ -1064,10 +1182,10 @@ private fun DetailScreen(
                         Text("Subtitles: ${subtitleLanguages.joinToString(", ")}", color = Muted, fontSize = 15.sp)
                     }
                     if (detail.storyline.isNotBlank()) {
-                        Spacer(Modifier.height(16.dp))
-                        Text(detail.storyline, color = Color.White.copy(alpha = 0.88f), fontSize = 17.sp, lineHeight = 25.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.height(12.dp))
+                        Text(detail.storyline, color = Color.White.copy(alpha = 0.88f), fontSize = layout.bodySize, lineHeight = layout.bodySize * 1.45f, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     }
-                    Spacer(Modifier.height(24.dp))
+                    Spacer(Modifier.height(18.dp))
                     Row {
                         Box(
                             Modifier
@@ -1115,7 +1233,7 @@ private fun DetailScreen(
                 item {
                     Column {
                         if (detail.seasons.size > 1) {
-                            LazyRow(
+                            LazyRow(userScrollEnabled = false, 
                                 state = state.seasonRowState,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
@@ -1141,9 +1259,9 @@ private fun DetailScreen(
                             }
                             Spacer(Modifier.height(16.dp))
                         }
-                        Text("Episodes", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                        Text("Episodes", color = Color.White, fontSize = layout.rowTitleSize, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(14.dp))
-                        LazyRow(
+                        LazyRow(userScrollEnabled = false, 
                             state = state.episodeRowState(season),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -1163,9 +1281,11 @@ private fun DetailScreen(
                                 EpisodeButton(
                                     ep, summary.title, accent,
                                     durationText = durationText,
-                                    modifier = if (restoreTarget == episodeKey) {
-                                        Modifier.focusRequester(restoreRequester)
-                                    } else Modifier,
+                                    modifier = Modifier.animateItem().then(
+                                        if (restoreTarget == episodeKey) {
+                                            Modifier.focusRequester(restoreRequester)
+                                        } else Modifier
+                                    ),
                                     onFocused = { state.focusedKey = episodeKey },
                                 ) {
                                     state.focusedKey = episodeKey
@@ -1180,9 +1300,9 @@ private fun DetailScreen(
             if (detail.cast.isNotEmpty()) {
                 item {
                     Column {
-                        Text("Cast", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                        Text("Cast", color = Color.White, fontSize = layout.rowTitleSize, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(12.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                        LazyRow(userScrollEnabled = false, horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                             items(detail.cast.take(16)) { member ->
                                 Column(Modifier.width(110.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                     AsyncImage(
@@ -1204,9 +1324,9 @@ private fun DetailScreen(
             if (detail.related.isNotEmpty()) {
                 item {
                     Column {
-                        Text("More Like This", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                        Text("More Like This", color = Color.White, fontSize = layout.rowTitleSize, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(12.dp))
-                        LazyRow(
+                        LazyRow(userScrollEnabled = false, 
                             state = state.relatedState,
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
@@ -1214,9 +1334,11 @@ private fun DetailScreen(
                                 val relatedKey = "related:${item.cardKey()}"
                                 PosterCard(
                                     item, accent,
-                                    modifier = if (restoreTarget == relatedKey) {
-                                        Modifier.focusRequester(restoreRequester)
-                                    } else Modifier,
+                                    modifier = Modifier.animateItem().then(
+                                        if (restoreTarget == relatedKey) {
+                                            Modifier.focusRequester(restoreRequester)
+                                        } else Modifier
+                                    ),
                                     onFocused = { state.focusedKey = relatedKey },
                                 ) {
                                     state.focusedKey = relatedKey
@@ -1242,8 +1364,10 @@ private fun EpisodeButton(
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
+    val layout = LocalTvLayout.current
+    val scale by animateFloatAsState(if (focused) 1.05f else 1f, tween(170), label = "episodeScale")
     Column(
-        modifier.width(190.dp)
+        modifier.width(layout.episodeWidth).scale(scale)
             .background(if (focused) accent else Panel, RoundedCornerShape(14.dp))
             .border(if (focused) 2.dp else 0.dp, Color.White, RoundedCornerShape(14.dp))
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }

@@ -34,6 +34,7 @@ fun TvSettingsScreen(accent: Color, store: Store, onAccentChange: (Color) -> Uni
     var speed by remember { mutableFloatStateOf(store.defaultSpeed) }
     var aspect by remember { mutableStateOf(store.aspectMode) }
     var subtitleSize by remember { mutableStateOf(store.subtitleSize) }
+    var subtitlePosition by remember { mutableStateOf(store.subtitlePosition) }
     var updateText by remember { mutableStateOf("Check for updates") }
     var updateInfo by remember { mutableStateOf<TvUpdateInfo?>(null) }
     var checking by remember { mutableStateOf(false) }
@@ -43,12 +44,14 @@ fun TvSettingsScreen(accent: Color, store: Store, onAccentChange: (Color) -> Uni
         return options[(index + 1).mod(options.size)]
     }
 
+    val layout = LocalTvLayout.current
     LazyColumn(
-        Modifier.fillMaxSize().padding(horizontal = 56.dp, vertical = 42.dp),
+        Modifier.fillMaxSize().padding(horizontal = layout.pagePadding, vertical = layout.pagePadding),
+        userScrollEnabled = false,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Text("Settings", color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.Black)
+            Text("Settings", color = Color.White, fontSize = layout.titleSize, fontWeight = FontWeight.Black)
             Spacer(Modifier.height(18.dp))
             Text("Playback", color = accent, fontSize = 20.sp, fontWeight = FontWeight.Bold)
         }
@@ -90,8 +93,14 @@ fun TvSettingsScreen(accent: Color, store: Store, onAccentChange: (Color) -> Uni
         }
         item {
             TvSettingRow("Subtitle size", subtitleSize, accent) {
-                subtitleSize = next(subtitleSize, listOf("Small", "Medium", "Large"))
+                subtitleSize = next(subtitleSize, PlayerOptions.subtitleSizes)
                 store.subtitleSize = subtitleSize
+            }
+        }
+        item {
+            TvSettingRow("Subtitle position", subtitlePosition, accent) {
+                subtitlePosition = next(subtitlePosition, PlayerOptions.subtitlePositions)
+                store.subtitlePosition = subtitlePosition
             }
         }
         item {
@@ -165,7 +174,7 @@ fun TvSettingsScreen(accent: Color, store: Store, onAccentChange: (Color) -> Uni
 private fun TvSettingRow(title: String, value: String, accent: Color, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     Row(
-        Modifier.width(820.dp)
+        Modifier.fillMaxWidth(0.82f)
             .background(if (focused) accent.copy(alpha = 0.22f) else Panel, RoundedCornerShape(14.dp))
             .border(if (focused) 2.dp else 0.dp, accent, RoundedCornerShape(14.dp))
             .onFocusChanged { focused = it.isFocused }

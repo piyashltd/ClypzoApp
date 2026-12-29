@@ -108,7 +108,7 @@ fun AssSubtitleOverlay(
                 sizeMultiplier = multiplier,
                 colorOverrideArgb = fillOverrideArgb,
                 backgroundEnabled = backgroundEnabled,
-                bottomLiftFraction = bottomLiftFraction.coerceIn(0f, 0.5f),
+                bottomLiftFraction = bottomLiftFraction.coerceIn(0f, 0.9f),
             )
         }
     }

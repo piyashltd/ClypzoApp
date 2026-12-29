@@ -43,6 +43,9 @@ class Store(context: Context) {
     var subtitleSize: String
         get() = prefs.getString("subtitle_size", "Medium") ?: "Medium"
         set(v) = prefs.edit().putString("subtitle_size", v).apply()
+    var subtitlePosition: String
+        get() = prefs.getString("subtitle_position", "Bottom") ?: "Bottom"
+        set(v) = prefs.edit().putString("subtitle_position", v).apply()
     var dataSaver: Boolean
         get() = prefs.getBoolean("data_saver", false)
         set(v) = prefs.edit().putBoolean("data_saver", v).apply()

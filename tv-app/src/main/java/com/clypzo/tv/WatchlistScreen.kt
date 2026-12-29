@@ -82,11 +82,12 @@ fun TvWatchlistScreen(
         }
     }
 
+    val layout = LocalTvLayout.current
     Box(Modifier.fillMaxSize()) {
-    Column(Modifier.fillMaxSize().padding(42.dp)) {
+    Column(Modifier.fillMaxSize().padding(layout.pagePadding)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("My List", color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.Black)
+                Text("My List", color = Color.White, fontSize = layout.titleSize, fontWeight = FontWeight.Black)
                 Text("${visible.size} of ${items.size} titles", color = Muted, fontSize = 15.sp)
             }
             if (items.isNotEmpty()) {
@@ -137,12 +138,12 @@ fun TvWatchlistScreen(
             if (visible.isEmpty()) {
                 Text("No titles match these filters.", color = Muted, fontSize = 18.sp)
             } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(6),
+                LazyVerticalGrid(userScrollEnabled = false, 
+                    columns = GridCells.Fixed(layout.gridColumns),
                     state = state.gridState,
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                     verticalArrangement = Arrangement.spacedBy(22.dp),
-                    contentPadding = PaddingValues(bottom = 42.dp),
+                    contentPadding = PaddingValues(bottom = layout.pagePadding),
                     modifier = Modifier.weight(1f),
                 ) {
                     gridItems(visible, key = { it.type + ":" + it.id }) { item ->
@@ -151,9 +152,12 @@ fun TvWatchlistScreen(
                         Column {
                             PosterCard(
                                 item, accent,
-                                modifier = if (key == state.focusedKey) {
-                                    Modifier.focusRequester(restoreFocusRequester)
-                                } else Modifier,
+                                fillWidth = true,
+                                modifier = Modifier.animateItem().then(
+                                    if (key == state.focusedKey) {
+                                        Modifier.focusRequester(restoreFocusRequester)
+                                    } else Modifier
+                                ),
                                 onFocused = { state.focusedKey = key },
                             ) { state.focusedKey = key; onOpen(item) }
                             Spacer(Modifier.height(6.dp))

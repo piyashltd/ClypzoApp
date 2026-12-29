@@ -19,6 +19,7 @@ data class PlayerDefaults(
     val speed: Float,
     val aspectMode: String,
     val subtitleSize: String,
+    val subtitlePosition: String,
     val dataSaver: Boolean,
     val lowRam: Boolean,
 ) {
@@ -30,6 +31,7 @@ data class PlayerDefaults(
             speed = store.defaultSpeed,
             aspectMode = store.aspectMode,
             subtitleSize = store.subtitleSize,
+            subtitlePosition = store.subtitlePosition,
             dataSaver = store.dataSaver,
             lowRam = store.lowRam,
         )
@@ -101,6 +103,31 @@ object PlayerOptions {
     /** Aspect choices shown in the player settings panel. */
     val aspectModes = listOf("Fit", "Fill", "Zoom")
 
+    /** Subtitle sizes shown in Settings and the player panel. */
+    val subtitleSizes = listOf("Small", "Medium", "Large", "Extra Large")
+
+    /** Subtitle vertical positions, lowest to highest on screen. */
+    val subtitlePositions = listOf("Bottom", "Raised", "Center", "Top")
+
+    /** ASS overlay font multiplier for a subtitle size choice. */
+    fun subtitleSizeMultiplier(size: String): Float = when (size) {
+        "Small" -> 0.75f
+        "Large" -> 1.31f
+        "Extra Large" -> 1.55f
+        else -> 1f
+    }
+
+    /**
+     * Extra upward lift (fraction of screen height) for a subtitle
+     * position choice, on top of the controls-avoidance lift.
+     */
+    fun subtitlePositionLift(position: String): Float = when (position) {
+        "Raised" -> 0.10f
+        "Center" -> 0.34f
+        "Top" -> 0.72f
+        else -> 0f
+    }
+
     /** Playback speeds shown in the player settings panel. */
     val speedOptions = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
 
@@ -150,7 +177,7 @@ object PlayerOptions {
         view.setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
         val subtitleView = view.subtitleView ?: return
         val styleKey = listOf(
-            defaults.subtitleSize, controlsVisible, externalActive,
+            defaults.subtitleSize, defaults.subtitlePosition, controlsVisible, externalActive,
             typeface?.hashCode() ?: 0,
         ).joinToString("|")
         if (subtitleView.tag == styleKey) return
@@ -173,11 +200,13 @@ object PlayerOptions {
             when (defaults.subtitleSize) {
                 "Small" -> 18f
                 "Large" -> 30f
+                "Extra Large" -> 36f
                 else -> 24f
             },
         )
         subtitleView.setBottomPaddingFraction(
-            if (controlsVisible) 0.18f else 0.08f
+            (subtitlePositionLift(defaults.subtitlePosition) +
+                if (controlsVisible) 0.18f else 0.08f).coerceAtMost(0.88f)
         )
     }
 

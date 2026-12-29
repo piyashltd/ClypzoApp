@@ -131,9 +131,10 @@ fun TvSearchScreen(accent: Color, state: SearchBrowseState, onOpen: (ContentSumm
         }
     }
 
+    val layout = LocalTvLayout.current
     Box(Modifier.fillMaxSize()) {
     Row(
-        Modifier.fillMaxSize().padding(42.dp)
+        Modifier.fillMaxSize().padding(layout.pagePadding)
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 val native = event.nativeKeyEvent
@@ -152,8 +153,8 @@ fun TvSearchScreen(accent: Color, state: SearchBrowseState, onOpen: (ContentSumm
             }
             .focusable(),
     ) {
-        Column(Modifier.width(430.dp)) {
-            Text("Search", color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.Black)
+        Column(Modifier.width((layout.posterWidth * 2.8f).coerceIn(340.dp, 470.dp))) {
+            Text("Search", color = Color.White, fontSize = layout.titleSize, fontWeight = FontWeight.Black)
             Spacer(Modifier.height(18.dp))
             Box(
                 Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(14.dp))
@@ -231,20 +232,23 @@ fun TvSearchScreen(accent: Color, state: SearchBrowseState, onOpen: (ContentSumm
                 fontSize = 17.sp,
             )
             Spacer(Modifier.height(18.dp))
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(4),
+            LazyVerticalGrid(userScrollEnabled = false, 
+                columns = GridCells.Fixed(layout.searchColumns),
                 state = state.gridState,
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalArrangement = Arrangement.spacedBy(22.dp),
-                contentPadding = PaddingValues(bottom = 42.dp),
+                contentPadding = PaddingValues(bottom = layout.pagePadding),
             ) {
                 gridItems(visible, key = { it.type + ":" + it.id }) { item ->
                     val key = FocusKeys.card(item)
                     PosterCard(
                         item, accent,
-                        modifier = if (key == state.focusedKey) {
-                            Modifier.focusRequester(restoreFocusRequester)
-                        } else Modifier,
+                        fillWidth = true,
+                        modifier = Modifier.animateItem().then(
+                            if (key == state.focusedKey) {
+                                Modifier.focusRequester(restoreFocusRequester)
+                            } else Modifier
+                        ),
                         onFocused = { state.focusedKey = key },
                     ) { state.focusedKey = key; onOpen(item) }
                 }

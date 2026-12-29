@@ -1,6 +1,10 @@
 package com.clypzo.tv
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -44,7 +48,7 @@ internal fun FilterChipRow(
     if (options.size <= 1) return
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(label, color = Muted, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(92.dp))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+        LazyRow(userScrollEnabled = false, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
             items(options, key = { it }) { option ->
                 PlayerButton(option, accent, selected = option == selected) { onSelect(option) }
             }
@@ -71,9 +75,16 @@ internal fun FilterPanel(
         runCatching { doneFocus.requestFocus() }
     }
     BackHandler { onClose() }
+    var panelVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { panelVisible = true }
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f))) {
+        AnimatedVisibility(
+            visible = panelVisible,
+            enter = slideInHorizontally(tween(260)) { it } + fadeIn(tween(220)),
+            modifier = Modifier.align(Alignment.CenterEnd),
+        ) {
         Column(
-            Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(620.dp)
+            Modifier.align(Alignment.CenterEnd).fillMaxHeight().widthIn(min = 480.dp, max = 620.dp).fillMaxWidth(0.62f)
                 .background(Color(0xFF101318), RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp))
                 .padding(32.dp),
         ) {
@@ -88,11 +99,12 @@ internal fun FilterPanel(
                 }
             }
             Spacer(Modifier.height(20.dp))
-            LazyColumn(Modifier.weight(1f)) {
+            LazyColumn(Modifier.weight(1f), userScrollEnabled = false) {
                 items(groups, key = { it.label }) { group ->
                     FilterChipRow(group.label, group.options, group.selected, accent, group.onSelect)
                 }
             }
+        }
         }
     }
 }
@@ -234,8 +246,14 @@ fun CategoryScreen(
         }
     }
 
+    val layout = LocalTvLayout.current
     Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().padding(start = 42.dp, top = 34.dp, end = 42.dp)) {
+        Column(
+            Modifier.fillMaxSize().padding(
+                start = layout.pagePadding, top = layout.pagePadding * 0.8f,
+                end = layout.pagePadding,
+            )
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (onBack != null) {
                     Box(
@@ -254,7 +272,7 @@ fun CategoryScreen(
                     Spacer(Modifier.width(16.dp))
                 }
                 Column(Modifier.weight(1f)) {
-                    Text(title, color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.Black)
+                    Text(title, color = Color.White, fontSize = layout.titleSize, fontWeight = FontWeight.Black)
                     Text(
                         when {
                             loading -> "Loading..."
@@ -281,7 +299,7 @@ fun CategoryScreen(
             Spacer(Modifier.height(16.dp))
 
             if (fixedSection == null && effectiveSections.size > 1) {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyRow(userScrollEnabled = false, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(effectiveSections, key = { it.id }) { candidate ->
                         val chipKey = FocusKeys.ui("section:${candidate.id}")
                         Box(
@@ -340,21 +358,24 @@ fun CategoryScreen(
                         state.filter = CatalogFilterState(sort = filterState.sort)
                     }
                 }
-                else -> LazyVerticalGrid(
-                    columns = GridCells.Fixed(6),
+                else -> LazyVerticalGrid(userScrollEnabled = false, 
+                    columns = GridCells.Fixed(layout.gridColumns),
                     state = state.gridState,
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                     verticalArrangement = Arrangement.spacedBy(22.dp),
-                    contentPadding = PaddingValues(bottom = 42.dp),
+                    contentPadding = PaddingValues(bottom = layout.pagePadding),
                     modifier = Modifier.weight(1f),
                 ) {
                     gridItems(visible, key = { it.type + ":" + it.id }) { item ->
                         val key = FocusKeys.card(item)
                         PosterCard(
                             item, accent,
-                            modifier = if (key == state.focusedKey) {
-                                Modifier.focusRequester(restoreCardFocus)
-                            } else Modifier,
+                            fillWidth = true,
+                            modifier = Modifier.animateItem().then(
+                                if (key == state.focusedKey) {
+                                    Modifier.focusRequester(restoreCardFocus)
+                                } else Modifier
+                            ),
                             onFocused = { state.focusedKey = key },
                         ) { state.focusedKey = key; onOpen(item) }
                     }

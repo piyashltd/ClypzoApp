@@ -96,6 +96,8 @@ private enum class SettingsCategory(val title: String) {
     Subtitles("Subtitles"),
     Speed("Playback speed"),
     Aspect("Aspect ratio"),
+    SubtitleSize("Subtitle size"),
+    SubtitlePosition("Subtitle position"),
 }
 
 private data class PanelRowData(
@@ -144,6 +146,7 @@ fun TvPlayer(
     onNextEpisode: () -> Unit,
     onBack: () -> Unit,
     onPlayEpisode: ((Episode) -> Unit)? = null,
+    onSubtitleStyleChange: (size: String, position: String) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
     val player = remember {
@@ -167,6 +170,14 @@ fun TvPlayer(
 
     var aspectMode by remember { mutableStateOf(defaults.aspectMode) }
     var speed by remember { mutableStateOf(defaults.speed) }
+    // Subtitle appearance, adjustable in the player and persisted by
+    // the caller so Settings and the next title keep the choice.
+    var subtitleSize by remember { mutableStateOf(defaults.subtitleSize) }
+    var subtitlePosition by remember { mutableStateOf(defaults.subtitlePosition) }
+    val effectiveDefaults = defaults.copy(
+        subtitleSize = subtitleSize,
+        subtitlePosition = subtitlePosition,
+    )
     var controlsVisible by remember { mutableStateOf(true) }
     var settingsOpen by remember { mutableStateOf(false) }
     var settingsCategory by remember { mutableStateOf<SettingsCategory?>(null) }
@@ -862,6 +873,40 @@ fun TvPlayer(
         }
     }
 
+    fun subtitleSizeRows(): List<PanelRowData> =
+        PlayerOptions.subtitleSizes.map { size ->
+            PanelRowData(
+                label = size,
+                selected = subtitleSize == size,
+                attachFocus = subtitleSize == size,
+            ) {
+                subtitleSize = size
+                onSubtitleStyleChange(size, subtitlePosition)
+                hint = "Subtitle size: $size"
+                backToCategories(SettingsCategory.SubtitleSize)
+            }
+        }
+
+    fun subtitlePositionRows(): List<PanelRowData> =
+        PlayerOptions.subtitlePositions.map { position ->
+            PanelRowData(
+                label = position,
+                sublabel = when (position) {
+                    "Bottom" -> "Lowest on screen"
+                    "Raised" -> "Above the controls"
+                    "Center" -> "Middle of the screen"
+                    else -> "Near the top"
+                },
+                selected = subtitlePosition == position,
+                attachFocus = subtitlePosition == position,
+            ) {
+                subtitlePosition = position
+                onSubtitleStyleChange(subtitleSize, position)
+                hint = "Subtitle position: $position"
+                backToCategories(SettingsCategory.SubtitlePosition)
+            }
+        }
+
     fun categoryRows(): List<PanelRowData> {
         val focusCategory = lastCategory ?: SettingsCategory.Quality
         fun row(category: SettingsCategory, value: String) = PanelRowData(
@@ -881,6 +926,8 @@ fun TvPlayer(
             row(SettingsCategory.Subtitles, subtitleValue),
             row(SettingsCategory.Speed, PlayerOptions.speedLabel(speed)),
             row(SettingsCategory.Aspect, aspectMode),
+            row(SettingsCategory.SubtitleSize, subtitleSize),
+            row(SettingsCategory.SubtitlePosition, subtitlePosition),
         )
     }
 
@@ -892,6 +939,8 @@ fun TvPlayer(
             SettingsCategory.Subtitles -> subtitleRows()
             SettingsCategory.Speed -> speedRows()
             SettingsCategory.Aspect -> aspectRows()
+            SettingsCategory.SubtitleSize -> subtitleSizeRows()
+            SettingsCategory.SubtitlePosition -> subtitlePositionRows()
         }
         // Focus must always have somewhere to land in the panel: if no row
         // claimed it (e.g. subtitles on but no track selected yet), attach
@@ -945,7 +994,7 @@ fun TvPlayer(
                     isFocusable = false
                     descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
                     PlayerOptions.configureView(
-                        this, defaults,
+                        this, effectiveDefaults,
                         typeface = subtitleTypeface,
                         controlsVisible = showControlsUi,
                         externalActive = externalActive,
@@ -957,7 +1006,7 @@ fun TvPlayer(
                 // Embedded caption style reacts to controls visibility,
                 // external-subtitle activity and the downloaded BTS font.
                 PlayerOptions.configureView(
-                    view, defaults,
+                    view, effectiveDefaults,
                     typeface = subtitleTypeface,
                     controlsVisible = showControlsUi,
                     externalActive = externalActive,
@@ -1150,12 +1199,9 @@ fun TvPlayer(
             AssSubtitleOverlay(
                 document = externalDocument,
                 positionMs = position,
-                sizeMultiplier = when (defaults.subtitleSize) {
-                    "Small" -> 0.75f
-                    "Large" -> 1.31f
-                    else -> 1f
-                },
-                bottomLiftFraction = if (showControlsUi) 0.14f else 0f,
+                sizeMultiplier = PlayerOptions.subtitleSizeMultiplier(subtitleSize),
+                bottomLiftFraction = PlayerOptions.subtitlePositionLift(subtitlePosition) +
+                    if (showControlsUi) 0.14f else 0f,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -1522,7 +1568,7 @@ private fun UpNextRow(
     Column {
         Text("Up Next", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(10.dp))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        LazyRow(userScrollEnabled = false, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             itemsIndexed(episodes) { index, episode ->
                 UpNextCard(
                     showTitle = showTitle,
@@ -1642,7 +1688,7 @@ private fun SettingsPanel(
             fontSize = 14.sp,
         )
         Spacer(Modifier.height(20.dp))
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        LazyColumn(userScrollEnabled = false, verticalArrangement = Arrangement.spacedBy(6.dp)) {
             items(rows) { row -> PanelRow(row, accent, panelFocus) }
         }
     }
