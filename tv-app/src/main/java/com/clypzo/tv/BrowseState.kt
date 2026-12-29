@@ -59,7 +59,7 @@ internal suspend fun restoreFocus(
     repeat(6) { attempt ->
         try {
             if (attempt == 0 || attempt == 2) scroll()
-            if (requester.requestFocus()) return true
+            requester.requestFocus(); return true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
