@@ -1,6 +1,8 @@
 package com.clypzo.tv
 
 import android.content.Context
+import android.media.AudioManager
+import android.media.audiofx.LoudnessEnhancer
 import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
@@ -93,6 +95,7 @@ data class PlayRequest(
 private enum class SettingsCategory(val title: String) {
     Quality("Quality"),
     Audio("Audio"),
+    SoundBooster("Sound booster"),
     Subtitles("Subtitles"),
     Speed("Playback speed"),
     Aspect("Aspect ratio"),
@@ -118,7 +121,11 @@ private data class PanelRowData(
  * seek bar + preview bubble), OK pauses/plays and shows controls, Up shows
  * controls, and Down shows controls plus the Up Next text-card shelf (the
  * only way the shelf appears; it never rides along with the controls and
- * takes no space while closed). With controls shown, focus moves normally
+ * takes no space while closed). Holding D-pad Up/Down is the sound
+ * booster: Up raises the system volume first, then adds LoudnessEnhancer
+ * gain up to +15 dB; Down removes boost first, then lowers the volume.
+ * A short press keeps its normal controls / Up Next behaviour. With
+ * controls shown, focus moves normally
  * between the shelf (when open), seek bar and round controls; on the seek
  * bar Left/Right scrubs, OK commits the seek (or toggles play when not
  * scrubbing). Back steps out one layer at a time: settings options ->
@@ -213,6 +220,14 @@ fun TvPlayer(
     var lastScrubAt by remember { mutableLongStateOf(0L) }
     var scrubRepeat by remember { mutableIntStateOf(0) }
     var scrubDirection by remember { mutableIntStateOf(0) }
+    // Sound booster (hold D-pad Up/Down): gain beyond the system volume,
+    // in millibels (100 mB = 1 dB), capped at +15 dB for speaker safety.
+    var boostGainMb by remember { mutableIntStateOf(0) }
+    var loudnessEnhancer by remember { mutableStateOf<LoudnessEnhancer?>(null) }
+    var loudnessSessionId by remember { mutableIntStateOf(0) }
+    var volumeOverlay by remember { mutableStateOf<String?>(null) }
+    var volumeOverlayTick by remember { mutableIntStateOf(0) }
+    var lastVolumeAdjustAt by remember { mutableLongStateOf(0L) }
 
     val rootFocus = remember { FocusRequester() }
     val playFocus = remember { FocusRequester() }
@@ -266,6 +281,54 @@ fun TvPlayer(
     fun togglePlay() {
         if (player.isPlaying) player.pause() else player.play()
         interaction++
+    }
+    fun boostLabel(gainMb: Int = boostGainMb): String =
+        if (gainMb <= 0) "Off" else "+${gainMb / 100} dB"
+    fun showVolumeOverlay() {
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val maxVolume = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 0
+        val volume = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
+        val percent = if (maxVolume > 0) volume * 100 / maxVolume else 100
+        volumeOverlay = if (boostGainMb > 0) {
+            "Volume $percent%  ·  Boost ${boostLabel()}"
+        } else {
+            "Volume $percent%"
+        }
+        volumeOverlayTick++
+    }
+    /**
+     * One booster step. Up: system volume to max first, then +1 dB of
+     * LoudnessEnhancer gain (max +15 dB). Down: boost off first, then
+     * system volume down. Throttled so a held key ramps smoothly instead
+     * of jumping at the remote's repeat rate.
+     */
+    fun adjustVolume(direction: Int) {
+        val now = System.currentTimeMillis()
+        if (now - lastVolumeAdjustAt < 110) return
+        lastVolumeAdjustAt = now
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val maxVolume = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 0
+        val volume = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
+        if (direction > 0) {
+            when {
+                audioManager != null && volume < maxVolume ->
+                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, volume + 1, 0)
+                boostGainMb < 1_500 -> boostGainMb += 100
+            }
+        } else {
+            when {
+                boostGainMb > 0 -> boostGainMb -= 100
+                audioManager != null && volume > 0 ->
+                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, volume - 1, 0)
+            }
+        }
+        interaction++
+        showVolumeOverlay()
+    }
+    fun setBoostGain(gainMb: Int) {
+        boostGainMb = gainMb.coerceIn(0, 1_500)
+        interaction++
+        showVolumeOverlay()
     }
     fun scrubBy(direction: Int) {
         if (duration <= 0) { // live / unknown duration: seek directly
@@ -417,7 +480,35 @@ fun TvPlayer(
                 player.duration.coerceAtLeast(0),
             )
             player.removeListener(listener)
+            runCatching { loudnessEnhancer?.release() }
+            loudnessEnhancer = null
+            loudnessSessionId = 0
             player.release()
+        }
+    }
+
+    // Attach the booster to the player's audio session (it only exists
+    // once playback is prepared, and can change with the stream). Some
+    // TVs reject the effect; then boost simply does nothing audible and
+    // the system-volume part of the hold still works.
+    LaunchedEffect(player, playbackState, tracks, boostGainMb) {
+        val sessionId = player.audioSessionId
+        if (sessionId != 0 && sessionId != loudnessSessionId) {
+            runCatching { loudnessEnhancer?.release() }
+            loudnessEnhancer = runCatching { LoudnessEnhancer(sessionId) }.getOrNull()
+            loudnessSessionId = if (loudnessEnhancer != null) sessionId else 0
+        }
+        runCatching {
+            loudnessEnhancer?.setTargetGain(boostGainMb)
+            loudnessEnhancer?.enabled = boostGainMb > 0
+        }
+    }
+
+    // Volume / boost overlay fades shortly after the last adjustment.
+    LaunchedEffect(volumeOverlayTick) {
+        if (volumeOverlay != null) {
+            delay(1_400)
+            volumeOverlay = null
         }
     }
 
@@ -608,6 +699,15 @@ fun TvPlayer(
                 }
             }
             AndroidKeyEvent.KEYCODE_DPAD_UP, AndroidKeyEvent.KEYCODE_DPAD_DOWN -> when {
+                // Sound booster: holding Up/Down (key repeats) ramps the
+                // volume / boost. The first press keeps its normal job
+                // (show controls / open Up Next / move focus), so a tap
+                // never changes the volume by accident.
+                event.nativeKeyEvent.repeatCount >= 2 &&
+                    !settingsOpen && !ended && errorMessage == null -> {
+                    adjustVolume(if (code == AndroidKeyEvent.KEYCODE_DPAD_UP) 1 else -1)
+                    true
+                }
                 !controlsVisible && !settingsOpen && !ended && errorMessage == null -> {
                     if (repeat) return true // holding the key must not re-open/move
                     // Down is the only way the Up Next shelf appears, and
@@ -625,6 +725,16 @@ fun TvPlayer(
                     if (scrubMs != null) commitScrub()
                     false // move focus
                 }
+            }
+            // Remote volume keys share the booster: at max volume, more
+            // Volume Up adds boost; Volume Down removes boost first.
+            AndroidKeyEvent.KEYCODE_VOLUME_UP -> {
+                adjustVolume(1)
+                true
+            }
+            AndroidKeyEvent.KEYCODE_VOLUME_DOWN -> {
+                adjustVolume(-1)
+                true
             }
             AndroidKeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
                 if (!repeat) {
@@ -795,6 +905,23 @@ fun TvPlayer(
         }
     }
 
+    fun soundBoosterRows(): List<PanelRowData> =
+        listOf(0, 300, 600, 900, 1_200, 1_500).map { gainMb ->
+            PanelRowData(
+                label = if (gainMb == 0) "Off" else "Boost +${gainMb / 100} dB",
+                sublabel = if (gainMb == 0) {
+                    "Hold D-pad Up in the player to boost"
+                } else {
+                    "Extra gain above the system volume"
+                },
+                selected = boostGainMb == gainMb,
+                attachFocus = boostGainMb == gainMb,
+            ) {
+                setBoostGain(gainMb)
+                backToCategories(SettingsCategory.SoundBooster)
+            }
+        }
+
     fun subtitleRows(): List<PanelRowData> {
         val rows = mutableListOf(
             PanelRowData(
@@ -923,6 +1050,7 @@ fun TvPlayer(
         return listOf(
             row(SettingsCategory.Quality, qualityValue),
             row(SettingsCategory.Audio, audioValue),
+            row(SettingsCategory.SoundBooster, boostLabel()),
             row(SettingsCategory.Subtitles, subtitleValue),
             row(SettingsCategory.Speed, PlayerOptions.speedLabel(speed)),
             row(SettingsCategory.Aspect, aspectMode),
@@ -936,6 +1064,7 @@ fun TvPlayer(
             null -> categoryRows()
             SettingsCategory.Quality -> qualityRows()
             SettingsCategory.Audio -> audioRows()
+            SettingsCategory.SoundBooster -> soundBoosterRows()
             SettingsCategory.Subtitles -> subtitleRows()
             SettingsCategory.Speed -> speedRows()
             SettingsCategory.Aspect -> aspectRows()
@@ -1213,6 +1342,21 @@ fun TvPlayer(
                     .padding(horizontal = 20.dp, vertical = 10.dp)
             ) {
                 Text(message, color = Color.White, fontSize = 16.sp)
+            }
+        }
+
+        // Sound-booster feedback while holding D-pad Up/Down.
+        volumeOverlay?.let { message ->
+            Box(
+                Modifier.align(Alignment.TopCenter).padding(top = 36.dp)
+                    .background(Color.Black.copy(alpha = 0.85f), RoundedCornerShape(20.dp))
+                    .border(1.dp, accent.copy(alpha = 0.7f), RoundedCornerShape(20.dp))
+                    .padding(horizontal = 22.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    message, color = Color.White, fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
 

@@ -979,10 +979,12 @@ private fun ContinueCard(
 
 /**
  * Title detail. Keyed by title id at the call site, with season /
- * scroll / focus hoisted in [state] (per title, in the BrowseCache):
- * returning from the player lands back on the same season and the
- * episode that was launched, not on Play / season 1. First entry
- * focuses Play.
+ * scroll / focus hoisted in [state] (per title, in the BrowseCache).
+ * Every entry (first open and player Back alike) starts at the top
+ * with focus on Play and NO scrolling: the retained list position is
+ * reset before focus is requested, and the header is compact enough
+ * that Play is already on screen, so focus never drags the page.
+ * Scrolling happens only when the user browses down with the D-pad.
  *
  * Episode durations: the API duration wins; blank ones are probed
  * from the episode's m3u8 playlist (EXTINF sum) for the VISIBLE
@@ -1057,67 +1059,19 @@ private fun DetailScreen(
     }
 
     val restoreRequester = remember { FocusRequester() }
-    // First entry: Play. Later entries (player Back): last focused.
-    val restoreTarget = if (!state.entered) "play" else state.focusedKey ?: "play"
+    // Entry always lands on Play at the very top, with no scroll: reset
+    // the retained list position first, then request focus. (Restoring
+    // the launched episode scrolled the page on its own -- removed.)
+    val restoreTarget = "play"
     LaunchedEffect(Unit) {
-        val target = restoreTarget
         state.entered = true
-        restoreFocus(restoreRequester) {
-            when {
-                target.startsWith("episode:") -> {
-                    val index = visibleEpisodes.indexOfFirst {
-                        "episode:${it.season}:${it.number}" == target
-                    }
-                    if (index >= 0) {
-                        val rowState = state.episodeRowState(season)
-                        if (rowState.layoutInfo.visibleItemsInfo
-                                .none { it.index == index }
-                        ) {
-                            rowState.scrollToItem(index)
-                        }
-                    }
-                    if (state.listState.layoutInfo.visibleItemsInfo
-                            .none { it.index == 1 }
-                    ) {
-                        state.listState.scrollToItem(1)
-                    }
-                }
-                target.startsWith("related:") -> {
-                    val index = detail.related.indexOfFirst {
-                        "related:${it.cardKey()}" == target
-                    }
-                    if (index >= 0) {
-                        if (state.relatedState.layoutInfo.visibleItemsInfo
-                                .none { it.index == index }
-                        ) {
-                            state.relatedState.scrollToItem(index)
-                        }
-                    }
-                    val columnIndex = 1 +
-                        (if (!detail.isMovie && detail.episodes.isNotEmpty()) 1 else 0) +
-                        (if (detail.cast.isNotEmpty()) 1 else 0)
-                    if (state.listState.layoutInfo.visibleItemsInfo
-                            .none { it.index == columnIndex }
-                    ) {
-                        state.listState.scrollToItem(columnIndex)
-                    }
-                }
-                target.startsWith("season:") -> {
-                    val chipIndex = detail.seasons.indexOfFirst { "season:$it" == target }
-                    if (chipIndex >= 0 &&
-                        state.seasonRowState.layoutInfo.visibleItemsInfo
-                            .none { it.index == chipIndex }
-                    ) {
-                        state.seasonRowState.scrollToItem(chipIndex)
-                    }
-                    if (state.listState.layoutInfo.visibleItemsInfo
-                            .none { it.index == 1 }
-                    ) {
-                        state.listState.scrollToItem(1)
-                    }
-                }
-            }
+        state.focusedKey = "play"
+        if (state.listState.firstVisibleItemIndex != 0 ||
+            state.listState.firstVisibleItemScrollOffset != 0
+        ) {
+            state.listState.scrollToItem(0)
         }
+        restoreFocus(restoreRequester)
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -1132,7 +1086,7 @@ private fun DetailScreen(
             Modifier.fillMaxSize(),
             userScrollEnabled = false,
             state = state.listState,
-            contentPadding = PaddingValues(layout.pagePadding),
+            contentPadding = PaddingValues(horizontal = layout.pagePadding, vertical = layout.pagePadding * 0.6f),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             item {
@@ -1150,7 +1104,7 @@ private fun DetailScreen(
                     ) {
                         PlayerButton("Back", accent) { onBack() }
                     }
-                    Spacer(Modifier.height(18.dp))
+                    Spacer(Modifier.height(12.dp))
                     Text(
                         summary.title, color = Color.White,
                         fontSize = layout.detailTitleSize,
@@ -1183,9 +1137,9 @@ private fun DetailScreen(
                     }
                     if (detail.storyline.isNotBlank()) {
                         Spacer(Modifier.height(12.dp))
-                        Text(detail.storyline, color = Color.White.copy(alpha = 0.88f), fontSize = layout.bodySize, lineHeight = layout.bodySize * 1.45f, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        Text(detail.storyline, color = Color.White.copy(alpha = 0.88f), fontSize = layout.bodySize, lineHeight = layout.bodySize * 1.45f, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
-                    Spacer(Modifier.height(18.dp))
+                    Spacer(Modifier.height(14.dp))
                     Row {
                         Box(
                             Modifier
