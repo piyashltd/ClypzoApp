@@ -152,6 +152,28 @@ private fun ClypzoTvApp() {
             if (remote.signature != config.signature) config = remote
         }
     }
+    // In-app update: check tv-update.json once at launch. Before
+    // this, the check only ran if the user found and selected the
+    // update row at the bottom of Settings, so a published update
+    // never announced itself. A newer manifest versionCode shows a
+    // banner (below); the same versionCode as the installed app
+    // correctly shows nothing.
+    var updateInfo by remember { mutableStateOf<TvUpdateInfo?>(null) }
+    var updateBannerVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        runCatching { UpdateChecker.check() }.onSuccess { info ->
+            if (info.isNewer && info.apkUrl.isNotBlank()) {
+                updateInfo = info
+                updateBannerVisible = true
+            }
+        }
+    }
+    LaunchedEffect(updateBannerVisible) {
+        if (updateBannerVisible) {
+            delay(15_000)
+            updateBannerVisible = false
+        }
+    }
     // Hoisted browse cache: tab/section/filter/scroll/focus survive
     // Detail, Player and See All, so Back returns with no refetch.
     val browse = remember { BrowseCache() }
@@ -388,6 +410,33 @@ private fun ClypzoTvApp() {
                     ) { selectScreen(it) }
                 }
               }
+            }
+        }
+        // Update banner: informational only (never steals D-pad
+        // focus while browsing); download lives in Settings, where
+        // the same check now runs automatically on entry.
+        val pendingUpdate = updateInfo
+        if (updateBannerVisible && pendingUpdate != null && !showSplash &&
+            playRequest == null && detail == null && screen != Screen.Settings
+        ) {
+            Box(
+                Modifier.fillMaxSize().padding(bottom = 96.dp),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                Row(
+                    Modifier.shadow(20.dp, RoundedCornerShape(50))
+                        .background(Color(0xE60D1321), RoundedCornerShape(50))
+                        .border(1.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(50))
+                        .padding(horizontal = 24.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(10.dp).background(accent, RoundedCornerShape(50)))
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        "Update ${pendingUpdate.versionName} available - open Settings to download",
+                        color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                    )
+                }
             }
         }
         if (loadingDetail) {

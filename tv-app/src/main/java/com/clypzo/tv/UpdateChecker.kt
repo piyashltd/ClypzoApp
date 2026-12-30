@@ -9,8 +9,8 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 object TvVersion {
-    const val CODE = 15
-    const val NAME = "1.9.4"
+    const val CODE = 16
+    const val NAME = "1.9.5"
 }
 
 data class TvUpdateInfo(
@@ -20,7 +20,13 @@ data class TvUpdateInfo(
     val apkSize: Long,
     val changelog: String,
 ) {
+    // "Update available" only when the manifest versionCode is
+    // HIGHER than the installed app. Giving tv-update.json an
+    // apkUrl for the same versionCode as the installed build
+    // (e.g. both 15 / 1.9.4) correctly shows no update -- the
+    // manifest must be bumped together with the new APK link.
     val isNewer: Boolean get() = versionCode > TvVersion.CODE
+    val isLatest: Boolean get() = versionCode <= TvVersion.CODE
 }
 
 object UpdateChecker {

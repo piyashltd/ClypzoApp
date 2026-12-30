@@ -38,9 +38,44 @@ fun TvSettingsScreen(accent: Color, store: Store, preset: UiPreset, entryFocus: 
     var aspect by remember { mutableStateOf(store.aspectMode) }
     var subtitleSize by remember { mutableStateOf(store.subtitleSize) }
     var subtitlePosition by remember { mutableStateOf(store.subtitlePosition) }
-    var updateText by remember { mutableStateOf("Check for updates") }
+    var updateText by remember { mutableStateOf("Checking for updates...") }
     var updateInfo by remember { mutableStateOf<TvUpdateInfo?>(null) }
     var checking by remember { mutableStateOf(false) }
+
+    fun openUpdate(info: TvUpdateInfo) {
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.apkUrl)))
+        }.onFailure { updateText = "Could not open the update link" }
+    }
+
+    fun runUpdateCheck() {
+        if (checking) return
+        checking = true
+        updateText = "Checking for updates..."
+        scope.launch {
+            runCatching { UpdateChecker.check() }
+                .onSuccess {
+                    updateInfo = it
+                    updateText = when {
+                        it.isNewer && it.apkUrl.isNotBlank() ->
+                            "Update ${it.versionName} available" +
+                                if (it.apkSize > 0) {
+                                    " (${"%.1f".format(it.apkSize / 1048576.0)} MB)"
+                                } else {
+                                    ""
+                                } + " - select to download"
+                        it.isNewer -> "Update ${it.versionName} available soon"
+                        // Manifest versionCode == installed versionCode:
+                        // the apkUrl points at this same build, so there
+                        // is nothing newer to offer. Say so plainly
+                        // instead of silently showing nothing.
+                        else -> "Latest version installed (${TvVersion.NAME})"
+                    }
+                }
+                .onFailure { updateText = "Update check failed - select to retry" }
+            checking = false
+        }
+    }
 
     fun <T> next(current: T, options: List<T>): T {
         val index = options.indexOf(current)
@@ -51,6 +86,10 @@ fun TvSettingsScreen(accent: Color, store: Store, preset: UiPreset, entryFocus: 
     val initialFocus = entryFocus
     // First visit: land on the active preset card, not the nav pill.
     LaunchedEffect(Unit) { restoreFocus(initialFocus) }
+    // Auto-check on entering Settings: "Update available" must show
+    // by itself, not only after finding and selecting the update row
+    // at the very bottom of this list.
+    LaunchedEffect(Unit) { runUpdateCheck() }
     LazyColumn(
         Modifier.fillMaxSize().padding(start = layout.pagePadding, end = layout.pagePadding, top = layout.pagePadding + layout.topInset, bottom = layout.pagePadding + layout.bottomInset),
         userScrollEnabled = false,
@@ -66,6 +105,27 @@ fun TvSettingsScreen(accent: Color, store: Store, preset: UiPreset, entryFocus: 
                 color = Muted, fontSize = 15.sp,
             )
             Spacer(Modifier.height(14.dp))
+        }
+        // Prominent update banner at the top when a newer build is
+        // published in tv-update.json (manifest versionCode higher
+        // than the installed app), so it is seen immediately.
+        updateInfo?.takeIf { it.isNewer && it.apkUrl.isNotBlank() }?.let { info ->
+            item {
+                TvSettingRow(
+                    "Update ${info.versionName} available",
+                    if (info.apkSize > 0) {
+                        "Download (${"%.1f".format(info.apkSize / 1048576.0)} MB)"
+                    } else {
+                        "Download"
+                    },
+                    accent,
+                ) { openUpdate(info) }
+                if (info.changelog.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(info.changelog, color = Muted, fontSize = 14.sp)
+                }
+                Spacer(Modifier.height(10.dp))
+            }
         }
         // Six presets: two rows of three preview cards. Each row is
         // its own lazy item -- one giant first item filled the whole
@@ -164,31 +224,11 @@ fun TvSettingsScreen(accent: Color, store: Store, preset: UiPreset, entryFocus: 
             TvSettingRow(updateText, "Clypzo TV ${TvVersion.NAME}", accent) {
                 val info = updateInfo
                 if (info != null && info.isNewer && info.apkUrl.isNotBlank()) {
-                    runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.apkUrl)))
-                    }.onFailure { updateText = "Could not open the update link" }
-                } else if (!checking) {
-                    checking = true
-                    updateText = "Checking for updates..."
-                    scope.launch {
-                        runCatching { UpdateChecker.check() }
-                            .onSuccess {
-                                updateInfo = it
-                                updateText = when {
-                                    it.isNewer && it.apkUrl.isNotBlank() ->
-                                        "Update ${it.versionName} available" +
-                                            if (it.apkSize > 0) {
-                                                " (${"%.1f".format(it.apkSize / 1048576.0)} MB)"
-                                            } else {
-                                                ""
-                                            } + " - select to download"
-                                    it.isNewer -> "Update ${it.versionName} is coming soon"
-                                    else -> "You are using the latest version"
-                                }
-                            }
-                            .onFailure { updateText = "Update check failed - select to retry" }
-                        checking = false
-                    }
+                    openUpdate(info)
+                } else {
+                    // Re-check manually (also the retry path after a
+                    // failed auto-check).
+                    runUpdateCheck()
                 }
             }
         }
