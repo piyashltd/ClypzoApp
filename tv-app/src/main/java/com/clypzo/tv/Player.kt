@@ -5,7 +5,12 @@ import android.media.AudioManager
 import android.media.audiofx.LoudnessEnhancer
 import android.view.KeyEvent as AndroidKeyEvent
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -28,6 +34,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -136,9 +146,12 @@ private data class PanelRowData(
  *
  * D-pad model: with controls hidden, Left/Right starts scrubbing (accent
  * seek bar + preview bubble), OK pauses/plays and shows controls, Up shows
- * controls, and Down shows controls plus the Up Next text-card shelf (the
- * only way the shelf appears; it never rides along with the controls and
- * takes no space while closed). Holding D-pad Up/Down is the sound
+ * controls, and Down is the Episodes shortcut: the Classic episode grid
+ * sheet rises from the bottom (season filter chips on top, 6-column
+ * thumbnail cards, Episode X + duration -- never the show title -- with
+ * the current episode focused in Solid White and the grid scrolled to
+ * it). The Episodes buttons and the Settings Episodes row open the same
+ * sheet; Back closes it back to the player. Holding D-pad Up/Down is the sound
  * booster: Up raises the system volume first, then adds LoudnessEnhancer
  * gain up to +15 dB; Down removes boost first, then lowers the volume.
  * A short press keeps its normal controls / Up Next behaviour. With
@@ -231,9 +244,14 @@ fun TvPlayer(
     var seekFocused by remember { mutableStateOf(false) }
     var interaction by remember { mutableIntStateOf(0) }
     var lastSubtitleLanguage by remember { mutableStateOf<String?>(null) }
-    // Up Next shelf: opened only by D-pad Down while controls are hidden.
+    // Up Next shelf state (kept for the ended/scrub paths).
     var upNextVisible by remember { mutableStateOf(false) }
     var upNextFocusedIndex by remember { mutableIntStateOf(-1) }
+    // Episodes Classic bottom sheet: season filter + grid, opened by
+    // the Episodes buttons, the Settings row, or D-pad Down while the
+    // controls are hidden.
+    var episodesOpen by remember { mutableStateOf(false) }
+    var episodesSeason by remember { mutableIntStateOf(request.episode?.season ?: 1) }
     // External ASS subtitles + the user's Off choice (defaults seed it).
     var externalOptions by remember { mutableStateOf<List<ExternalSubtitle>>(emptyList()) }
     var externalLoading by remember { mutableStateOf(false) }
@@ -264,6 +282,7 @@ fun TvPlayer(
     val settingsFocus = remember { FocusRequester() }
     val upNextFocus = remember { FocusRequester() }
     val panelFocus = remember { FocusRequester() }
+    val episodesFocus = remember { FocusRequester() }
     val endedFocus = remember { FocusRequester() }
     val errorFocus = remember { FocusRequester() }
     var pendingFocus by remember { mutableStateOf<FocusRequester?>(null) }
@@ -324,6 +343,7 @@ fun TvPlayer(
     }
     fun hideControls() {
         seekFocused = false
+        episodesOpen = false
         controlsVisible = false
         upNextVisible = false
         upNextFocusedIndex = -1
@@ -361,12 +381,15 @@ fun TvPlayer(
         ) {
             settingsOpen = false
             settingsCategory = null
+            episodesOpen = false
+            controlsVisible = true
             pendingFocus = playFocus
             return
         }
         saveProgressNow()
         settingsOpen = false
         settingsCategory = null
+        episodesOpen = false
         upNextVisible = false
         upNextFocusedIndex = -1
         when {
@@ -484,8 +507,29 @@ fun TvPlayer(
         interaction++
         pendingFocus = settingsFocus
     }
+    /** Episodes Classic sheet: current season first, current card focused. */
+    fun openEpisodes() {
+        if (request.episode == null || allEpisodes.isEmpty()) return
+        episodesSeason = request.episode.season
+        settingsOpen = false
+        settingsCategory = null
+        upNextVisible = false
+        upNextFocusedIndex = -1
+        scrubMs = null
+        controlsVisible = true
+        episodesOpen = true
+        interaction++
+        pendingFocus = episodesFocus
+    }
+    fun closeEpisodes() {
+        episodesOpen = false
+        controlsVisible = true
+        interaction++
+        pendingFocus = playFocus
+    }
     fun handleBack() {
         when {
+            episodesOpen -> closeEpisodes()
             settingsCategory != null -> {
                 lastCategory = settingsCategory
                 settingsCategory = null
@@ -526,6 +570,8 @@ fun TvPlayer(
         lastForcedSubtitleKey = null
         settingsOpen = false
         settingsCategory = null
+        episodesOpen = false
+        episodesSeason = request.episode?.season ?: 1
         errorMessage = null
         tracks = null
         isPlaying = false
@@ -578,6 +624,7 @@ fun TvPlayer(
                     ended = true
                     settingsOpen = false
                     settingsCategory = null
+                    episodesOpen = false
                     scrubMs = null
                     seekFocused = false
                     upNextVisible = false
@@ -590,6 +637,7 @@ fun TvPlayer(
                 errorMessage = error.localizedMessage ?: error.errorCodeName
                 settingsOpen = false
                 settingsCategory = null
+                episodesOpen = false
                 scrubMs = null
                 seekFocused = false
                 upNextVisible = false
@@ -656,19 +704,19 @@ fun TvPlayer(
     }
 
     // Auto-hide controls; never while paused, scrubbing, in settings or ended.
-    LaunchedEffect(controlsVisible, settingsOpen, isPlaying, scrubMs, ended, errorMessage, upNextVisible, upNextFocusedIndex, interaction) {
+    LaunchedEffect(controlsVisible, settingsOpen, episodesOpen, isPlaying, scrubMs, ended, errorMessage, upNextVisible, upNextFocusedIndex, interaction) {
         // Never auto-hide while browsing the shelf; once focus leaves it
         // for the controls, the normal timer (and shelf close) applies.
-        if (controlsVisible && !settingsOpen && isPlaying && scrubMs == null && !ended && errorMessage == null && !(upNextVisible && upNextFocusedIndex >= 0)) {
+        if (controlsVisible && !settingsOpen && !episodesOpen && isPlaying && scrubMs == null && !ended && errorMessage == null && !(upNextVisible && upNextFocusedIndex >= 0)) {
             delay(5_000)
             hideControls()
         }
     }
 
     // Auto-next countdown on the end screen (cancellable).
-    LaunchedEffect(ended, autoNext, hasNext, countdownCancelled, settingsOpen, errorMessage) {
+    LaunchedEffect(ended, autoNext, hasNext, countdownCancelled, settingsOpen, episodesOpen, errorMessage) {
         if (ended && autoNext && hasNext && !countdownCancelled &&
-            !settingsOpen && errorMessage == null
+            !settingsOpen && !episodesOpen && errorMessage == null
         ) {
             for (seconds in 5 downTo 1) {
                 countdown = seconds
@@ -805,11 +853,11 @@ fun TvPlayer(
             AndroidKeyEvent.KEYCODE_ENTER,
             AndroidKeyEvent.KEYCODE_NUMPAD_ENTER -> when {
                 repeat -> true
-                scrubMs != null && !ended && errorMessage == null && !settingsOpen -> {
+                scrubMs != null && !ended && errorMessage == null && !settingsOpen && !episodesOpen -> {
                     commitScrub()
                     true
                 }
-                !controlsVisible && !settingsOpen && !ended && errorMessage == null -> {
+                !controlsVisible && !settingsOpen && !episodesOpen && !ended && errorMessage == null -> {
                     togglePlay()
                     showControls(playFocus)
                     true
@@ -819,7 +867,7 @@ fun TvPlayer(
             AndroidKeyEvent.KEYCODE_DPAD_LEFT, AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> {
                 val direction = if (code == AndroidKeyEvent.KEYCODE_DPAD_LEFT) -1 else 1
                 when {
-                    settingsOpen || ended || errorMessage != null -> false
+                    settingsOpen || episodesOpen || ended || errorMessage != null -> false
                     !controlsVisible -> {
                         showControls(seekFocus)
                         scrubBy(direction)
@@ -838,22 +886,24 @@ fun TvPlayer(
                 // (show controls / open Up Next / move focus), so a tap
                 // never changes the volume by accident.
                 event.nativeKeyEvent.repeatCount >= 2 &&
-                    !settingsOpen && !ended && errorMessage == null -> {
+                    !settingsOpen && !episodesOpen && !ended && errorMessage == null -> {
                     adjustVolume(if (code == AndroidKeyEvent.KEYCODE_DPAD_UP) 1 else -1)
                     true
                 }
                 // Second tick of a hold: swallow it so holding for
                 // the booster never leaks a focus move first.
                 event.nativeKeyEvent.repeatCount == 1 &&
-                    !settingsOpen && !ended && errorMessage == null -> true
-                !controlsVisible && !settingsOpen && !ended && errorMessage == null -> {
+                    !settingsOpen && !episodesOpen && !ended && errorMessage == null -> true
+                !controlsVisible && !settingsOpen && !episodesOpen && !ended && errorMessage == null -> {
                     if (repeat) return true // holding the key must not re-open/move
-                    // Down is the only way the Up Next shelf appears, and
-                    // only from hidden controls; Up/OK/Left/Right show the
-                    // controls alone, with the shelf collapsed.
-                    if (code == AndroidKeyEvent.KEYCODE_DPAD_DOWN && upcoming.isNotEmpty()) {
-                        upNextVisible = true
-                        showControls(upNextFocus)
+                    // Shortcut: Down while controls are hidden opens the
+                    // Episodes Classic sheet directly (like Up floats the
+                    // controls); Up shows the controls alone. Movies (no
+                    // episodes) just show the controls.
+                    if (code == AndroidKeyEvent.KEYCODE_DPAD_DOWN &&
+                        request.episode != null && allEpisodes.isNotEmpty()
+                    ) {
+                        openEpisodes()
                     } else {
                         showControls(playFocus)
                     }
@@ -985,32 +1035,6 @@ fun TvPlayer(
         settingsCategory = null
         interaction++
         pendingFocus = panelFocus
-    }
-
-    fun episodeRows(): List<PanelRowData> {
-        if (allEpisodes.isEmpty()) {
-            return listOf(
-                PanelRowData(label = "No episodes for this title", enabled = false, attachFocus = true)
-            )
-        }
-        val current = request.episode
-        return allEpisodes.map { episode ->
-            val selected = current != null && episode.season == current.season &&
-                episode.number == current.number
-            PanelRowData(
-                label = "Episode ${episode.number}",
-                sublabel = buildString {
-                    append(
-                        "${request.detail.summary.title} S" +
-                            episode.season.toString().padStart(2, '0')
-                    )
-                    if (episode.duration.isNotBlank()) append("  ·  ${episode.duration}")
-                    if (episode.title.isNotBlank()) append("  ·  ${episode.title}")
-                },
-                selected = selected,
-                attachFocus = selected,
-            ) { playEpisode(episode) }
-        }
     }
 
     fun qualityRows(): List<PanelRowData> {
@@ -1216,11 +1240,13 @@ fun TvPlayer(
         }
         return listOfNotNull(
             if (request.episode != null) {
-                row(
-                    SettingsCategory.Episodes,
-                    "S${request.episode.season.toString().padStart(2, '0')} " +
+                PanelRowData(
+                    label = SettingsCategory.Episodes.title,
+                    value = "S${request.episode.season.toString().padStart(2, '0')} " +
                         "E${request.episode.number}",
-                )
+                    chevron = true,
+                    attachFocus = SettingsCategory.Episodes == focusCategory,
+                ) { openEpisodes() }
             } else {
                 null
             },
@@ -1238,7 +1264,9 @@ fun TvPlayer(
     fun panelRows(): List<PanelRowData> {
         val rows = when (settingsCategory) {
             null -> categoryRows()
-            SettingsCategory.Episodes -> episodeRows()
+            // Episodes never render in the side panel; the Classic
+            // bottom sheet owns them (see openEpisodes).
+            SettingsCategory.Episodes -> emptyList()
             SettingsCategory.Quality -> qualityRows()
             SettingsCategory.Audio -> audioRows()
             SettingsCategory.SoundBooster -> soundBoosterRows()
@@ -1284,7 +1312,7 @@ fun TvPlayer(
     BackHandler { handleBack() }
 
     val displayMs = scrubMs ?: position
-    val showControlsUi = controlsVisible && !settingsOpen && !ended && errorMessage == null
+    val showControlsUi = controlsVisible && !settingsOpen && !episodesOpen && !ended && errorMessage == null
 
     Box(
         Modifier
@@ -1295,7 +1323,7 @@ fun TvPlayer(
             // Root only takes focus while controls are hidden, so D-pad focus
             // search between controls never lands on the full-screen root.
             .focusable(
-                enabled = !controlsVisible && !settingsOpen && !ended && errorMessage == null
+                enabled = !controlsVisible && !settingsOpen && !episodesOpen && !ended && errorMessage == null
             ),
     ) {
         AndroidView(
@@ -1334,7 +1362,7 @@ fun TvPlayer(
             )
         }
 
-        if (showControlsUi || settingsOpen) {
+        if (showControlsUi || settingsOpen || episodesOpen) {
             // MX gradients: strong top/bottom, clear middle.
             Box(
                 Modifier.fillMaxSize().background(
@@ -1439,7 +1467,7 @@ fun TvPlayer(
                                 contentDescription = "Episodes",
                                 size = 48.dp,
                                 accent = MxGreen,
-                            ) { openSettings(SettingsCategory.Episodes) }
+                            ) { openEpisodes() }
                         }
                         Spacer(Modifier.width(10.dp))
                         RoundControl(
@@ -1561,7 +1589,7 @@ fun TvPlayer(
                                     contentDescription = "Episodes",
                                     size = 52.dp,
                                     accent = MxGreen,
-                                ) { openSettings(SettingsCategory.Episodes) }
+                                ) { openEpisodes() }
                             }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1686,6 +1714,31 @@ fun TvPlayer(
                 modifier = Modifier.align(Alignment.CenterEnd)
                     .fillMaxHeight()
                     .width(400.dp),
+            )
+        }
+
+        // Episodes Classic: bottom sheet grid (season filter on top).
+        AnimatedVisibility(
+            visible = episodesOpen,
+            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+        ) {
+            EpisodesClassicSheet(
+                episodes = allEpisodes,
+                current = request.episode,
+                season = episodesSeason,
+                screenshots = request.detail.screenshots,
+                fallbackImage = request.detail.summary.backdrop
+                    .ifBlank { request.detail.summary.poster },
+                sheetFocus = episodesFocus,
+                onSeasonChange = { season ->
+                    // Focus stays on the season chip; the grid scrolls
+                    // to the current/first card and Down enters it.
+                    episodesSeason = season
+                    interaction++
+                },
+                onSelect = { episode -> playEpisode(episode) },
             )
         }
 
@@ -2139,6 +2192,265 @@ private fun UpNextCard(
                 color = content.copy(alpha = 0.65f),
                 fontSize = 14.sp,
                 maxLines = 1,
+            )
+        }
+    }
+}
+
+/**
+ * Episodes Classic bottom sheet (Md.'s pick): rises from the bottom,
+ * season filter chips on top, then a 6-column grid of thumbnail cards.
+ * Card text is Episode X + duration minute only -- the show title never
+ * repeats under the episode. Focus is Solid White (white fill, black
+ * text, no ring/box); the playing episode keeps a green check badge.
+ * The grid scrolls with D-pad focus and opens scrolled to the current
+ * episode with that card focused.
+ */
+@Composable
+private fun EpisodesClassicSheet(
+    episodes: List<Episode>,
+    current: Episode?,
+    season: Int,
+    screenshots: List<String>,
+    fallbackImage: String,
+    sheetFocus: FocusRequester,
+    onSeasonChange: (Int) -> Unit,
+    onSelect: (Episode) -> Unit,
+) {
+    val seasons = remember(episodes) { episodes.map { it.season }.distinct().sorted() }
+    val seasonEpisodes = remember(episodes, season) {
+        episodes.filter { it.season == season }
+    }
+    // Focus lands on the playing episode when it is in this season,
+    // otherwise on the season's first card.
+    val focusIndex = seasonEpisodes.indexOfFirst { episode ->
+        current != null && episode.season == current.season &&
+            episode.number == current.number
+    }.takeIf { it >= 0 } ?: 0
+    val gridState = rememberLazyGridState()
+    LaunchedEffect(season, focusIndex) {
+        if (seasonEpisodes.isNotEmpty()) {
+            // Scroll first so the focused card is composed (a 99-episode
+            // season opens at the playing card, not at Episode 1).
+            runCatching { gridState.scrollToItem(focusIndex) }
+        }
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(max = 560.dp)
+            .background(
+                Color(0xF2141416),
+                RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            )
+            .padding(horizontal = 44.dp, vertical = 22.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "Episodes",
+                    color = Color.White,
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    "Season $season  ·  ${seasonEpisodes.size} episodes" +
+                        "  ·  Press Back to return",
+                    color = Color.White.copy(alpha = 0.55f),
+                    fontSize = 14.sp,
+                )
+            }
+            current?.let {
+                Text(
+                    "Now playing  S${it.season.toString().padStart(2, '0')}" +
+                        " Episode ${it.number}",
+                    color = MxGreen,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+        if (seasons.size > 1) {
+            Spacer(Modifier.height(14.dp))
+            LazyRow(
+                userScrollEnabled = false,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(seasons, key = { it }) { item ->
+                    SeasonChip(
+                        label = "Season $item",
+                        selected = item == season,
+                    ) { onSeasonChange(item) }
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        if (seasonEpisodes.isEmpty()) {
+            Text(
+                "No episodes in this season",
+                color = Color.White.copy(alpha = 0.65f),
+                fontSize = 17.sp,
+                modifier = Modifier.padding(vertical = 24.dp),
+            )
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(6),
+                state = gridState,
+                userScrollEnabled = false,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+            ) {
+                gridItemsIndexed(
+                    seasonEpisodes,
+                    key = { _, episode -> "${episode.season}-${episode.number}" },
+                ) { index, episode ->
+                    val isCurrent = current != null &&
+                        episode.season == current.season &&
+                        episode.number == current.number
+                    EpisodeClassicCard(
+                        episode = episode,
+                        imageUrl = episodeThumb(
+                            episode, episodes, screenshots, fallbackImage,
+                        ),
+                        isCurrent = isCurrent,
+                        focusRequester = if (index == focusIndex) sheetFocus else null,
+                    ) { onSelect(episode) }
+                }
+            }
+        }
+    }
+}
+
+/** Screenshot picked proportionally through the show; backdrop fallback. */
+private fun episodeThumb(
+    episode: Episode,
+    all: List<Episode>,
+    screenshots: List<String>,
+    fallbackImage: String,
+): String? {
+    val shots = screenshots.filter { it.isNotBlank() }
+    if (shots.isNotEmpty() && all.isNotEmpty()) {
+        val position = all.indexOfFirst {
+            it.season == episode.season && it.number == episode.number
+        }.coerceAtLeast(0)
+        val index = (position.toFloat() / all.size * shots.size).toInt()
+            .coerceIn(0, shots.lastIndex)
+        return shots[index]
+    }
+    return fallbackImage.takeIf { it.isNotBlank() }
+}
+
+@Composable
+private fun SeasonChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(if (focused) 1.06f else 1f, label = "seasonChipScale")
+    Box(
+        Modifier
+            .height(44.dp)
+            .graphicsLayer(scaleX = scale, scaleY = scale)
+            .background(
+                if (focused) Color.White else Color.White.copy(alpha = 0.1f),
+                RoundedCornerShape(22.dp),
+            )
+            .onFocusChanged { focused = it.isFocused }
+            .tvClickable(onClick)
+            .padding(horizontal = 20.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                label,
+                color = if (focused) Color.Black else Color.White,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
+            if (selected) {
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.size(8.dp).background(MxGreen, CircleShape))
+            }
+        }
+    }
+}
+
+@Composable
+private fun EpisodeClassicCard(
+    episode: Episode,
+    imageUrl: String?,
+    isCurrent: Boolean,
+    focusRequester: FocusRequester? = null,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(if (focused) 1.04f else 1f, label = "episodeCardScale")
+    val content = if (focused) Color.Black else Color.White
+    Column(
+        Modifier
+            .graphicsLayer(scaleX = scale, scaleY = scale)
+            .background(
+                if (focused) Color.White else Color.White.copy(alpha = 0.07f),
+                RoundedCornerShape(presetCorner(12.dp)),
+            )
+            .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
+            .onFocusChanged { focused = it.isFocused }
+            .tvClickable(onClick)
+            .padding(8.dp)
+    ) {
+        Box(
+            Modifier.fillMaxWidth().height(86.dp)
+                .clip(RoundedCornerShape(presetCorner(8.dp)))
+                .background(Color.White.copy(alpha = 0.08f))
+        ) {
+            if (imageUrl != null) {
+                AsyncImage(
+                    model = imageUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            if (isCurrent) {
+                Box(
+                    Modifier.align(Alignment.TopEnd).padding(6.dp)
+                        .size(26.dp)
+                        .background(MxGreen, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = TvIcons.Check,
+                        contentDescription = "Now playing",
+                        tint = Color.Black,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Episode ${episode.number}",
+            color = content,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        // Duration minute only -- never the show title. Episode title
+        // is the fallback when the API carries no duration.
+        Text(
+            episode.duration.ifBlank {
+                episode.title.ifBlank { "Season ${episode.season}" }
+            },
+            color = content.copy(alpha = 0.65f),
+            fontSize = 14.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (isCurrent) {
+            Spacer(Modifier.height(5.dp))
+            Box(
+                Modifier.width(34.dp).height(3.dp)
+                    .background(MxGreen, RoundedCornerShape(2.dp))
             )
         }
     }
