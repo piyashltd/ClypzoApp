@@ -290,6 +290,8 @@ data class SeeAllRequest(
     val section: SectionConfig,
     /** Items already on screen (the Home row) to seed the catalog with. */
     val seedItems: List<ContentSummary> = emptyList(),
+    /** Opened from a Browse by OTT card: always start at the top. */
+    val fromOtt: Boolean = false,
 )
 
 /** Root-owned cache for every browse surface. */
@@ -343,6 +345,22 @@ class BrowseCache {
 
     fun detailState(detail: ContentDetail): DetailBrowseState =
         detailStates.getOrPut(detail.summary.cardKey()) { DetailBrowseState() }
+
+    /**
+     * Fresh OTT open from Home: the catalog state is hoisted, so
+     * without this a reopened OTT page kept its old deep scroll,
+     * filter and focused card instead of opening at the top with
+     * focus on the first title (Md., 2026-12-30). Returning from
+     * Detail does not call this, so Back still restores the exact
+     * card. The caller scrolls the grid to item 0.
+     */
+    fun resetOttOpen(request: SeeAllRequest): CatalogBrowseState {
+        val state = seeAll(request.key)
+        state.focusedKey = null
+        state.filter = CatalogFilterState()
+        state.panelOpen = false
+        return state
+    }
 
     /** Seed a See All catalog from its Home row + the shared pool. */
     fun seedSeeAll(request: SeeAllRequest) {

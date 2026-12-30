@@ -240,6 +240,12 @@ private fun ClypzoTvApp() {
     fun openSeeAll(request: SeeAllRequest) {
         // Seed from the Home row that was on screen + the shared pool.
         browse.seedSeeAll(request)
+        if (request.fromOtt) {
+            // OTT page always opens at the top, focus on the first
+            // title -- not wherever a previous visit left it.
+            val ottState = browse.resetOttOpen(request)
+            scope.launch { runCatching { ottState.gridState.scrollToItem(0) } }
+        }
         seeAll = request
     }
 
@@ -1184,15 +1190,28 @@ private fun HomeScreen(
         }
     }
 
-    // Explicit D-pad Up from the first row back to the hero top:
-    // geometry search could not reach the hero buttons once the
-    // hero item scrolled out of composition, so scrolling back up
-    // stopped at Browse by OTT and never returned to the first
-    // Home view (Md.'s video, 2026-12-30). Up now scrolls the
-    // column to item 0 and lands on hero Play by identity.
+    // Explicit D-pad Up chain at the top of Home: Browse by OTT
+    // -> Continue Watching -> hero top (Md., 2026-12-30).
+    // Geometry search could not reach the hero buttons once the
+    // hero item scrolled out of composition, and Up from the OTT
+    // row did not reliably land on Continue Watching either, so
+    // scrolling back up stopped at Browse by OTT and never
+    // returned to the first Home view. Each step now scrolls the
+    // column to the target row and lands by focus identity; with
+    // no Continue Watching, OTT is the first row and Up goes
+    // straight to hero Play.
     val firstRowId = firstRowEntry?.let {
         config.enabledHomeRows.getOrNull(it.first - 1)?.id
     }
+    val continueRowIndex = config.enabledHomeRows.indexOfFirst { it.kind == "continue" }
+    val ottRowIndex = config.enabledHomeRows.indexOfFirst { it.kind == "ott" }
+    val continueEntryKey = if (continueRowIndex >= 0) {
+        progress.firstOrNull()?.let {
+            FocusKeys.homeContinue(
+                config.enabledHomeRows[continueRowIndex].id, it.type, it.id,
+            )
+        }
+    } else null
     fun focusHeroTop() {
         scope.launch {
             state.focusedKey = "hero|play"
@@ -1200,17 +1219,39 @@ private fun HomeScreen(
             restoreFocus(entryFocus)
         }
     }
-    fun Modifier.heroUp(rowId: String): Modifier =
-        if (rowId == firstRowId) {
+    fun focusContinueRow() {
+        val key = continueEntryKey ?: return focusHeroTop()
+        scope.launch {
+            state.focusedKey = key
+            runCatching { state.listState.scrollToItem(continueRowIndex + 1) }
+            val rowState = state.rowState(key.substringBefore('|'))
+            if (rowState.layoutInfo.visibleItemsInfo.none { it.index == 0 }) {
+                runCatching { rowState.scrollToItem(0) }
+            }
+            restoreFocus(restoreCardFocus)
+        }
+    }
+    fun Modifier.rowUp(rowId: String): Modifier {
+        val rowIndex = config.enabledHomeRows.indexOfFirst { it.id == rowId }
+        val target: (() -> Unit)? = when {
+            // OTT with Continue Watching above it: Up lands on
+            // Continue Watching first, never skips to the hero.
+            rowIndex == ottRowIndex && continueEntryKey != null &&
+                continueRowIndex in 0 until ottRowIndex -> ::focusContinueRow
+            rowId == firstRowId -> ::focusHeroTop
+            else -> null
+        }
+        return if (target != null) {
             this.onPreviewKeyEvent { event ->
                 if (event.type == KeyEventType.KeyDown &&
                     event.key == Key.DirectionUp
                 ) {
-                    focusHeroTop()
+                    target()
                     true
                 } else false
             }
         } else this
+    }
 
     Box(Modifier.fillMaxSize()) {
         if (UiPresetState.config.preset == UiPreset.AMBIENT_GLASS) {
@@ -1388,7 +1429,7 @@ private fun HomeScreen(
                                         val key = FocusKeys.homeContinue(row.id, p.type, p.id)
                                         ContinueCard(
                                             p, accent,
-                                            modifier = Modifier.heroUp(row.id).then(
+                                            modifier = Modifier.rowUp(row.id).then(
                                                 if (key == state.focusedKey) {
                                                     Modifier.focusRequester(restoreCardFocus)
                                                 } else Modifier
@@ -1417,7 +1458,7 @@ private fun HomeScreen(
                                         val key = FocusKeys.homeOtt(row.id, ott.name)
                                         OttCard(
                                             ott, accent,
-                                            modifier = Modifier.heroUp(row.id).then(
+                                            modifier = Modifier.rowUp(row.id).then(
                                                 if (key == state.focusedKey) {
                                                     Modifier.focusRequester(restoreCardFocus)
                                                 } else Modifier
@@ -1432,6 +1473,7 @@ private fun HomeScreen(
                                                     title = ott.name,
                                                     type = null,
                                                     section = section,
+                                                    fromOtt = true,
                                                 )
                                             )
                                         }
@@ -1481,7 +1523,7 @@ private fun HomeScreen(
                                             )
                                             val headerKey = FocusKeys.homeSeeAllHeader(row.id)
                                             Box(
-                                                Modifier.heroUp(row.id)
+                                                Modifier.rowUp(row.id)
                                                     .then(
                                                         if (state.focusedKey == headerKey) {
                                                             Modifier.focusRequester(restoreCardFocus)
@@ -1509,7 +1551,7 @@ private fun HomeScreen(
                                                 val key = FocusKeys.homePoster(row.id, item)
                                                 PosterCard(
                                                     item, accent,
-                                                    modifier = Modifier.heroUp(row.id).then(
+                                                    modifier = Modifier.rowUp(row.id).then(
                                                         if (key == state.focusedKey) {
                                                             Modifier.focusRequester(restoreCardFocus)
                                                         } else Modifier
@@ -1537,7 +1579,7 @@ private fun HomeScreen(
                                                 val tileKey = FocusKeys.homeSeeAllTile(row.id)
                                                 SeeAllTile(
                                                     row.title, accent,
-                                                    modifier = Modifier.heroUp(row.id).then(
+                                                    modifier = Modifier.rowUp(row.id).then(
                                                         if (tileKey == state.focusedKey) {
                                                             Modifier.focusRequester(restoreCardFocus)
                                                         } else Modifier
