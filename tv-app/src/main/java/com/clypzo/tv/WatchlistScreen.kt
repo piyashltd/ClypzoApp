@@ -83,7 +83,9 @@ fun TvWatchlistScreen(
     }
 
     val layout = LocalTvLayout.current
+    var backdropItem by remember { mutableStateOf<ContentSummary?>(null) }
     Box(Modifier.fillMaxSize()) {
+    TvFocusBackdrop(backdropItem)
     Column(Modifier.fillMaxSize().padding(start = layout.pagePadding, end = layout.pagePadding, top = layout.pagePadding + layout.topInset, bottom = layout.pagePadding)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -158,7 +160,7 @@ fun TvWatchlistScreen(
                                         Modifier.focusRequester(restoreFocusRequester)
                                     } else Modifier
                                 ),
-                                onFocused = { state.focusedKey = key },
+                                onFocused = { state.focusedKey = key; backdropItem = item },
                             ) { state.focusedKey = key; onOpen(item) }
                             Spacer(Modifier.height(6.dp))
                             Box(

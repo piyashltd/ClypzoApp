@@ -132,9 +132,11 @@ fun TvSearchScreen(accent: Color, state: SearchBrowseState, onOpen: (ContentSumm
     }
 
     val layout = LocalTvLayout.current
+    var backdropItem by remember { mutableStateOf<ContentSummary?>(null) }
     Box(Modifier.fillMaxSize()) {
+    TvFocusBackdrop(backdropItem)
     Row(
-        Modifier.fillMaxSize().padding(start = layout.pagePadding, end = layout.pagePadding, top = layout.pagePadding + layout.topInset, bottom = layout.pagePadding)
+        Modifier.fillMaxSize().padding(start = layout.pagePadding, end = layout.pagePadding, top = layout.pagePadding + layout.topInset, bottom = layout.pagePadding + layout.bottomInset)
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 val native = event.nativeKeyEvent
@@ -249,7 +251,7 @@ fun TvSearchScreen(accent: Color, state: SearchBrowseState, onOpen: (ContentSumm
                                 Modifier.focusRequester(restoreFocusRequester)
                             } else Modifier
                         ),
-                        onFocused = { state.focusedKey = key },
+                        onFocused = { state.focusedKey = key; backdropItem = item },
                     ) { state.focusedKey = key; onOpen(item) }
                 }
             }

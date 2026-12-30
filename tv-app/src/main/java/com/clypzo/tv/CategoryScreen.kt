@@ -245,7 +245,9 @@ fun CategoryScreen(
     }
 
     val layout = LocalTvLayout.current
+    var backdropItem by remember { mutableStateOf<ContentSummary?>(null) }
     Box(Modifier.fillMaxSize()) {
+        TvFocusBackdrop(backdropItem)
         Column(
             Modifier.fillMaxSize().padding(
                 start = layout.pagePadding, top = layout.pagePadding * 0.8f + layout.topInset,
@@ -422,7 +424,7 @@ fun CategoryScreen(
                                     Modifier.focusRequester(restoreCardFocus)
                                 } else Modifier
                             ),
-                            onFocused = { state.focusedKey = key },
+                            onFocused = { state.focusedKey = key; backdropItem = item },
                         ) { state.focusedKey = key; onOpen(item) }
                     }
                 }

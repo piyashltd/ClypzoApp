@@ -591,7 +591,7 @@ private fun BoxScope.RightRailNav(current: Screen, accent: Color, onSelect: (Scr
             var focused by remember(item.screen) { mutableStateOf(false) }
             val selected = current == item.screen
             Row(
-                Modifier.fillMaxWidth().height(50.dp)
+                Modifier.fillMaxWidth().height(46.dp)
                     .background(
                         when {
                             focused -> accent
@@ -625,9 +625,9 @@ private fun BoxScope.TopStripNav(current: Screen, accent: Color, onSelect: (Scre
         Modifier.align(Alignment.TopCenter).fillMaxWidth().height(62.dp)
             .background(Color(0xE61B1035))
             .border(1.dp, accent.copy(alpha = 0.35f))
-            .padding(horizontal = 28.dp),
+            .padding(horizontal = 18.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Box(
             Modifier.size(38.dp).background(accent, RoundedCornerShape(8.dp)),
@@ -637,7 +637,7 @@ private fun BoxScope.TopStripNav(current: Screen, accent: Color, onSelect: (Scre
                 tint = Color.Black, modifier = Modifier.size(24.dp))
         }
         Text("CLYPZO", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Black)
-        Spacer(Modifier.width(22.dp))
+        Spacer(Modifier.width(12.dp))
         NavItems.forEach { item ->
             var focused by remember(item.screen) { mutableStateOf(false) }
             val selected = current == item.screen
@@ -649,10 +649,10 @@ private fun BoxScope.TopStripNav(current: Screen, accent: Color, onSelect: (Scre
                     )
                     .onFocusChanged { focused = it.isFocused }
                     .focusable().clickable { onSelect(item.screen) }
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                    .padding(horizontal = 9.dp, vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text(item.label.uppercase(), fontSize = 14.sp, maxLines = 1,
+                Text(item.label.uppercase(), fontSize = 13.sp, maxLines = 1,
                     fontWeight = FontWeight.Bold,
                     color = when {
                         focused -> Color.Black
@@ -883,6 +883,8 @@ private fun HomeScreen(
     }
 
     val layout = LocalTvLayout.current
+    val scope = rememberCoroutineScope()
+    var backdropJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val hero = state.hero
     val progress = store.progress()
     // Idle hero rotation: latest titles cycle with a crossfade while
@@ -1244,12 +1246,19 @@ private fun HomeScreen(
                                                         } else Modifier
                                                     ),
                                                     onFocused = {
-                                                        // Hero stays put while
-                                                        // browsing: swapping the
-                                                        // full-screen backdrop on
-                                                        // every press made the
-                                                        // page feel like it moved.
                                                         state.focusedKey = key
+                                                        // Backdrop (and hero)
+                                                        // follows poster focus,
+                                                        // debounced so fast
+                                                        // scrolling does not
+                                                        // flicker.
+                                                        backdropJob?.cancel()
+                                                        backdropJob = scope.launch {
+                                                            delay(300)
+                                                            if (state.focusedKey == key) {
+                                                                state.hero = item
+                                                            }
+                                                        }
                                                     },
                                                 ) { state.focusedKey = key; onOpen(item) }
                                             }
@@ -1392,6 +1401,50 @@ private fun OttCard(
             )
         }
     }
+}
+
+
+/**
+ * Full-screen backdrop that follows poster focus (Md.'s request,
+ * 2026-12-30): as D-pad focus scrolls across posters, the backdrop
+ * crossfades to the focused title. Debounced 300ms so rapid
+ * scrolling does not flicker through every poster, and dimmed with
+ * gradients so titles/cards stay readable.
+ */
+@Composable
+internal fun TvFocusBackdrop(item: ContentSummary?) {
+    var shown by remember { mutableStateOf<ContentSummary?>(null) }
+    LaunchedEffect(item?.cardKey()) {
+        if (item == null) return@LaunchedEffect
+        delay(300)
+        shown = item
+    }
+    val current = shown ?: return
+    Crossfade(
+        targetState = current,
+        animationSpec = TvMotion.backdropFade(),
+        label = "focusBackdrop",
+    ) { target ->
+        AsyncImage(
+            model = ImageRequest.Builder(LocalContext.current)
+                .data(target.backdrop.ifBlank { target.poster })
+                .size(1280, 720)
+                .crossfade(true)
+                .build(),
+            contentDescription = null,
+            modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
+        )
+    }
+    Box(
+        Modifier.fillMaxSize().background(
+            Brush.horizontalGradient(listOf(Bg, Bg.copy(alpha = 0.82f), Bg.copy(alpha = 0.45f)))
+        )
+    )
+    Box(
+        Modifier.fillMaxSize().background(
+            Brush.verticalGradient(listOf(Bg.copy(alpha = 0.35f), Bg.copy(alpha = 0.72f), Bg))
+        )
+    )
 }
 
 /**
