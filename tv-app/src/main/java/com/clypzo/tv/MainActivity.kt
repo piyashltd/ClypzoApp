@@ -406,6 +406,28 @@ private object TvPivotSpec : BringIntoViewSpec {
 }
 
 /**
+ * Detail page only: scroll the minimum needed, and not at all when
+ * the focused button is already fully visible. The pivot spec above
+ * dragged the whole detail page up on entry so Play parked at 32%
+ * of the screen and Back/title were cut off at the top (Md.'s TV
+ * video, 2026-12-30) -- detail must open at the very top with Play
+ * focused and Back visible. Horizontal rows inside detail keep the
+ * pivot spec via their own provider.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+private object TvDetailSpec : BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+        val margin = 24f
+        return when {
+            offset < margin -> offset - margin
+            offset + size > containerSize - margin ->
+                offset + size - (containerSize - margin)
+            else -> 0f
+        }
+    }
+}
+
+/**
  * Preset navigation, always an overlay so it never pushes content:
  * Ambient Glass floats a text pill at the top (the settled look),
  * Cinema Dark expands its left rail with labels on focus, Otaku Grid
@@ -1494,11 +1516,12 @@ private fun DetailScreen(
         Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(Bg, Bg.copy(alpha = 0.78f), Color.Transparent))))
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Bg.copy(alpha = 0.7f), Bg))))
 
+        CompositionLocalProvider(LocalBringIntoViewSpec provides TvDetailSpec) {
         LazyColumn(
             Modifier.fillMaxSize(),
             userScrollEnabled = false,
             state = state.listState,
-            contentPadding = PaddingValues(start = layout.pagePadding, end = layout.pagePadding, top = layout.pagePadding * 0.6f + layout.topInset, bottom = layout.pagePadding),
+            contentPadding = PaddingValues(start = layout.pagePadding, end = layout.pagePadding, top = layout.pagePadding * 0.6f, bottom = layout.pagePadding),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             item {
@@ -1599,6 +1622,7 @@ private fun DetailScreen(
                 item {
                     Column {
                         if (detail.seasons.size > 1) {
+                            CompositionLocalProvider(LocalBringIntoViewSpec provides TvPivotSpec) {
                             LazyRow(userScrollEnabled = false, 
                                 state = state.seasonRowState,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1623,10 +1647,12 @@ private fun DetailScreen(
                                     }
                                 }
                             }
+                            }
                             Spacer(Modifier.height(16.dp))
                         }
                         Text("Episodes", color = Color.White, fontSize = layout.rowTitleSize, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(14.dp))
+                        CompositionLocalProvider(LocalBringIntoViewSpec provides TvPivotSpec) {
                         LazyRow(userScrollEnabled = false, 
                             state = state.episodeRowState(season),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1660,6 +1686,7 @@ private fun DetailScreen(
                                 }
                             }
                         }
+                        }
                     }
                 }
             }
@@ -1692,6 +1719,7 @@ private fun DetailScreen(
                     Column {
                         Text("More Like This", color = Color.White, fontSize = layout.rowTitleSize, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(12.dp))
+                        CompositionLocalProvider(LocalBringIntoViewSpec provides TvPivotSpec) {
                         LazyRow(userScrollEnabled = false, 
                             state = state.relatedState,
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -1712,9 +1740,11 @@ private fun DetailScreen(
                                 }
                             }
                         }
+                        }
                     }
                 }
             }
+        }
         }
     }
 }

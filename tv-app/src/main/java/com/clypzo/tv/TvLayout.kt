@@ -63,12 +63,19 @@ fun tvLayoutMetrics(widthDp: Float, heightDp: Float, preset: UiPreset = UiPreset
         UiPreset.OTAKU_GRID -> 84.dp
         UiPreset.CINEMA_DARK -> 96.dp
     }
-    val topInset = if (preset == UiPreset.AMBIENT_GLASS) 92.dp else 0.dp
     val pagePadding = when {
         widthDp >= 1350f -> 56.dp
         widthDp >= 800f -> 42.dp
         else -> 28.dp
     }
+    // Ambient top pill: 18dp top margin + 58dp pill = bottom edge at
+    // 76dp. Screens add pagePadding (or 0.8x) on top of this inset,
+    // so the inset is only the remainder up to a ~96dp content top --
+    // a full 92dp inset plus pagePadding pushed every title far below
+    // the nav bar (Md.'s TV photo, 2026-12-30).
+    val topInset = if (preset == UiPreset.AMBIENT_GLASS) {
+        (96f - pagePadding.value).coerceAtLeast(0f).dp
+    } else 0.dp
     // Fit `columns` posters (plus gaps and a peek of the next card)
     // into the content area beside the side menu.
     val contentWidth = widthDp - menuWidth.value - pagePadding.value * 2
