@@ -9,8 +9,8 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 object TvVersion {
-    const val CODE = 25
-    const val NAME = "1.9.8"
+    const val CODE = 26
+    const val NAME = "1.9.9"
 }
 
 data class TvUpdateInfo(
@@ -33,7 +33,7 @@ object UpdateChecker {
     private const val UPDATE_URL =
         "https://raw.githubusercontent.com/piyashltd/ClypzoApp/main/tv-update.json"
 
-    private val http = OkHttpClient.Builder()
+    private val http = TvTrust.builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .callTimeout(30, TimeUnit.SECONDS)

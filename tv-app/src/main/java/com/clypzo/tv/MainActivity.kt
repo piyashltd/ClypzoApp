@@ -97,12 +97,16 @@ private enum class Screen { Home, Drama, Series, Movies, Anime, Search, Watchlis
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Bundled modern trust roots first: every HTTP client below
+        // (Coil here, API/player/subtitles/update later) uses them.
+        TvTrust.init(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // Rich image pipeline: SVG OTT logos, animated GIF/WebP artwork,
         // memory + disk cache so posters/backdrops never re-decode (and
         // never flicker) while browsing with the remote.
         Coil.setImageLoader(
             ImageLoader.Builder(this)
+                .okHttpClient(TvTrust.builder().build())
                 .components {
                     add(SvgDecoder.Factory())
                     if (Build.VERSION.SDK_INT >= 28) {

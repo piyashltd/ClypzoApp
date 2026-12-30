@@ -180,7 +180,7 @@ object TvConfigLoader {
     private const val PREFS = "clypzo_tv_config"
     private const val KEY_JSON = "sections_json"
 
-    private val http = OkHttpClient.Builder()
+    private val http = TvTrust.builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .callTimeout(30, TimeUnit.SECONDS)

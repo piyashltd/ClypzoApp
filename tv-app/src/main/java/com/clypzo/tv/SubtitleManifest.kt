@@ -36,7 +36,7 @@ object SubtitleManifest {
     private const val MANIFEST_URL =
         "https://raw.githubusercontent.com/piyashltd/subtitles-db/main/subtitles.json"
 
-    private val http: OkHttpClient = OkHttpClient.Builder()
+    private val http: OkHttpClient = TvTrust.builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .build()

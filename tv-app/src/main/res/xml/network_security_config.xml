@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Old Android TV firmware can miss modern root CAs, which makes valid
+  HTTPS endpoints fail with "Trust anchor for certification path not
+  found". Trust the union of the system store and the bundled Mozilla
+  root bundle (res/raw/cacert.pem, the same file TvTrust loads for
+  OkHttp). Cleartext stays off and verification stays on.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/cacert" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

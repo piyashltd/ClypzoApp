@@ -106,7 +106,7 @@ private data class UpdateProgress(
 }
 
 private object UpdateDownloader {
-    private val http = OkHttpClient.Builder()
+    private val http = TvTrust.builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         // No call timeout: a 17 MB APK on a slow TV connection may

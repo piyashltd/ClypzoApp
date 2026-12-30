@@ -59,7 +59,7 @@ object ApiClient {
 
     val BASE_URL: String get() = baseUrl
 
-    private val http: OkHttpClient = OkHttpClient.Builder()
+    private val http: OkHttpClient = TvTrust.builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .callTimeout(45, TimeUnit.SECONDS)

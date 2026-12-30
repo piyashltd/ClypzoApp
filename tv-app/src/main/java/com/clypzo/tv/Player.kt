@@ -86,7 +86,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import okhttp3.Request
 
 data class PlayRequest(
@@ -167,7 +166,7 @@ fun TvPlayer(
             // connection pooling for segment downloads.
             .setMediaSourceFactory(
                 DefaultMediaSourceFactory(context)
-                    .setDataSourceFactory(OkHttpDataSource.Factory(OkHttpClient()))
+                    .setDataSourceFactory(OkHttpDataSource.Factory(TvTrust.builder().build()))
             )
         if (defaults.lowRam) {
             builder.setLoadControl(
@@ -2187,7 +2186,7 @@ private fun subtitleLangDisplayName(lang: String): String {
     return lang.trim().replaceFirstChar { it.titlecase(Locale.ENGLISH) }
 }
 
-private val subtitleHttpClient: OkHttpClient = OkHttpClient.Builder()
+private val subtitleHttpClient: OkHttpClient = TvTrust.builder()
     .connectTimeout(15, TimeUnit.SECONDS)
     .readTimeout(20, TimeUnit.SECONDS)
     .build()

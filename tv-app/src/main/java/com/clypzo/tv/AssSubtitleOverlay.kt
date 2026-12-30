@@ -460,7 +460,7 @@ private suspend fun downloadTypefaceLocked(context: Context): Typeface? =
             if (target.isFile && hasFontMagic(target)) {
                 return@runCatching Typeface.createFromFile(target)
             }
-            val client = OkHttpClient.Builder()
+            val client = TvTrust.builder()
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(20, TimeUnit.SECONDS)
                 .build()
