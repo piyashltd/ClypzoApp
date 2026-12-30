@@ -158,7 +158,12 @@ fun TvSettingsScreen(accent: Color, store: Store, preset: UiPreset, onPresetChan
                                 updateInfo = it
                                 updateText = when {
                                     it.isNewer && it.apkUrl.isNotBlank() ->
-                                        "Update ${it.versionName} available - select to download"
+                                        "Update ${it.versionName} available" +
+                                            if (it.apkSize > 0) {
+                                                " (${"%.1f".format(it.apkSize / 1048576.0)} MB)"
+                                            } else {
+                                                ""
+                                            } + " - select to download"
                                     it.isNewer -> "Update ${it.versionName} is coming soon"
                                     else -> "You are using the latest version"
                                 }

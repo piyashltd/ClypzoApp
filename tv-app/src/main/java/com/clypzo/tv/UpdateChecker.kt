@@ -17,6 +17,7 @@ data class TvUpdateInfo(
     val versionCode: Int,
     val versionName: String,
     val apkUrl: String,
+    val apkSize: Long,
     val changelog: String,
 ) {
     val isNewer: Boolean get() = versionCode > TvVersion.CODE
@@ -46,6 +47,7 @@ object UpdateChecker {
                 versionCode = json.optInt("versionCode", TvVersion.CODE),
                 versionName = json.optString("versionName", TvVersion.NAME),
                 apkUrl = json.optString("apkUrl"),
+                apkSize = json.optLong("apkSize", 0L),
                 changelog = json.optString("changelog"),
             )
         }

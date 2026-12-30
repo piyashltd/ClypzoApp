@@ -133,6 +133,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ClypzoTvApp() {
     val context = LocalContext.current
