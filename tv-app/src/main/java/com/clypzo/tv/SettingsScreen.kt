@@ -1,7 +1,5 @@
 package com.clypzo.tv
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,15 +16,20 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 
 @Composable
-fun TvSettingsScreen(accent: Color, store: Store, preset: UiPreset, entryFocus: FocusRequester, onPresetChange: (UiPreset) -> Unit) {
-    val context = LocalContext.current
+fun TvSettingsScreen(
+    accent: Color,
+    store: Store,
+    preset: UiPreset,
+    entryFocus: FocusRequester,
+    onOpenUpdate: (TvUpdateInfo) -> Unit,
+    onPresetChange: (UiPreset) -> Unit,
+) {
     val scope = rememberCoroutineScope()
     var autoNext by remember { mutableStateOf(store.autoNext) }
     var lowRam by remember { mutableStateOf(store.lowRam) }
@@ -42,11 +45,10 @@ fun TvSettingsScreen(accent: Color, store: Store, preset: UiPreset, entryFocus: 
     var updateInfo by remember { mutableStateOf<TvUpdateInfo?>(null) }
     var checking by remember { mutableStateOf(false) }
 
-    fun openUpdate(info: TvUpdateInfo) {
-        runCatching {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.apkUrl)))
-        }.onFailure { updateText = "Could not open the update link" }
-    }
+    // Direct update: reopen the same themed Update Available
+    // dialog (download progress + install) instead of sending
+    // the APK link to a browser/external app.
+    fun openUpdate(info: TvUpdateInfo) = onOpenUpdate(info)
 
     fun runUpdateCheck() {
         if (checking) return
@@ -63,7 +65,7 @@ fun TvSettingsScreen(accent: Color, store: Store, preset: UiPreset, entryFocus: 
                                     " (${"%.1f".format(it.apkSize / 1048576.0)} MB)"
                                 } else {
                                     ""
-                                } + " - select to download"
+                                } + " - select to update"
                         it.isNewer -> "Update ${it.versionName} available soon"
                         // Manifest versionCode == installed versionCode:
                         // the apkUrl points at this same build, so there
@@ -114,9 +116,9 @@ fun TvSettingsScreen(accent: Color, store: Store, preset: UiPreset, entryFocus: 
                 TvSettingRow(
                     "Update ${info.versionName} available",
                     if (info.apkSize > 0) {
-                        "Download (${"%.1f".format(info.apkSize / 1048576.0)} MB)"
+                        "Update now (${"%.1f".format(info.apkSize / 1048576.0)} MB)"
                     } else {
-                        "Download"
+                        "Update now"
                     },
                     accent,
                 ) { openUpdate(info) }

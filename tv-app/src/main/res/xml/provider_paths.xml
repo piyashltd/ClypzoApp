@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Direct in-app update: the downloaded APK lives in the
+         app-private cache and is handed to the system installer
+         through FileProvider (UpdateDialog.kt). -->
+    <cache-path
+        name="update_apk"
+        path="updates/" />
+</paths>

@@ -152,26 +152,23 @@ private fun ClypzoTvApp() {
             if (remote.signature != config.signature) config = remote
         }
     }
-    // In-app update: check tv-update.json once at launch. Before
-    // this, the check only ran if the user found and selected the
-    // update row at the bottom of Settings, so a published update
-    // never announced itself. A newer manifest versionCode shows a
-    // banner (below); the same versionCode as the installed app
-    // correctly shows nothing.
+    // Direct in-app update: check tv-update.json once at launch.
+    // A newer manifest versionCode opens the Update Available
+    // dialog (below) in the active theme's colours -- Update Now
+    // downloads and installs right here, Later dismisses it for
+    // this session and Settings can reopen the same dialog. The
+    // same versionCode as the installed app correctly shows
+    // nothing. (Md.'s TV photo, 2026-12-30: the old banner only
+    // told him to go to Settings; he wants the demo's direct
+    // screen in whichever theme is active.)
     var updateInfo by remember { mutableStateOf<TvUpdateInfo?>(null) }
-    var updateBannerVisible by remember { mutableStateOf(false) }
+    var updateDialogVisible by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         runCatching { UpdateChecker.check() }.onSuccess { info ->
             if (info.isNewer && info.apkUrl.isNotBlank()) {
                 updateInfo = info
-                updateBannerVisible = true
+                updateDialogVisible = true
             }
-        }
-    }
-    LaunchedEffect(updateBannerVisible) {
-        if (updateBannerVisible) {
-            delay(15_000)
-            updateBannerVisible = false
         }
     }
     // Hoisted browse cache: tab/section/filter/scroll/focus survive
@@ -373,7 +370,13 @@ private fun ClypzoTvApp() {
                         )
                         Screen.Search -> TvSearchScreen(accent, browse.search, contentEntryFocus, onOpen = ::openDetail)
                         Screen.Watchlist -> TvWatchlistScreen(accent, store, browse.watchlist, contentEntryFocus, onOpen = ::openDetail)
-                        Screen.Settings -> TvSettingsScreen(accent, store, preset, contentEntryFocus) { next ->
+                        Screen.Settings -> TvSettingsScreen(
+                            accent, store, preset, contentEntryFocus,
+                            onOpenUpdate = { info ->
+                                updateInfo = info
+                                updateDialogVisible = true
+                            },
+                        ) { next ->
                             preset = next
                             store.uiPreset = next
                             UiPresetState.apply(next)
@@ -412,32 +415,22 @@ private fun ClypzoTvApp() {
               }
             }
         }
-        // Update banner: informational only (never steals D-pad
-        // focus while browsing); download lives in Settings, where
-        // the same check now runs automatically on entry.
+        // Direct Update Available dialog, themed by the active
+        // preset. It waits for the splash to finish and never
+        // interrupts the player or a detail page: if the launch
+        // check lands late, it appears on return to browsing.
         val pendingUpdate = updateInfo
-        if (updateBannerVisible && pendingUpdate != null && !showSplash &&
-            playRequest == null && detail == null && screen != Screen.Settings
+        if (updateDialogVisible && pendingUpdate != null && !showSplash &&
+            playRequest == null && detail == null
         ) {
-            Box(
-                Modifier.fillMaxSize().padding(bottom = 96.dp),
-                contentAlignment = Alignment.BottomCenter,
-            ) {
-                Row(
-                    Modifier.shadow(20.dp, RoundedCornerShape(50))
-                        .background(Color(0xE60D1321), RoundedCornerShape(50))
-                        .border(1.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(50))
-                        .padding(horizontal = 24.dp, vertical = 13.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(Modifier.size(10.dp).background(accent, RoundedCornerShape(50)))
-                    Spacer(Modifier.width(12.dp))
-                    Text(
-                        "Update ${pendingUpdate.versionName} available - open Settings to download",
-                        color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold,
-                    )
-                }
-            }
+            TvUpdateDialog(
+                info = pendingUpdate,
+                config = UiPresets.configFor(preset),
+                onLater = {
+                    updateDialogVisible = false
+                    scope.launch { restoreFocus(contentEntryFocus) }
+                },
+            )
         }
         if (loadingDetail) {
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
@@ -459,7 +452,11 @@ private fun ClypzoTvApp() {
         if (showSplash) {
             TvSplash(UiPresets.configFor(preset)) {
                 showSplash = false
-                scope.launch { restoreFocus(contentEntryFocus) }
+                // If an update dialog is waiting behind the splash,
+                // it takes focus itself; do not yank focus to Home.
+                if (updateInfo == null || !updateDialogVisible) {
+                    scope.launch { restoreFocus(contentEntryFocus) }
+                }
             }
         }
     }
