@@ -16,7 +16,7 @@
       "owner": "gradle-failure",
       "pattern": [
         {
-          "regexp": "^(FAILURE: .*|\\* What went wrong:.*|Execution failed for task .*|> .*)$",
+          "regexp": "^(FAILURE: .*|Execution failed for task .*|A failure occurred while executing .*|Could not resolve .*|Could not find .*|Duplicate class .*|.*error: .*)$",
           "message": 1
         }
       ]
