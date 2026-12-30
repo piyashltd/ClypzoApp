@@ -403,14 +403,9 @@ fun CategoryScreen(
                     }
                 }
                 else -> LazyVerticalGrid(userScrollEnabled = false, 
-                    columns = GridCells.Fixed(
-                        when (UiPresetState.config.preset) {
-                            // Ambient Glass now uses original vertical
-                            // posters, so it gets the full clean grid;
-                            // compact Otaku posters pack one more across.
-layout.gridColumns
-                        }
-                    ),
+                    // Ambient Glass uses original vertical posters;
+                    // Otaku Grid packs one extra column (see TvLayout).
+                    columns = GridCells.Fixed(layout.gridColumns),
                     state = state.gridState,
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                     verticalArrangement = Arrangement.spacedBy(22.dp),
