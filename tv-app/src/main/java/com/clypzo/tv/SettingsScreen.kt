@@ -25,7 +25,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 
 @Composable
-fun TvSettingsScreen(accent: Color, store: Store, preset: UiPreset, onPresetChange: (UiPreset) -> Unit) {
+fun TvSettingsScreen(accent: Color, store: Store, preset: UiPreset, entryFocus: FocusRequester, onPresetChange: (UiPreset) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var autoNext by remember { mutableStateOf(store.autoNext) }
@@ -48,7 +48,7 @@ fun TvSettingsScreen(accent: Color, store: Store, preset: UiPreset, onPresetChan
     }
 
     val layout = LocalTvLayout.current
-    val initialFocus = remember { FocusRequester() }
+    val initialFocus = entryFocus
     // First visit: land on the active preset card, not the nav pill.
     LaunchedEffect(Unit) { restoreFocus(initialFocus) }
     LazyColumn(

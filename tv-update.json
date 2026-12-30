@@ -1,1 +1,1 @@
-{"apkUrl": "", "changelog": "Full bug-fix audit: Home D-pad scroll down fixed (initial focus + bring-into-view), focus traps removed on every screen, player aspect/settings/ended/subtitle fixes, watchlist/progress/config data fixes.", "versionCode": 13, "versionName": "1.9.2"}
+{"apkUrl": "", "changelog": "Cinematic opening splash in the active theme colours (all 6 presets); D-pad focus fixed: Down from the Home tab now lands on hero Play, hero Down reaches the first row, every nav style exits into the page explicitly.", "versionCode": 14, "versionName": "1.9.3"}

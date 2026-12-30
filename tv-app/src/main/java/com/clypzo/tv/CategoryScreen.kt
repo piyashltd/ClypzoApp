@@ -156,6 +156,7 @@ fun CategoryScreen(
     state: CatalogBrowseState,
     accent: Color,
     onOpen: (ContentSummary) -> Unit,
+    entryFocus: FocusRequester,
     fixedSection: SectionConfig? = null,
     onBack: (() -> Unit)? = null,
 ) {
@@ -211,7 +212,9 @@ fun CategoryScreen(
         CatalogFilters.apply(allItems.orEmpty(), filterState)
     }
 
-    val filterButtonFocus = remember { FocusRequester() }
+    // Nav D-pad exit lands on the Filter button (always composed
+    // header), so entryFocus doubles as its requester.
+    val filterButtonFocus = entryFocus
     val restoreCardFocus = remember { FocusRequester() }
     var panelWasOpen by remember { mutableStateOf(false) }
     LaunchedEffect(state.panelOpen) {

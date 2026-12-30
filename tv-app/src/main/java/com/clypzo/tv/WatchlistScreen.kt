@@ -22,6 +22,7 @@ fun TvWatchlistScreen(
     accent: Color,
     store: Store,
     state: WatchlistBrowseState,
+    entryFocus: FocusRequester,
     onOpen: (ContentSummary) -> Unit,
 ) {
     // Filter/scroll state hoisted to the app root (Back from Detail
@@ -46,7 +47,7 @@ fun TvWatchlistScreen(
     // Focus restore (Back from Detail, and after Remove): card
     // scrolled back into view, Filter / Clear by identity.
     val restoreFocusRequester = remember { FocusRequester() }
-    val filterButtonFocus = remember { FocusRequester() }
+    val filterButtonFocus = entryFocus
     var focusRestored by remember { mutableStateOf(false) }
     var lastRestoreTick by remember { mutableIntStateOf(state.restoreTick) }
     LaunchedEffect(visible.isNotEmpty(), state.restoreTick) {

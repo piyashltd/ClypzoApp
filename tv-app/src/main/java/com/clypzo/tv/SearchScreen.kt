@@ -27,7 +27,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
 @Composable
-fun TvSearchScreen(accent: Color, state: SearchBrowseState, onOpen: (ContentSummary) -> Unit) {
+fun TvSearchScreen(accent: Color, state: SearchBrowseState, entryFocus: FocusRequester, onOpen: (ContentSummary) -> Unit) {
     // State is hoisted to the app root: Back from Detail returns to the
     // same query, filter, results and scroll with no refetch.
     var query by state::query
@@ -101,7 +101,7 @@ fun TvSearchScreen(accent: Color, state: SearchBrowseState, onOpen: (ContentSumm
     // Focus restore (Back from Detail): card scrolled back into view,
     // Filter button and on-screen keys by identity. Once per entry.
     val restoreFocusRequester = remember { FocusRequester() }
-    val filterButtonFocus = remember { FocusRequester() }
+    val filterButtonFocus = entryFocus
     var focusRestored by remember { mutableStateOf(false) }
     // First visit: land on the on-screen keyboard, not the nav pill.
     LaunchedEffect(Unit) {
