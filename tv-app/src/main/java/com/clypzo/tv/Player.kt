@@ -1638,7 +1638,6 @@ fun TvPlayer(
                 }
             }
         }
-        }
 
         // External ASS subtitles above the video and controls gradient
         // (below hint/settings/end overlays); bottom dialogue lifts
