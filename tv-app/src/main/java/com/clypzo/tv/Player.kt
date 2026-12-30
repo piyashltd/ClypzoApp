@@ -9,8 +9,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,13 +30,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -146,12 +140,12 @@ private data class PanelRowData(
  *
  * D-pad model: with controls hidden, Left/Right starts scrubbing (accent
  * seek bar + preview bubble), OK pauses/plays and shows controls, Up shows
- * controls, and Down is the Episodes shortcut: the Classic episode grid
- * sheet rises from the bottom (season filter chips on top, 6-column
- * thumbnail cards, Episode X + duration -- never the show title -- with
- * the current episode focused in Solid White and the grid scrolled to
- * it). The Episodes buttons and the Settings Episodes row open the same
- * sheet; Back closes it back to the player. Holding D-pad Up/Down is the sound
+ * controls, and Down is the Episodes shortcut: Design 7 Cinema + Min
+ * opens full-screen (S01 season filter, focused-episode hero, then a
+ * six-card thumbnail strip labelled EP + minute). Only an episode's
+ * own thumbnailUrl is shown; without one the card/hero is a clean
+ * number tile, never a screenshot/poster fallback. The Episodes
+ * buttons and Settings row open the same list; Back returns here. Holding D-pad Up/Down is the sound
  * booster: Up raises the system volume first, then adds LoudnessEnhancer
  * gain up to +15 dB; Down removes boost first, then lowers the volume.
  * A short press keeps its normal controls / Up Next behaviour. With
@@ -247,9 +241,8 @@ fun TvPlayer(
     // Up Next shelf state (kept for the ended/scrub paths).
     var upNextVisible by remember { mutableStateOf(false) }
     var upNextFocusedIndex by remember { mutableIntStateOf(-1) }
-    // Episodes Classic bottom sheet: season filter + grid, opened by
-    // the Episodes buttons, the Settings row, or D-pad Down while the
-    // controls are hidden.
+    // Design 7 Cinema + Min episode list: full-screen hero + strip,
+    // opened by the Episodes buttons, Settings row, or D-pad Down.
     var episodesOpen by remember { mutableStateOf(false) }
     var episodesSeason by remember { mutableIntStateOf(request.episode?.season ?: 1) }
     // External ASS subtitles + the user's Off choice (defaults seed it).
@@ -324,6 +317,18 @@ fun TvPlayer(
     }
     val nextEpisode = upcoming.firstOrNull()
     val hasNext = nextEpisode != null
+
+    // Sprite seek preview for the playing episode (movie fields when
+    // there is no episode). No sprite.vtt = time pill only; screenshots
+    // and posters are never used as a preview fallback.
+    val spriteVttUrl = request.episode?.spriteVttUrl?.takeIf { it.isNotBlank() }
+        ?: request.detail.movieSpriteVttUrl
+    val spriteImageUrl = request.episode?.spriteImageUrl?.takeIf { it.isNotBlank() }
+        ?: request.detail.movieSpriteImageUrl
+    var spriteCues by remember(spriteVttUrl) { mutableStateOf<List<SpriteCue>>(emptyList()) }
+    LaunchedEffect(spriteVttUrl) {
+        spriteCues = loadSpriteCues(spriteVttUrl)
+    }
 
     fun saveProgressNow() {
         onProgressState.value(player.currentPosition.coerceAtLeast(0), player.duration.coerceAtLeast(0))
@@ -507,7 +512,7 @@ fun TvPlayer(
         interaction++
         pendingFocus = settingsFocus
     }
-    /** Episodes Classic sheet: current season first, current card focused. */
+    /** Design 7 episode list: current season first, current card focused. */
     fun openEpisodes() {
         if (request.episode == null || allEpisodes.isEmpty()) return
         episodesSeason = request.episode.season
@@ -897,7 +902,7 @@ fun TvPlayer(
                 !controlsVisible && !settingsOpen && !episodesOpen && !ended && errorMessage == null -> {
                     if (repeat) return true // holding the key must not re-open/move
                     // Shortcut: Down while controls are hidden opens the
-                    // Episodes Classic sheet directly (like Up floats the
+                    // Design 7 episode list directly (like Up floats the
                     // controls); Up shows the controls alone. Movies (no
                     // episodes) just show the controls.
                     if (code == AndroidKeyEvent.KEYCODE_DPAD_DOWN &&
@@ -1264,8 +1269,8 @@ fun TvPlayer(
     fun panelRows(): List<PanelRowData> {
         val rows = when (settingsCategory) {
             null -> categoryRows()
-            // Episodes never render in the side panel; the Classic
-            // bottom sheet owns them (see openEpisodes).
+            // Episodes never render in the side panel; the full-screen
+            // Design 7 list owns them (see openEpisodes).
             SettingsCategory.Episodes -> emptyList()
             SettingsCategory.Quality -> qualityRows()
             SettingsCategory.Audio -> audioRows()
@@ -1289,20 +1294,6 @@ fun TvPlayer(
             }
         }
         return rows
-    }
-
-    // Preview thumbnail for a scrub position. Screenshots carry no
-    // timestamps, so the frame is picked proportionally through the list
-    // (storyboard approximation); backdrop/poster is the fallback.
-    fun previewImage(fraction: Float): String? {
-        val screenshots = request.detail.screenshots.filter { it.isNotBlank() }
-        if (screenshots.isNotEmpty()) {
-            val index = (fraction.coerceIn(0f, 1f) * screenshots.size).toInt()
-                .coerceIn(0, screenshots.lastIndex)
-            return screenshots[index]
-        }
-        return request.detail.summary.backdrop.ifBlank { request.detail.summary.poster }
-            .takeIf { it.isNotBlank() }
     }
 
     // Safety net: if focus is ever nowhere (panel row below the
@@ -1520,7 +1511,8 @@ fun TvPlayer(
                     if (scrub != null && duration > 0) {
                         SeekPreview(
                             fraction = scrub.toFloat() / duration,
-                            imageUrl = previewImage(scrub.toFloat() / duration),
+                            cue = findSpriteCue(spriteCues, scrub / 1000.0),
+                            spriteImageUrl = spriteImageUrl,
                             timeLabel = fmtTime(scrub),
                         )
                         Spacer(Modifier.height(10.dp))
@@ -1717,27 +1709,24 @@ fun TvPlayer(
             )
         }
 
-        // Episodes Classic: bottom sheet grid (season filter on top).
+        // Design 7 Cinema + Min: full-screen hero + thumbnail strip.
         AnimatedVisibility(
             visible = episodesOpen,
-            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
-            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize(),
         ) {
-            EpisodesClassicSheet(
+            EpisodesCinemaList(
                 episodes = allEpisodes,
                 current = request.episode,
                 season = episodesSeason,
-                screenshots = request.detail.screenshots,
-                fallbackImage = request.detail.summary.backdrop
-                    .ifBlank { request.detail.summary.poster },
                 sheetFocus = episodesFocus,
                 onSeasonChange = { season ->
-                    // Focus stays on the season chip; the grid scrolls
-                    // to the current/first card and Down enters it.
+                    // Focus stays on the season chip; Down enters the strip.
                     episodesSeason = season
                     interaction++
                 },
+                onClose = { closeEpisodes() },
                 onSelect = { episode -> playEpisode(episode) },
             )
         }
@@ -2047,16 +2036,17 @@ private fun SeekBar(
     }
 }
 
-/** Scrub preview bubble: thumbnail (when available) above the target time. */
+/** Scrub preview: sprite.vtt frame when available, otherwise time only. */
 @Composable
 private fun SeekPreview(
     fraction: Float,
-    imageUrl: String?,
+    cue: SpriteCue?,
+    spriteImageUrl: String,
     timeLabel: String,
     modifier: Modifier = Modifier,
 ) {
     BoxWithConstraints(modifier.fillMaxWidth()) {
-        val bubbleWidth = 176.dp
+        val bubbleWidth = if (cue != null) 192.dp else 112.dp
         Column(
             Modifier
                 .offset(x = (maxWidth - bubbleWidth) * fraction.coerceIn(0f, 1f))
@@ -2066,14 +2056,12 @@ private fun SeekPreview(
                 .padding(6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            if (imageUrl != null) {
-                AsyncImage(
-                    model = imageUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxWidth().height(92.dp)
-                        .clip(RoundedCornerShape(presetCorner(6.dp)))
-                        .background(Color.White.copy(alpha = 0.08f)),
+            if (cue != null) {
+                SpriteCueImage(
+                    cue = cue,
+                    fallbackImageUrl = spriteImageUrl,
+                    modifier = Modifier.fillMaxWidth().height(101.dp)
+                        .clip(RoundedCornerShape(presetCorner(6.dp))),
                 )
             }
             Text(
@@ -2198,260 +2186,364 @@ private fun UpNextCard(
 }
 
 /**
- * Episodes Classic bottom sheet (Md.'s pick): rises from the bottom,
- * season filter chips on top, then a 6-column grid of thumbnail cards.
- * Card text is Episode X + duration minute only -- the show title never
- * repeats under the episode. Focus is Solid White (white fill, black
- * text, no ring/box); the playing episode keeps a green check badge.
- * The grid scrolls with D-pad focus and opens scrolled to the current
- * episode with that card focused.
+ * Design 7 Cinema + Min (Md.'s pick), full-screen over the player:
+ * S01/S02 season filter + NOW readout on top, a hero for the focused
+ * episode (S01 · 48 min over "Episode X"), then a six-card thumbnail
+ * strip labelled "EP X · 48 min". Only the episode's own
+ * thumbnailUrl is ever shown -- without one, hero and card are clean
+ * number tiles (no screenshot/poster fallback, no check mark).
+ * D-pad Left/Right moves through the strip and the hero follows;
+ * Up reaches the season chips, OK plays, Back/close returns.
  */
 @Composable
-private fun EpisodesClassicSheet(
+private fun EpisodesCinemaList(
     episodes: List<Episode>,
     current: Episode?,
     season: Int,
-    screenshots: List<String>,
-    fallbackImage: String,
     sheetFocus: FocusRequester,
     onSeasonChange: (Int) -> Unit,
+    onClose: () -> Unit,
     onSelect: (Episode) -> Unit,
 ) {
     val seasons = remember(episodes) { episodes.map { it.season }.distinct().sorted() }
     val seasonEpisodes = remember(episodes, season) {
-        episodes.filter { it.season == season }
+        episodes.filter { it.season == season }.sortedBy { it.number }
     }
-    // Focus lands on the playing episode when it is in this season,
-    // otherwise on the season's first card.
-    val focusIndex = seasonEpisodes.indexOfFirst { episode ->
+    val initialEpisode = seasonEpisodes.firstOrNull { episode ->
         current != null && episode.season == current.season &&
             episode.number == current.number
-    }.takeIf { it >= 0 } ?: 0
-    val gridState = rememberLazyGridState()
+    } ?: seasonEpisodes.firstOrNull()
+    var focusedEpisode by remember(season, current?.season, current?.number) {
+        mutableStateOf(initialEpisode)
+    }
+    val heroEpisode = focusedEpisode?.takeIf { it.season == season } ?: initialEpisode
+    val focusIndex = seasonEpisodes.indexOfFirst { episode ->
+        heroEpisode != null && episode.season == heroEpisode.season &&
+            episode.number == heroEpisode.number
+    }.coerceAtLeast(0)
+    val stripState = rememberLazyListState()
     LaunchedEffect(season, focusIndex) {
         if (seasonEpisodes.isNotEmpty()) {
-            // Scroll first so the focused card is composed (a 99-episode
-            // season opens at the playing card, not at Episode 1).
-            runCatching { gridState.scrollToItem(focusIndex) }
+            // Keep the focused card inside the six-card window, opening
+            // at the playing episode even in a 99-episode season.
+            runCatching {
+                stripState.scrollToItem((focusIndex - 2).coerceAtLeast(0))
+            }
         }
     }
     Column(
         Modifier
-            .fillMaxWidth()
-            .heightIn(max = 560.dp)
-            .background(
-                Color(0xF2141416),
-                RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-            )
-            .padding(horizontal = 44.dp, vertical = 22.dp)
+            .fillMaxSize()
+            .background(Color(0xE6040608))
+            .padding(horizontal = 48.dp, vertical = 30.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    "Episodes",
-                    color = Color.White,
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    "Season $season  ·  ${seasonEpisodes.size} episodes" +
-                        "  ·  Press Back to return",
-                    color = Color.White.copy(alpha = 0.55f),
-                    fontSize = 14.sp,
-                )
-            }
-            current?.let {
-                Text(
-                    "Now playing  S${it.season.toString().padStart(2, '0')}" +
-                        " Episode ${it.number}",
-                    color = MxGreen,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-        }
-        if (seasons.size > 1) {
-            Spacer(Modifier.height(14.dp))
             LazyRow(
                 userScrollEnabled = false,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f),
             ) {
                 items(seasons, key = { it }) { item ->
                     SeasonChip(
-                        label = "Season $item",
+                        label = "S${item.toString().padStart(2, '0')}",
                         selected = item == season,
                     ) { onSeasonChange(item) }
                 }
             }
-        }
-        Spacer(Modifier.height(16.dp))
-        if (seasonEpisodes.isEmpty()) {
-            Text(
-                "No episodes in this season",
-                color = Color.White.copy(alpha = 0.65f),
-                fontSize = 17.sp,
-                modifier = Modifier.padding(vertical = 24.dp),
-            )
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(6),
-                state = gridState,
-                userScrollEnabled = false,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+            current?.let { playing ->
+                Row(
+                    Modifier
+                        .background(Color.Black.copy(alpha = 0.38f), RoundedCornerShape(999.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(9.dp).background(MxGreen, CircleShape))
+                    Spacer(Modifier.width(9.dp))
+                    Text(
+                        "NOW  S${playing.season.toString().padStart(2, '0')} · EP ${playing.number}",
+                        color = Color(0xFFDFE7EC),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
+                Spacer(Modifier.width(14.dp))
+            }
+            var closeFocused by remember { mutableStateOf(false) }
+            Box(
+                Modifier
+                    .size(48.dp)
+                    .background(
+                        if (closeFocused) Color.White else Color.Black.copy(alpha = 0.42f),
+                        CircleShape,
+                    )
+                    .border(
+                        1.dp,
+                        if (closeFocused) Color.White else Color.White.copy(alpha = 0.24f),
+                        CircleShape,
+                    )
+                    .onFocusChanged { closeFocused = it.isFocused }
+                    .tvClickable(onClose),
+                contentAlignment = Alignment.Center,
             ) {
-                gridItemsIndexed(
-                    seasonEpisodes,
-                    key = { _, episode -> "${episode.season}-${episode.number}" },
-                ) { index, episode ->
-                    val isCurrent = current != null &&
-                        episode.season == current.season &&
-                        episode.number == current.number
-                    EpisodeClassicCard(
-                        episode = episode,
-                        imageUrl = episodeThumb(
-                            episode, episodes, screenshots, fallbackImage,
-                        ),
-                        isCurrent = isCurrent,
-                        focusRequester = if (index == focusIndex) sheetFocus else null,
-                    ) { onSelect(episode) }
+                Text(
+                    "×",
+                    color = if (closeFocused) Color.Black else Color.White,
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+        Spacer(Modifier.height(20.dp))
+        if (seasonEpisodes.isEmpty() || heroEpisode == null) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    "No episodes in this season",
+                    color = Color.White.copy(alpha = 0.65f),
+                    fontSize = 19.sp,
+                )
+            }
+        } else {
+            // Hero: focused episode thumbnail (or number tile) only.
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clip(RoundedCornerShape(presetCorner(18.dp)))
+                    .background(Color(0xFF15181D))
+                    .border(
+                        1.dp,
+                        Color.White.copy(alpha = 0.12f),
+                        RoundedCornerShape(presetCorner(18.dp)),
+                    )
+            ) {
+                EpisodeThumbnail(heroEpisode, numberFontSize = 84)
+                Box(
+                    Modifier.fillMaxSize().background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)),
+                            startY = 120f,
+                        )
+                    )
+                )
+                Column(
+                    Modifier.align(Alignment.BottomStart)
+                        .padding(horizontal = 34.dp, vertical = 26.dp)
+                ) {
+                    Text(
+                        buildString {
+                            append("S${heroEpisode.season.toString().padStart(2, '0')}")
+                            episodeMinuteLabel(heroEpisode).takeIf { it.isNotBlank() }
+                                ?.let { append("  ·  $it") }
+                        },
+                        color = Color(0xFFC8D3DB),
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Episode ${heroEpisode.number}",
+                            color = Color.White,
+                            fontSize = 42.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                        if (current != null &&
+                            heroEpisode.season == current.season &&
+                            heroEpisode.number == current.number
+                        ) {
+                            Spacer(Modifier.width(14.dp))
+                            NowPill()
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(20.dp))
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val cardWidth = (maxWidth - 70.dp) / 6
+                LazyRow(
+                    state = stripState,
+                    userScrollEnabled = false,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    itemsIndexed(
+                        seasonEpisodes,
+                        key = { _, episode -> "${episode.season}-${episode.number}" },
+                    ) { index, episode ->
+                        EpisodeCinemaCard(
+                            episode = episode,
+                            isCurrent = current != null &&
+                                episode.season == current.season &&
+                                episode.number == current.number,
+                            focusRequester = if (index == focusIndex) sheetFocus else null,
+                            onFocusChanged = { focused ->
+                                if (focused) focusedEpisode = episode
+                            },
+                            modifier = Modifier.width(cardWidth),
+                        ) { onSelect(episode) }
+                    }
                 }
             }
         }
     }
 }
 
-/** Screenshot picked proportionally through the show; backdrop fallback. */
-private fun episodeThumb(
-    episode: Episode,
-    all: List<Episode>,
-    screenshots: List<String>,
-    fallbackImage: String,
-): String? {
-    val shots = screenshots.filter { it.isNotBlank() }
-    if (shots.isNotEmpty() && all.isNotEmpty()) {
-        val position = all.indexOfFirst {
-            it.season == episode.season && it.number == episode.number
-        }.coerceAtLeast(0)
-        val index = (position.toFloat() / all.size * shots.size).toInt()
-            .coerceIn(0, shots.lastIndex)
-        return shots[index]
+/** "48m" / "1h 5m" / "48 min" -> "48 min" / "65 min"; "" when unknown. */
+private fun episodeMinuteLabel(episode: Episode): String {
+    val raw = episode.duration.trim().lowercase(Locale.US)
+    if (raw.isBlank()) return ""
+    Regex("""^(\d+)\s*(?:min|mins|minute|minutes|m)$""").matchEntire(raw)?.let {
+        return "${it.groupValues[1]} min"
     }
-    return fallbackImage.takeIf { it.isNotBlank() }
+    val hours = Regex("""(\d+)\s*h""").find(raw)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+    val minutes = Regex("""(\d+)\s*m""").find(raw)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+    val total = hours * 60 + minutes
+    return if (total > 0) "$total min" else episode.duration.trim()
+}
+
+@Composable
+private fun NowPill() {
+    Row(
+        Modifier.background(MxGreen, RoundedCornerShape(999.dp))
+            .padding(horizontal = 11.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(7.dp).background(Color(0xFF06130A), CircleShape))
+        Spacer(Modifier.width(6.dp))
+        Text(
+            "NOW",
+            color = Color(0xFF06130A),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+        )
+    }
+}
+
+/** thumbnailUrl only; blank means a clean number tile, never a fallback. */
+@Composable
+private fun EpisodeThumbnail(episode: Episode, numberFontSize: Int) {
+    if (episode.thumbnailUrl.isNotBlank()) {
+        AsyncImage(
+            model = episode.thumbnailUrl,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize().background(Color(0xFF15181D)),
+        )
+    } else {
+        Box(
+            Modifier.fillMaxSize().background(
+                Brush.linearGradient(
+                    listOf(Color(0xFF1B1F26), Color(0xFF101318))
+                )
+            ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                episode.number.toString().padStart(2, '0'),
+                color = Color(0xFFAEB9C2),
+                fontSize = numberFontSize.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+            )
+        }
+    }
 }
 
 @Composable
 private fun SeasonChip(label: String, selected: Boolean, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused) 1.06f else 1f, label = "seasonChipScale")
+    val scale by animateFloatAsState(if (focused) 1.05f else 1f, label = "seasonChipScale")
     Box(
         Modifier
-            .height(44.dp)
+            .height(46.dp)
             .graphicsLayer(scaleX = scale, scaleY = scale)
             .background(
-                if (focused) Color.White else Color.White.copy(alpha = 0.1f),
-                RoundedCornerShape(22.dp),
+                when {
+                    focused -> Color.White
+                    selected -> MxGreen
+                    else -> Color.White.copy(alpha = 0.08f)
+                },
+                RoundedCornerShape(999.dp),
+            )
+            .border(
+                1.dp,
+                if (focused || selected) Color.Transparent else Color.White.copy(alpha = 0.18f),
+                RoundedCornerShape(999.dp),
             )
             .onFocusChanged { focused = it.isFocused }
             .tvClickable(onClick)
-            .padding(horizontal = 20.dp),
+            .padding(horizontal = 22.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                label,
-                color = if (focused) Color.Black else Color.White,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-            )
-            if (selected) {
-                Spacer(Modifier.width(8.dp))
-                Box(Modifier.size(8.dp).background(MxGreen, CircleShape))
-            }
-        }
+        Text(
+            label,
+            color = if (focused || selected) Color(0xFF06130A) else Color.White,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+        )
     }
 }
 
 @Composable
-private fun EpisodeClassicCard(
+private fun EpisodeCinemaCard(
     episode: Episode,
-    imageUrl: String?,
     isCurrent: Boolean,
     focusRequester: FocusRequester? = null,
+    onFocusChanged: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused) 1.04f else 1f, label = "episodeCardScale")
-    val content = if (focused) Color.Black else Color.White
+    val scale by animateFloatAsState(if (focused) 1.035f else 1f, label = "episodeCardScale")
     Column(
-        Modifier
+        modifier
             .graphicsLayer(scaleX = scale, scaleY = scale)
-            .background(
-                if (focused) Color.White else Color.White.copy(alpha = 0.07f),
-                RoundedCornerShape(presetCorner(12.dp)),
-            )
             .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged {
+                focused = it.isFocused
+                onFocusChanged(it.isFocused)
+            }
             .tvClickable(onClick)
-            .padding(8.dp)
     ) {
         Box(
-            Modifier.fillMaxWidth().height(86.dp)
-                .clip(RoundedCornerShape(presetCorner(8.dp)))
-                .background(Color.White.copy(alpha = 0.08f))
+            Modifier.fillMaxWidth().height(104.dp)
+                .clip(RoundedCornerShape(presetCorner(14.dp)))
+                .background(Color(0xFF15181D))
+                .border(
+                    if (focused) 3.dp else 1.dp,
+                    if (focused) Color.White else Color.White.copy(alpha = 0.10f),
+                    RoundedCornerShape(presetCorner(14.dp)),
+                )
         ) {
-            if (imageUrl != null) {
-                AsyncImage(
-                    model = imageUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
+            EpisodeThumbnail(episode, numberFontSize = 38)
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "EP ${episode.number}",
+                color = Color(0xFF93A1AC),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+            )
+            episodeMinuteLabel(episode).takeIf { it.isNotBlank() }?.let { minute ->
+                Text(
+                    "  ·  $minute",
+                    color = Color(0xFF93A1AC),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
                 )
             }
             if (isCurrent) {
-                Box(
-                    Modifier.align(Alignment.TopEnd).padding(6.dp)
-                        .size(26.dp)
-                        .background(MxGreen, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = TvIcons.Check,
-                        contentDescription = "Now playing",
-                        tint = Color.Black,
-                        modifier = Modifier.size(17.dp),
-                    )
-                }
+                Spacer(Modifier.width(7.dp))
+                NowPill()
             }
-        }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "Episode ${episode.number}",
-            color = content,
-            fontSize = 17.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        // Duration minute only -- never the show title. Episode title
-        // is the fallback when the API carries no duration.
-        Text(
-            episode.duration.ifBlank {
-                episode.title.ifBlank { "Season ${episode.season}" }
-            },
-            color = content.copy(alpha = 0.65f),
-            fontSize = 14.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (isCurrent) {
-            Spacer(Modifier.height(5.dp))
-            Box(
-                Modifier.width(34.dp).height(3.dp)
-                    .background(MxGreen, RoundedCornerShape(2.dp))
-            )
         }
     }
 }

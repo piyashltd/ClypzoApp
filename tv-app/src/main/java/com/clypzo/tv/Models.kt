@@ -61,6 +61,10 @@ data class Episode(
     val duration: String,
     val m3u8Url: String,
     val isNew: Boolean,
+    /** Bot/admin episode assets; blank means no image/preview (no fallback). */
+    val thumbnailUrl: String = "",
+    val spriteImageUrl: String = "",
+    val spriteVttUrl: String = "",
 )
 
 data class CastMember(val name: String, val character: String, val avatar: String)
@@ -74,6 +78,9 @@ data class ContentDetail(
     val screenshots: List<String>,
     val cast: List<CastMember>,
     val movieM3u8Url: String,
+    val movieThumbnailUrl: String = "",
+    val movieSpriteImageUrl: String = "",
+    val movieSpriteVttUrl: String = "",
     val trailerUrl: String = "",
     /** Admin-bound subtitles.json key from the detail payload ("" = unbound). */
     val subtitleKey: String = "",

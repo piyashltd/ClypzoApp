@@ -365,6 +365,10 @@ object ApiClient {
     private fun JSONObject.str(key: String): String =
         optString(key).takeIf { it != "null" }.orEmpty()
 
+    private fun JSONObject.firstStr(vararg keys: String): String =
+        keys.firstNotNullOfOrNull { key -> str(key).trim().takeIf { it.isNotBlank() } }
+            .orEmpty()
+
     /**
      * Episode length as a human string ("1h 5m"), used for the download
      * sheet's per-episode size estimate. The API's `duration` string is
@@ -442,6 +446,13 @@ object ApiClient {
                     duration = ep.episodeDuration(),
                     m3u8Url = ep.str("m3u8_url"),
                     isNew = ep.optBoolean("is_new", false),
+                    thumbnailUrl = ep.firstStr("thumbnailUrl", "thumbnail_url"),
+                    spriteImageUrl = ep.firstStr(
+                        "spriteImageUrl", "sprite_image_url", "spriteUrl", "sprite_url",
+                    ),
+                    spriteVttUrl = ep.firstStr(
+                        "spriteVttUrl", "sprite_vtt_url", "spriteVTTUrl", "sprite_vtt",
+                    ),
                 )
             }.filter { it.number > 0 }
         val castArr = obj.optJSONArray("cast")
@@ -460,6 +471,17 @@ object ApiClient {
             screenshots = obj.stringList("screenshots"),
             cast = cast,
             movieM3u8Url = obj.str("movie_m3u8_url"),
+            movieThumbnailUrl = obj.firstStr(
+                "movie_thumbnail_url", "movieThumbnailUrl", "thumbnail_url", "thumbnailUrl",
+            ),
+            movieSpriteImageUrl = obj.firstStr(
+                "movie_sprite_image_url", "movieSpriteImageUrl",
+                "sprite_image_url", "spriteImageUrl", "sprite_url", "spriteUrl",
+            ),
+            movieSpriteVttUrl = obj.firstStr(
+                "movie_sprite_vtt_url", "movieSpriteVttUrl",
+                "sprite_vtt_url", "spriteVttUrl", "sprite_vtt",
+            ),
             trailerUrl = obj.str("trailer_url").ifBlank { obj.str("trailerUrl") },
             subtitleKey = obj.str("subtitle_key").ifBlank { obj.str("subtitleKey") }
                 .ifBlank { envelopeSubtitleKey }.trim(),
