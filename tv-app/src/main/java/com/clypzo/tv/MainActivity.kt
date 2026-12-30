@@ -1138,6 +1138,34 @@ private fun HomeScreen(
         }
     }
 
+    // Explicit D-pad Up from the first row back to the hero top:
+    // geometry search could not reach the hero buttons once the
+    // hero item scrolled out of composition, so scrolling back up
+    // stopped at Browse by OTT and never returned to the first
+    // Home view (Md.'s video, 2026-12-30). Up now scrolls the
+    // column to item 0 and lands on hero Play by identity.
+    val firstRowId = firstRowEntry?.let {
+        config.enabledHomeRows.getOrNull(it.first - 1)?.id
+    }
+    fun focusHeroTop() {
+        scope.launch {
+            state.focusedKey = "hero|play"
+            runCatching { state.listState.scrollToItem(0) }
+            restoreFocus(entryFocus)
+        }
+    }
+    fun Modifier.heroUp(rowId: String): Modifier =
+        if (rowId == firstRowId) {
+            this.onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown &&
+                    event.key == Key.DirectionUp
+                ) {
+                    focusHeroTop()
+                    true
+                } else false
+            }
+        } else this
+
     Box(Modifier.fillMaxSize()) {
         if (UiPresetState.config.preset == UiPreset.AMBIENT_GLASS) {
             // Pre-tinted radial gradient instead of a blur shader,
@@ -1314,7 +1342,7 @@ private fun HomeScreen(
                                         val key = FocusKeys.homeContinue(row.id, p.type, p.id)
                                         ContinueCard(
                                             p, accent,
-                                            modifier = Modifier.then(
+                                            modifier = Modifier.heroUp(row.id).then(
                                                 if (key == state.focusedKey) {
                                                     Modifier.focusRequester(restoreCardFocus)
                                                 } else Modifier
@@ -1343,7 +1371,7 @@ private fun HomeScreen(
                                         val key = FocusKeys.homeOtt(row.id, ott.name)
                                         OttCard(
                                             ott, accent,
-                                            modifier = Modifier.then(
+                                            modifier = Modifier.heroUp(row.id).then(
                                                 if (key == state.focusedKey) {
                                                     Modifier.focusRequester(restoreCardFocus)
                                                 } else Modifier
@@ -1407,7 +1435,7 @@ private fun HomeScreen(
                                             )
                                             val headerKey = FocusKeys.homeSeeAllHeader(row.id)
                                             Box(
-                                                Modifier
+                                                Modifier.heroUp(row.id)
                                                     .then(
                                                         if (state.focusedKey == headerKey) {
                                                             Modifier.focusRequester(restoreCardFocus)
@@ -1435,7 +1463,7 @@ private fun HomeScreen(
                                                 val key = FocusKeys.homePoster(row.id, item)
                                                 PosterCard(
                                                     item, accent,
-                                                    modifier = Modifier.then(
+                                                    modifier = Modifier.heroUp(row.id).then(
                                                         if (key == state.focusedKey) {
                                                             Modifier.focusRequester(restoreCardFocus)
                                                         } else Modifier
@@ -1463,9 +1491,11 @@ private fun HomeScreen(
                                                 val tileKey = FocusKeys.homeSeeAllTile(row.id)
                                                 SeeAllTile(
                                                     row.title, accent,
-                                                    modifier = if (tileKey == state.focusedKey) {
-                                                        Modifier.focusRequester(restoreCardFocus)
-                                                    } else Modifier,
+                                                    modifier = Modifier.heroUp(row.id).then(
+                                                        if (tileKey == state.focusedKey) {
+                                                            Modifier.focusRequester(restoreCardFocus)
+                                                        } else Modifier
+                                                    ),
                                                     onFocused = { state.focusedKey = tileKey },
                                                 ) {
                                                     state.focusedKey = tileKey

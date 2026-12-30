@@ -1,1 +1,1 @@
-{"apkUrl": "", "changelog": "Cinematic opening splash in the active theme colours (all 6 presets); D-pad focus fixed: Down from the Home tab now lands on hero Play, hero Down reaches the first row, every nav style exits into the page explicitly.", "versionCode": 14, "versionName": "1.9.3"}
+{"apkUrl": "", "changelog": "Home scroll fixed: D-pad Up from the first row (Browse by OTT) now returns to the hero top exactly like first entry. Clypzo TV is now Android TV only and cannot be installed on phones.", "versionCode": 15, "versionName": "1.9.4"}
