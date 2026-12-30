@@ -237,7 +237,7 @@ fun TvSearchScreen(accent: Color, state: SearchBrowseState, onOpen: (ContentSumm
                 state = state.gridState,
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalArrangement = Arrangement.spacedBy(22.dp),
-                contentPadding = PaddingValues(bottom = layout.pagePadding),
+                contentPadding = PaddingValues(bottom = layout.pagePadding + layout.bottomInset),
             ) {
                 gridItems(visible, key = { it.type + ":" + it.id }) { item ->
                     val key = FocusKeys.card(item)

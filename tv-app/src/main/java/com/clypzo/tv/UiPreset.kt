@@ -23,11 +23,11 @@ import androidx.compose.ui.unit.dp
  * with the new tokens, tab/backstack/browse state is preserved
  * because it lives above the themed surfaces.
  */
-enum class UiPreset { CINEMA_DARK, AMBIENT_GLASS, OTAKU_GRID }
+enum class UiPreset { CINEMA_DARK, AMBIENT_GLASS, OTAKU_GRID, REGAL_GOLD, AURORA_WAVE, NEON_ARCADE }
 
-enum class TvNavStyle { COLLAPSIBLE_LEFT_RAIL, FLOATING_TOP_PILL, ICON_ONLY_LEFT_RAIL }
+enum class TvNavStyle { COLLAPSIBLE_LEFT_RAIL, FLOATING_TOP_PILL, ICON_ONLY_LEFT_RAIL, BOTTOM_DOCK, RIGHT_RAIL, TOP_STRIP }
 
-enum class TvCardStyle { POSTER_SHELF, GLASS_POSTER, COMPACT_POSTER_GRID }
+enum class TvCardStyle { POSTER_SHELF, GLASS_POSTER, COMPACT_POSTER_GRID, REGAL_POSTER, AURORA_POSTER, NEON_POSTER }
 
 data class UiPresetConfig(
     val preset: UiPreset,
@@ -56,12 +56,18 @@ data class UiPresetConfig(
             UiPreset.CINEMA_DARK -> 0.72f
             UiPreset.AMBIENT_GLASS -> 1.25f
             UiPreset.OTAKU_GRID -> 0.38f
+            UiPreset.REGAL_GOLD -> 0.9f
+            UiPreset.AURORA_WAVE -> 1.45f
+            UiPreset.NEON_ARCADE -> 0.28f
         }
         val scaled = base.value * factor
         val range = when (preset) {
             UiPreset.CINEMA_DARK -> 6f..12f
             UiPreset.AMBIENT_GLASS -> 10f..20f
             UiPreset.OTAKU_GRID -> 4f..7f
+            UiPreset.REGAL_GOLD -> 8f..14f
+            UiPreset.AURORA_WAVE -> 14f..24f
+            UiPreset.NEON_ARCADE -> 2f..5f
         }
         return scaled.coerceIn(range.start, range.endInclusive).dp
     }
@@ -120,7 +126,58 @@ object UiPresets {
         cardStyle = TvCardStyle.COMPACT_POSTER_GRID,
     )
 
-    val all: List<UiPresetConfig> = listOf(cinemaDark, ambientGlass, otakuGrid)
+    val regalGold = UiPresetConfig(
+        preset = UiPreset.REGAL_GOLD,
+        displayName = "Regal Theatre",
+        description = "Grand theatre: bottom dock nav, burgundy and gold, larger posters",
+        background = Color(0xFF160A0E),
+        surface = Color(0xE62A1218),
+        accent = Color(0xFFF2C14E),
+        secondaryAccent = Color(0xFFB03060),
+        textPrimary = Color(0xFFFFF6E5),
+        textSecondary = Color(0xFFC9A9A0),
+        corner = 12.dp,
+        focusScale = 1.05f,
+        focusBorder = 3.dp,
+        navStyle = TvNavStyle.BOTTOM_DOCK,
+        cardStyle = TvCardStyle.REGAL_POSTER,
+    )
+
+    val auroraWave = UiPresetConfig(
+        preset = UiPreset.AURORA_WAVE,
+        displayName = "Aurora Wave",
+        description = "Calm aurora: right-side labelled rail, mint and violet glass",
+        background = Color(0xFF07131F),
+        surface = Color(0x1A2EE6A8),
+        accent = Color(0xFF2EE6A8),
+        secondaryAccent = Color(0xFF8B7CFF),
+        textPrimary = Color(0xFFF2FFFA),
+        textSecondary = Color(0xFF9FB8C8),
+        corner = 20.dp,
+        focusScale = 1.04f,
+        focusBorder = 2.dp,
+        navStyle = TvNavStyle.RIGHT_RAIL,
+        cardStyle = TvCardStyle.AURORA_POSTER,
+    )
+
+    val neonArcade = UiPresetConfig(
+        preset = UiPreset.NEON_ARCADE,
+        displayName = "Neon Arcade",
+        description = "Arcade neon: full-width top strip, magenta and cyan, sharp cards",
+        background = Color(0xFF0A0618),
+        surface = Color(0xE61B1035),
+        accent = Color(0xFFFF2E9A),
+        secondaryAccent = Color(0xFF00E5FF),
+        textPrimary = Color(0xFFFFFFFF),
+        textSecondary = Color(0xFFB8A9D9),
+        corner = 3.dp,
+        focusScale = 1.03f,
+        focusBorder = 2.5.dp,
+        navStyle = TvNavStyle.TOP_STRIP,
+        cardStyle = TvCardStyle.NEON_POSTER,
+    )
+
+    val all: List<UiPresetConfig> = listOf(cinemaDark, ambientGlass, otakuGrid, regalGold, auroraWave, neonArcade)
 
     fun configFor(preset: UiPreset): UiPresetConfig =
         all.first { it.preset == preset }

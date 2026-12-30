@@ -46,7 +46,7 @@ fun TvSettingsScreen(accent: Color, store: Store, preset: UiPreset, onPresetChan
 
     val layout = LocalTvLayout.current
     LazyColumn(
-        Modifier.fillMaxSize().padding(start = layout.pagePadding, end = layout.pagePadding, top = layout.pagePadding + layout.topInset, bottom = layout.pagePadding),
+        Modifier.fillMaxSize().padding(start = layout.pagePadding, end = layout.pagePadding, top = layout.pagePadding + layout.topInset, bottom = layout.pagePadding + layout.bottomInset),
         userScrollEnabled = false,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -60,14 +60,18 @@ fun TvSettingsScreen(accent: Color, store: Store, preset: UiPreset, onPresetChan
                 color = Muted, fontSize = 15.sp,
             )
             Spacer(Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                UiPresets.all.forEach { cfg ->
-                    PresetPreviewCard(
-                        cfg = cfg,
-                        active = cfg.preset == preset,
-                        modifier = Modifier.weight(1f),
-                    ) { onPresetChange(cfg.preset) }
+            // Six presets: two rows of three preview cards.
+            UiPresets.all.chunked(3).forEach { rowPresets ->
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    rowPresets.forEach { cfg ->
+                        PresetPreviewCard(
+                            cfg = cfg,
+                            active = cfg.preset == preset,
+                            modifier = Modifier.weight(1f),
+                        ) { onPresetChange(cfg.preset) }
+                    }
                 }
+                Spacer(Modifier.height(16.dp))
             }
             Spacer(Modifier.height(22.dp))
             Text("Playback", color = accent, fontSize = 20.sp, fontWeight = FontWeight.Bold)
@@ -255,6 +259,84 @@ private fun PresetPreviewCard(
                             Box(Modifier.weight(1f).height(34.dp).background(
                                 Color.White.copy(alpha = 0.10f),
                                 RoundedCornerShape(presetCorner(12.dp)),
+                            ))
+                        }
+                    }
+                }
+                TvNavStyle.BOTTOM_DOCK -> Column {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        repeat(3) {
+                            Box(Modifier.weight(1f).height(38.dp).background(
+                                Color.White.copy(alpha = 0.10f),
+                                RoundedCornerShape(presetCorner(12.dp)),
+                            ))
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        Modifier.align(Alignment.CenterHorizontally)
+                            .background(Color.White.copy(alpha = 0.10f), RoundedCornerShape(50))
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        repeat(5) {
+                            Box(Modifier.size(10.dp).background(
+                                if (it == 0) cfg.accent else cfg.textSecondary,
+                                RoundedCornerShape(50),
+                            ))
+                        }
+                    }
+                }
+                TvNavStyle.RIGHT_RAIL -> Row {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(Modifier.fillMaxWidth().height(30.dp).background(
+                            cfg.accent.copy(alpha = 0.35f),
+                            RoundedCornerShape(presetCorner(8.dp)),
+                        ))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            repeat(3) {
+                                Box(Modifier.weight(1f).height(30.dp).background(
+                                    Color.White.copy(alpha = 0.10f),
+                                    RoundedCornerShape(presetCorner(8.dp)),
+                                ))
+                            }
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Column(
+                        Modifier.width(30.dp).fillMaxHeight()
+                            .background(Color.White.copy(alpha = 0.08f), RoundedCornerShape(presetCorner(8.dp)))
+                            .padding(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        repeat(5) {
+                            Box(Modifier.fillMaxWidth().height(6.dp).background(
+                                if (it == 0) cfg.accent else cfg.textSecondary,
+                                RoundedCornerShape(presetCorner(4.dp)),
+                            ))
+                        }
+                    }
+                }
+                TvNavStyle.TOP_STRIP -> Column {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .background(Color.White.copy(alpha = 0.10f), RoundedCornerShape(presetCorner(6.dp)))
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        repeat(5) {
+                            Box(Modifier.size(18.dp, 6.dp).background(
+                                if (it == 0) cfg.accent else cfg.textSecondary,
+                                RoundedCornerShape(presetCorner(4.dp)),
+                            ))
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        repeat(4) {
+                            Box(Modifier.weight(1f).height(34.dp).background(
+                                Color.White.copy(alpha = 0.10f),
+                                RoundedCornerShape(presetCorner(6.dp)),
                             ))
                         }
                     }

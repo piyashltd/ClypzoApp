@@ -21,6 +21,8 @@ import kotlin.math.roundToInt
 data class TvLayoutMetrics(
     val menuWidth: Dp,
     val topInset: Dp,
+    val bottomInset: Dp = 0.dp,
+    val navOnRight: Boolean = false,
     val pagePadding: Dp,
     val posterWidth: Dp,
     val gridColumns: Int,
@@ -52,16 +54,23 @@ fun tvLayoutMetrics(widthDp: Float, heightDp: Float, preset: UiPreset = UiPreset
         widthDp >= 620f -> 5
         else -> 4
     }
-    // Otaku Grid is the compact explorer: one extra column everywhere.
-    val columns = if (preset == UiPreset.OTAKU_GRID) baseColumns + 1 else baseColumns
+    // Density per preset: Otaku/Neon compact (+1 column), Regal
+    // Theatre grand (-1, larger posters), others standard.
+    val columns = when (preset) {
+        UiPreset.OTAKU_GRID, UiPreset.NEON_ARCADE -> baseColumns + 1
+        UiPreset.REGAL_GOLD -> (baseColumns - 1).coerceAtLeast(4)
+        else -> baseColumns
+    }
     // Reserved content inset for navigation. Ambient Glass uses a
     // floating top text pill (no side inset); Cinema/Otaku reserve a
     // fixed rail inset and the rail itself overlays when it expands,
     // so focus never pushes the page sideways.
     val menuWidth = when (preset) {
-        UiPreset.AMBIENT_GLASS -> 0.dp
+        UiPreset.AMBIENT_GLASS, UiPreset.REGAL_GOLD, UiPreset.NEON_ARCADE -> 0.dp
         UiPreset.OTAKU_GRID -> 84.dp
         UiPreset.CINEMA_DARK -> 96.dp
+        // Aurora right rail carries icon + label, so it is wider.
+        UiPreset.AURORA_WAVE -> 136.dp
     }
     val pagePadding = when {
         widthDp >= 1350f -> 56.dp
@@ -73,9 +82,15 @@ fun tvLayoutMetrics(widthDp: Float, heightDp: Float, preset: UiPreset = UiPreset
     // so the inset is only the remainder up to a ~96dp content top --
     // a full 92dp inset plus pagePadding pushed every title far below
     // the nav bar (Md.'s TV photo, 2026-12-30).
-    val topInset = if (preset == UiPreset.AMBIENT_GLASS) {
-        (96f - pagePadding.value).coerceAtLeast(0f).dp
-    } else 0.dp
+    val topInset = when (preset) {
+        UiPreset.AMBIENT_GLASS -> (96f - pagePadding.value).coerceAtLeast(0f).dp
+        // Neon top strip is 62dp tall; content top lands at ~86dp.
+        UiPreset.NEON_ARCADE -> (86f - pagePadding.value).coerceAtLeast(0f).dp
+        else -> 0.dp
+    }
+    // Regal bottom dock overlays the bottom edge; scrollable content
+    // reserves this so the last row can clear the dock.
+    val bottomInset = if (preset == UiPreset.REGAL_GOLD) 108.dp else 0.dp
     // Fit `columns` posters (plus gaps and a peek of the next card)
     // into the content area beside the side menu.
     val contentWidth = widthDp - menuWidth.value - pagePadding.value * 2
@@ -87,6 +102,8 @@ fun tvLayoutMetrics(widthDp: Float, heightDp: Float, preset: UiPreset = UiPreset
     return TvLayoutMetrics(
         menuWidth = menuWidth,
         topInset = topInset,
+        bottomInset = bottomInset,
+        navOnRight = preset == UiPreset.AURORA_WAVE,
         pagePadding = pagePadding,
         posterWidth = posterWidth,
         gridColumns = columns,

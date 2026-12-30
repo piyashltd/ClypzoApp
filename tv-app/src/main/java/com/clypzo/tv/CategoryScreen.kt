@@ -409,7 +409,7 @@ fun CategoryScreen(
                     state = state.gridState,
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                     verticalArrangement = Arrangement.spacedBy(22.dp),
-                    contentPadding = PaddingValues(bottom = layout.pagePadding),
+                    contentPadding = PaddingValues(bottom = layout.pagePadding + layout.bottomInset),
                     modifier = Modifier.weight(1f),
                 ) {
                     gridItems(visible, key = { it.type + ":" + it.id }) { item ->

@@ -344,7 +344,7 @@ private fun ClypzoTvApp() {
                     }
                     Box(
                         Modifier.fillMaxSize()
-                            .padding(start = layout.menuWidth)
+                            .padding(start = if (layout.navOnRight) 0.dp else layout.menuWidth, end = if (layout.navOnRight) layout.menuWidth else 0.dp)
                             .graphicsLayer {
                                 alpha = 0.35f + 0.65f * transition.value
                                 translationY = (1f - transition.value) * 36f
@@ -445,6 +445,9 @@ private fun BoxScope.TvNavigation(
         UiPreset.AMBIENT_GLASS -> TopTextNav(current, accent, onSelect)
         UiPreset.CINEMA_DARK -> LeftRailNav(current, accent, expandable = true, onSelect = onSelect)
         UiPreset.OTAKU_GRID -> LeftRailNav(current, accent, expandable = false, onSelect = onSelect)
+        UiPreset.REGAL_GOLD -> BottomDockNav(current, accent, onSelect)
+        UiPreset.AURORA_WAVE -> RightRailNav(current, accent, onSelect)
+        UiPreset.NEON_ARCADE -> TopStripNav(current, accent, onSelect)
     }
 }
 
@@ -516,6 +519,159 @@ private fun TopNavItem(item: NavItem, selected: Boolean, accent: Color, onClick:
             fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.SemiBold,
             maxLines = 1,
         )
+    }
+}
+
+
+/** Regal Theatre: centered bottom dock, icon over label, gold capsule. */
+@Composable
+private fun BoxScope.BottomDockNav(current: Screen, accent: Color, onSelect: (Screen) -> Unit) {
+    Row(
+        Modifier.align(Alignment.BottomCenter)
+            .padding(bottom = 16.dp)
+            .shadow(24.dp, RoundedCornerShape(28.dp))
+            .background(Color(0xE62A1218), RoundedCornerShape(28.dp))
+            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(28.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        NavItems.forEach { item ->
+            var focused by remember(item.screen) { mutableStateOf(false) }
+            val selected = current == item.screen
+            Column(
+                Modifier.width(86.dp)
+                    .background(
+                        when {
+                            focused -> accent
+                            selected -> accent.copy(alpha = 0.22f)
+                            else -> Color.Transparent
+                        },
+                        RoundedCornerShape(20.dp),
+                    )
+                    .onFocusChanged { focused = it.isFocused }
+                    .focusable().clickable { onSelect(item.screen) }
+                    .padding(vertical = 7.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Icon(item.icon, contentDescription = item.label,
+                    tint = if (focused) Color.Black else if (selected) accent else Color.White.copy(alpha = 0.88f),
+                    modifier = Modifier.size(24.dp))
+                Text(item.label, fontSize = 12.sp, maxLines = 1,
+                    fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.SemiBold,
+                    color = if (focused) Color.Black else if (selected) accent else Color.White.copy(alpha = 0.88f))
+            }
+        }
+    }
+}
+
+/** Aurora Wave: right-side rail with icon + label always visible. */
+@Composable
+private fun BoxScope.RightRailNav(current: Screen, accent: Color, onSelect: (Screen) -> Unit) {
+    Column(
+        Modifier.align(Alignment.CenterEnd)
+            .padding(end = 14.dp, top = 18.dp, bottom = 18.dp)
+            .width(122.dp).fillMaxHeight()
+            .shadow(20.dp, RoundedCornerShape(32.dp))
+            .background(Color(0xD9071F2A), RoundedCornerShape(32.dp))
+            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(32.dp))
+            .padding(vertical = 16.dp, horizontal = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            Modifier.size(48.dp).align(Alignment.CenterHorizontally)
+                .background(accent, RoundedCornerShape(50)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Rounded.PlayArrow, contentDescription = "Clypzo TV",
+                tint = Color.Black, modifier = Modifier.size(28.dp))
+        }
+        Spacer(Modifier.height(6.dp))
+        NavItems.forEach { item ->
+            var focused by remember(item.screen) { mutableStateOf(false) }
+            val selected = current == item.screen
+            Row(
+                Modifier.fillMaxWidth().height(50.dp)
+                    .background(
+                        when {
+                            focused -> accent
+                            selected -> accent.copy(alpha = 0.20f)
+                            else -> Color.Transparent
+                        },
+                        RoundedCornerShape(50),
+                    )
+                    .onFocusChanged { focused = it.isFocused }
+                    .focusable().clickable { onSelect(item.screen) }
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(item.icon, contentDescription = item.label,
+                    tint = if (focused) Color.Black else if (selected) accent else Color.White.copy(alpha = 0.9f),
+                    modifier = Modifier.size(22.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(item.label, fontSize = 14.sp, maxLines = 1,
+                    fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.SemiBold,
+                    color = if (focused) Color.Black else if (selected) accent else Color.White.copy(alpha = 0.9f))
+            }
+        }
+    }
+}
+
+/** Neon Arcade: full-width top strip, logo left, underline indicator. */
+@Composable
+private fun BoxScope.TopStripNav(current: Screen, accent: Color, onSelect: (Screen) -> Unit) {
+    val cfg = UiPresetState.config
+    Row(
+        Modifier.align(Alignment.TopCenter).fillMaxWidth().height(62.dp)
+            .background(Color(0xE61B1035))
+            .border(1.dp, accent.copy(alpha = 0.35f))
+            .padding(horizontal = 28.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(
+            Modifier.size(38.dp).background(accent, RoundedCornerShape(8.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Rounded.PlayArrow, contentDescription = "Clypzo TV",
+                tint = Color.Black, modifier = Modifier.size(24.dp))
+        }
+        Text("CLYPZO", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Black)
+        Spacer(Modifier.width(22.dp))
+        NavItems.forEach { item ->
+            var focused by remember(item.screen) { mutableStateOf(false) }
+            val selected = current == item.screen
+            Column(
+                Modifier
+                    .background(
+                        if (focused) accent else Color.Transparent,
+                        RoundedCornerShape(6.dp),
+                    )
+                    .onFocusChanged { focused = it.isFocused }
+                    .focusable().clickable { onSelect(item.screen) }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(item.label.uppercase(), fontSize = 14.sp, maxLines = 1,
+                    fontWeight = FontWeight.Bold,
+                    color = when {
+                        focused -> Color.Black
+                        selected -> cfg.secondaryAccent
+                        else -> Color.White.copy(alpha = 0.85f)
+                    })
+                Spacer(Modifier.height(3.dp))
+                Box(
+                    Modifier.width(26.dp).height(3.dp).background(
+                        when {
+                            focused -> Color.Black
+                            selected -> accent
+                            else -> Color.Transparent
+                        },
+                        RoundedCornerShape(50),
+                    )
+                )
+            }
+        }
     }
 }
 
@@ -875,7 +1031,7 @@ private fun HomeScreen(
                 contentPadding = PaddingValues(
                     start = layout.pagePadding,
                     top = layout.pagePadding + layout.topInset,
-                    bottom = layout.pagePadding,
+                    bottom = layout.pagePadding + layout.bottomInset,
                 ),
                 verticalArrangement = Arrangement.spacedBy(24.dp),
             ) {
@@ -1270,14 +1426,17 @@ internal fun PosterCard(
         when {
             focused -> accent
             cfg.preset == UiPreset.AMBIENT_GLASS -> Color.White.copy(alpha = 0.16f)
+            cfg.preset == UiPreset.REGAL_GOLD -> accent.copy(alpha = 0.40f)
+            cfg.preset == UiPreset.AURORA_WAVE -> accent.copy(alpha = 0.30f)
+            cfg.preset == UiPreset.NEON_ARCADE -> accent.copy(alpha = 0.55f)
             else -> Color.Transparent
         },
         TvMotion.focusSpring(), label = "posterBorder",
     )
-    val cardWidth = if (cfg.cardStyle == TvCardStyle.COMPACT_POSTER_GRID) {
-        layout.posterWidth * 0.94f
-    } else {
-        layout.posterWidth
+    val cardWidth = when (cfg.cardStyle) {
+        TvCardStyle.COMPACT_POSTER_GRID, TvCardStyle.NEON_POSTER -> layout.posterWidth * 0.94f
+        TvCardStyle.REGAL_POSTER -> layout.posterWidth * 1.04f
+        else -> layout.posterWidth
     }
     Column(
         modifier
@@ -1343,6 +1502,56 @@ internal fun PosterCard(
                         }
                     }
                 }
+            }
+            // New-preset corner items, from real metadata only:
+            // Regal = gold rating pill, Aurora = year pill,
+            // Neon = SUB/DUB chips.
+            when (cfg.preset) {
+                UiPreset.REGAL_GOLD -> if (item.rating > 0) {
+                    Text(
+                        "\u2605 " + String.format("%.1f", item.rating),
+                        color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Black,
+                        modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
+                            .background(accent, RoundedCornerShape(50))
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
+                }
+                UiPreset.AURORA_WAVE -> if (item.year.isNotBlank()) {
+                    Text(
+                        item.year, color = Color.Black, fontSize = 11.sp,
+                        fontWeight = FontWeight.Black,
+                        modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
+                            .background(accent.copy(alpha = 0.92f), RoundedCornerShape(50))
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
+                }
+                UiPreset.NEON_ARCADE -> {
+                    val chips = buildList {
+                        if (item.subtitles.isNotEmpty()) add("SUB")
+                        if (item.tags.any { it.contains("dub", ignoreCase = true) }) add("DUB")
+                    }
+                    if (chips.isNotEmpty()) {
+                        Row(
+                            Modifier.align(Alignment.TopStart).padding(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            chips.forEachIndexed { index, chip ->
+                                Text(
+                                    chip,
+                                    color = if (index == 0) Color.Black else cfg.secondaryAccent,
+                                    fontSize = 10.sp, fontWeight = FontWeight.Black,
+                                    modifier = Modifier
+                                        .background(
+                                            if (index == 0) accent else Color.Black.copy(alpha = 0.75f),
+                                            RoundedCornerShape(4.dp),
+                                        )
+                                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                else -> Unit
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -1421,6 +1630,7 @@ private fun ContinueCard(
  * BrowseCache. Cards show "…" while probing and update one by one
  * as each probe lands.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DetailScreen(
     detail: ContentDetail,
@@ -1695,21 +1905,48 @@ private fun DetailScreen(
                     Column {
                         Text("Cast", color = Color.White, fontSize = layout.rowTitleSize, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(12.dp))
+                        CompositionLocalProvider(LocalBringIntoViewSpec provides TvPivotSpec) {
                         LazyRow(userScrollEnabled = false, horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                             items(detail.cast.take(16)) { member ->
-                                Column(Modifier.width(110.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                // Focusable so D-pad Down can reach the
+                                // Cast row (it was display-only and
+                                // focus jumped over it).
+                                var castFocused by remember(member.name) { mutableStateOf(false) }
+                                val castScale by animateFloatAsState(
+                                    if (castFocused) 1.06f else 1f,
+                                    TvMotion.focusSpring(), label = "castScale",
+                                )
+                                Column(
+                                    Modifier.width(110.dp)
+                                        .graphicsLayer(scaleX = castScale, scaleY = castScale)
+                                        .onFocusChanged {
+                                            castFocused = it.isFocused
+                                            if (it.isFocused) state.focusedKey = "cast:${member.name}"
+                                        }
+                                        .focusable()
+                                        .padding(4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
                                     AsyncImage(
                                         member.avatar, contentDescription = member.name,
-                                        modifier = Modifier.size(86.dp).clip(RoundedCornerShape(presetCorner(43.dp))).background(Panel),
+                                        modifier = Modifier.size(86.dp)
+                                            .clip(RoundedCornerShape(presetCorner(43.dp)))
+                                            .background(Panel)
+                                            .border(
+                                                if (castFocused) 3.dp else 0.dp,
+                                                if (castFocused) accent else Color.Transparent,
+                                                RoundedCornerShape(presetCorner(43.dp)),
+                                            ),
                                         contentScale = ContentScale.Crop,
                                     )
                                     Spacer(Modifier.height(8.dp))
-                                    Text(member.name, color = Color.White, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text(member.name, color = if (castFocused) accent else Color.White, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                     if (member.character.isNotBlank()) {
                                         Text(member.character, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
                             }
+                        }
                         }
                     }
                 }
