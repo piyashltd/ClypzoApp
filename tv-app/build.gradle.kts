@@ -56,6 +56,13 @@ tasks.register<Copy>("copyTvApkToAppArtifact") {
     include("*.apk")
     into(rootProject.layout.projectDirectory.dir("app/build/outputs/apk/release"))
     rename { "clypzo-tv-release.apk" }
+    doLast {
+        val tvApk = rootProject.layout.projectDirectory
+            .file("app/build/outputs/apk/release/clypzo-tv-release.apk").asFile
+        if (tvApk.exists()) {
+            println("::notice title=Clypzo TV APK::clypzo-tv-release.apk ${tvApk.length()} bytes")
+        }
+    }
 }
 tasks.configureEach {
     if (name == "assembleRelease") finalizedBy("copyTvApkToAppArtifact")
