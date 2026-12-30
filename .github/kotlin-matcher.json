@@ -1,0 +1,25 @@
+{
+  "problemMatcher": [
+    {
+      "owner": "kotlin-compile",
+      "pattern": [
+        {
+          "regexp": "^e: file://(.+):(\\d+):(\\d+) (.*)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "message": 4
+        }
+      ]
+    },
+    {
+      "owner": "gradle-failure",
+      "pattern": [
+        {
+          "regexp": "^(FAILURE: .*|\\* What went wrong:.*|Execution failed for task .*|> .*)$",
+          "message": 1
+        }
+      ]
+    }
+  ]
+}
