@@ -310,8 +310,14 @@ object PlayerOptions {
             if (options.isEmpty()) return null
             // A manual pick (override) wins even before tracksChanged
             // reflects it; never force a different track over it.
+            // Only honour an override whose group exists in THIS
+            // episode's tracks; a stale override from the previous
+            // episode must not block force-selection.
+            val currentGroups = player.currentTracks.groups
+                .filter { it.type == C.TRACK_TYPE_TEXT }
+                .map { it.mediaTrackGroup }
             val hasTextOverride = player.trackSelectionParameters.overrides.keys
-                .any { it.type == C.TRACK_TYPE_TEXT }
+                .any { it.type == C.TRACK_TYPE_TEXT && it in currentGroups }
             if (hasTextOverride ||
                 options.any { (group, index, _) -> group.isTrackSelected(index) }
             ) {
@@ -364,15 +370,18 @@ object PlayerOptions {
 
     /** Standard quality bucket (270/360/480/540/720/1080/1440/2160) for a size. */
     fun qualityLabel(width: Int, height: Int): String {
+        // Effective height: cropped 1920x804 is 1080p, 854x480 is
+        // 480p (not 540p), 640x360 is 360p (not 480p).
+        val effective = maxOf(height, width * 9 / 16)
         val bucket = when {
-            width >= 3200 || height >= 1600 -> 2160
-            width >= 2200 || height >= 1200 -> 1440
-            width >= 1700 || height >= 900 -> 1080
-            width >= 1100 || height >= 620 -> 720
-            width >= 850 || height >= 500 -> 540
-            width >= 640 || height >= 400 -> 480
-            width >= 480 || height >= 320 -> 360
-            width > 0 || height > 0 -> 270
+            effective >= 1600 -> 2160
+            effective >= 1200 -> 1440
+            effective >= 900 -> 1080
+            effective >= 620 -> 720
+            effective >= 500 -> 540
+            effective >= 400 -> 480
+            effective >= 320 -> 360
+            effective > 0 -> 270
             else -> 0
         }
         return if (bucket > 0) "${bucket}p" else "Video"

@@ -223,8 +223,11 @@ private fun DrawScope.layoutEvent(
     val italic = event.italicOverride ?: style.italic
     val styleScaleX = (event.scaleXOverride ?: style.scaleX).coerceIn(10f, 400f)
     val styleScaleY = (event.scaleYOverride ?: style.scaleY).coerceIn(10f, 400f)
+    // Clamp both ends: a malformed ASS (tiny PlayRes, huge font)
+    // must not create unbounded paint work on a low-end TV.
     val fontSizePx = ((event.fontSizeOverride ?: style.fontSize) *
-        scaleY * sizeMultiplier * (styleScaleY / 100f)).coerceAtLeast(6f)
+        scaleY * sizeMultiplier * (styleScaleY / 100f))
+        .coerceIn(6f, size.height * 0.25f)
 
     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = typefaces.get(bold, italic)

@@ -399,9 +399,23 @@ private val NavItems = listOf(
 @OptIn(ExperimentalFoundationApi::class)
 private object TvPivotSpec : BringIntoViewSpec {
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
-        val pivot = containerSize * 0.32f
-        val target = offset + size / 2f
-        return target - pivot
+        val margin = containerSize * 0.04f
+        return when {
+            // Already fully visible: never scroll. The old centre
+            // pivot demanded an impossible negative scroll for
+            // left/top items (first card centre vs 32% pivot at
+            // scroll 0); the cancelled request could abort the
+            // parent LazyColumn scroll, so Home rows below the
+            // hero never came into composition and D-pad Down
+            // went dead (Md.'s TV video, 2026-12-30).
+            offset >= margin && offset + size <= containerSize - margin -> 0f
+            // Above/left of the viewport: minimal scroll back.
+            offset < margin -> offset - margin
+            // Below/right: park the item at the 30% pivot so the
+            // next row/card is already partly visible.
+            else -> offset - minOf(containerSize * 0.30f, containerSize - size - margin)
+                .coerceAtLeast(margin)
+        }
     }
 }
 
@@ -417,7 +431,7 @@ private object TvPivotSpec : BringIntoViewSpec {
 @OptIn(ExperimentalFoundationApi::class)
 private object TvDetailSpec : BringIntoViewSpec {
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
-        val margin = 24f
+        val margin = containerSize * 0.04f
         return when {
             offset < margin -> offset - margin
             offset + size > containerSize - margin ->
@@ -504,7 +518,7 @@ private fun TopNavItem(item: NavItem, selected: Boolean, accent: Color, onClick:
                 RoundedCornerShape(50),
             )
             .onFocusChanged { focused = it.isFocused }
-            .focusable().clickable { onClick() }
+            .tvClickable { onClick() }
             .padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -550,7 +564,7 @@ private fun BoxScope.BottomDockNav(current: Screen, accent: Color, onSelect: (Sc
                         RoundedCornerShape(20.dp),
                     )
                     .onFocusChanged { focused = it.isFocused }
-                    .focusable().clickable { onSelect(item.screen) }
+                    .tvClickable { onSelect(item.screen) }
                     .padding(vertical = 7.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -601,7 +615,7 @@ private fun BoxScope.RightRailNav(current: Screen, accent: Color, onSelect: (Scr
                         RoundedCornerShape(50),
                     )
                     .onFocusChanged { focused = it.isFocused }
-                    .focusable().clickable { onSelect(item.screen) }
+                    .tvClickable { onSelect(item.screen) }
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -648,7 +662,7 @@ private fun BoxScope.TopStripNav(current: Screen, accent: Color, onSelect: (Scre
                         RoundedCornerShape(6.dp),
                     )
                     .onFocusChanged { focused = it.isFocused }
-                    .focusable().clickable { onSelect(item.screen) }
+                    .tvClickable { onSelect(item.screen) }
                     .padding(horizontal = 9.dp, vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -767,7 +781,7 @@ private fun RailItem(
                 RoundedCornerShape(presetCorner(18.dp)),
             )
             .onFocusChanged { focused = it.isFocused }
-            .focusable().clickable { onClick() }
+            .tvClickable { onClick() }
             .padding(horizontal = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -909,12 +923,30 @@ private fun HomeScreen(
         }
     }
     val restoreCardFocus = remember { FocusRequester() }
+    val initialFocus = remember { FocusRequester() }
     var focusRestored by remember { mutableStateOf(false) }
+    // Focus identity when this Home entry started; if the user has
+    // already moved (nav pill, hero, a card) while rows were still
+    // landing, a late restore must not yank focus back.
+    val entryFocusedKey = remember { state.focusedKey }
+    // Cold start / first visit: nothing requested focus, so it sat
+    // in the nav pill (the only focusables while loading) and Down
+    // landed by geometry or nowhere. Land on hero Play instead.
+    LaunchedEffect(hero != null) {
+        if (hero != null && state.focusedKey == null && !focusRestored) {
+            focusRestored = true
+            restoreFocus(initialFocus)
+        }
+    }
     // Restore the exact item left from: scroll the column to its row
     // and the row to the item (only when not already visible), then
     // retry requestFocus. Waits for the row if it is still loading.
     LaunchedEffect(state.rowsById.size) {
         if (focusRestored) return@LaunchedEffect
+        if (state.focusedKey != entryFocusedKey) {
+            focusRestored = true // user already moved; do not steal
+            return@LaunchedEffect
+        }
         val key = state.focusedKey ?: return@LaunchedEffect
         if (key.startsWith("hero|")) {
             focusRestored = true
@@ -1070,9 +1102,13 @@ private fun HomeScreen(
                                         Box(
                                             Modifier
                                                 .then(
-                                                    if (state.focusedKey == focusKey) {
-                                                        Modifier.focusRequester(restoreCardFocus)
-                                                    } else Modifier
+                                                    when {
+                                                        state.focusedKey == focusKey ->
+                                                            Modifier.focusRequester(restoreCardFocus)
+                                                        focusKey == "hero|play" ->
+                                                            Modifier.focusRequester(initialFocus)
+                                                        else -> Modifier
+                                                    }
                                                 )
                                                 .onFocusChanged {
                                                     if (it.hasFocus) {
@@ -1332,7 +1368,7 @@ private fun SeeAllTile(
         modifier.width(layout.posterWidth)
             .graphicsLayer(scaleX = scale, scaleY = scale)
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
-            .focusable().clickable { onClick() },
+            .tvClickable { onClick() },
     ) {
         Box(
             Modifier.width(layout.posterWidth).height(layout.posterHeight)
@@ -1383,7 +1419,7 @@ private fun OttCard(
             .background(if (focused) accent else Panel)
             .border(3.dp, if (focused) Color.White else Color.Transparent, RoundedCornerShape(presetCorner(16.dp)))
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
-            .focusable().clickable { onClick() }
+            .tvClickable { onClick() }
             .padding(16.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -1495,7 +1531,7 @@ internal fun PosterCard(
         modifier
             .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier.width(cardWidth))
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
-            .focusable().clickable { onClick() },
+            .tvClickable { onClick() },
     ) {
         Box(
             Modifier.fillMaxWidth()
@@ -1649,7 +1685,7 @@ private fun ContinueCard(
     Column(
         modifier.width(layout.continueWidth).graphicsLayer(scaleX = scale, scaleY = scale)
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
-            .focusable().clickable { onClick() },
+            .tvClickable { onClick() },
     ) {
         Box(
             Modifier.width(layout.continueWidth).height(layout.continueHeight)
@@ -2057,7 +2093,7 @@ private fun EpisodeButton(
             .background(if (focused) accent else Panel, RoundedCornerShape(presetCorner(14.dp)))
             .border(if (focused) 2.dp else 0.dp, Color.White, RoundedCornerShape(presetCorner(14.dp)))
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
-            .focusable().clickable { onClick() }
+            .tvClickable { onClick() }
             .padding(16.dp),
     ) {
         // Uniform episode card: Episode X / Show Name S0X / Duration.

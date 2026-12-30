@@ -1,1 +1,1 @@
-{"apkUrl": "", "changelog": "Three new interfaces (Regal Theatre bottom dock, Aurora Wave right rail, Neon Arcade top strip), backdrop follows poster focus, detail opens at top with Back visible, Cast row D-pad reachable.", "versionCode": 12, "versionName": "1.9.1"}
+{"apkUrl": "", "changelog": "Full bug-fix audit: Home D-pad scroll down fixed (initial focus + bring-into-view), focus traps removed on every screen, player aspect/settings/ended/subtitle fixes, watchlist/progress/config data fixes.", "versionCode": 13, "versionName": "1.9.2"}

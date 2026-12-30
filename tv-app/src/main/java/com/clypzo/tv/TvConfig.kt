@@ -76,9 +76,16 @@ data class TvConfig(
     val homeRows: List<HomeRowConfig>,
     val ott: List<OttConfig>,
 ) {
-    fun sectionsFor(type: String): List<SectionConfig> =
-        tabs[type]?.filter { it.enabled }?.takeIf { it.isNotEmpty() }
-            ?: TvConfigDefaults.config.tabs[type].orEmpty().filter { it.enabled }
+    fun sectionsFor(type: String): List<SectionConfig> {
+        val raw = tabs[type]
+        // Fall back to defaults only when the tab is absent/empty in
+        // the config. A tab whose sections are all enabled:false is
+        // the owner disabling it -- defaults must not resurrect.
+        if (raw.isNullOrEmpty()) {
+            return TvConfigDefaults.config.tabs[type].orEmpty().filter { it.enabled }
+        }
+        return raw.filter { it.enabled }
+    }
 
     val enabledHomeRows: List<HomeRowConfig> get() = homeRows.filter { it.enabled }
     val enabledOtt: List<OttConfig> get() = ott.filter { it.enabled }
@@ -87,10 +94,10 @@ data class TvConfig(
     val signature: String get() = buildString {
         tabs.toSortedMap().forEach { (type, sections) ->
             append(type).append(':')
-            sections.forEach { append(it.cacheKey(type)).append(it.title).append(it.enabled).append(';') }
+            sections.forEach { append(it.cacheKey(type)).append(it.title).append(it.order).append(it.enabled).append(';') }
         }
-        homeRows.forEach { append(it.id).append(it.kind).append(it.type).append(it.tags).append(it.filter).append(it.enabled).append(it.limit).append(';') }
-        ott.forEach { append(it.name).append(it.tags).append(it.logo).append(it.enabled).append(';') }
+        homeRows.forEach { append(it.id).append(it.title).append(it.order).append(it.kind).append(it.type).append(it.tags).append(it.filter).append(it.enabled).append(it.limit).append(';') }
+        ott.forEach { append(it.name).append(it.order).append(it.tags).append(it.logo).append(it.enabled).append(';') }
     }
 }
 
@@ -176,6 +183,7 @@ object TvConfigLoader {
     private val http = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(30, TimeUnit.SECONDS)
         .build()
 
     /** Cached remote copy if present, else the bundled asset/defaults. */
@@ -255,7 +263,7 @@ object TvConfigLoader {
                 order = o.optInt("order", i),
                 enabled = o.optBoolean("enabled", true),
             )
-        }.sortedBy { it.order }
+        }.distinctBy { it.id }.sortedBy { it.order }
 
     private fun parseHomeRows(arr: JSONArray): List<HomeRowConfig> =
         (0 until arr.length()).mapNotNull { i ->
@@ -284,7 +292,7 @@ object TvConfigLoader {
                 enabled = o.optBoolean("enabled", true),
                 limit = o.optInt("limit", 20).coerceIn(1, 60),
             )
-        }.sortedBy { it.order }
+        }.distinctBy { it.id }.sortedBy { it.order }
 
     private fun parseOtt(arr: JSONArray): List<OttConfig> =
         (0 until arr.length()).mapNotNull { i ->
@@ -298,7 +306,7 @@ object TvConfigLoader {
                 order = o.optInt("order", i),
                 enabled = o.optBoolean("enabled", true),
             )
-        }.sortedBy { it.order }
+        }.distinctBy { it.name.lowercase() }.sortedBy { it.order }
 
     private fun slug(value: String): String =
         value.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')

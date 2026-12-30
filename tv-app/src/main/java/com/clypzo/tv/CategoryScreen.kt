@@ -229,9 +229,22 @@ fun CategoryScreen(
     // (a seed counts); the focused card keeps focus by key when the
     // full catalog replaces the seed underneath it.
     var focusRestored by remember { mutableStateOf(false) }
+    val entryFocusedKey = remember { state.focusedKey }
     LaunchedEffect(visible.isNotEmpty(), complete) {
         if (focusRestored || state.panelOpen) return@LaunchedEffect
-        val key = state.focusedKey ?: return@LaunchedEffect
+        if (state.focusedKey != entryFocusedKey) {
+            focusRestored = true // user already moved; do not steal
+            return@LaunchedEffect
+        }
+        val key = state.focusedKey
+        if (key == null) {
+            // First visit: land on the first card, not the nav pill.
+            if (visible.isNotEmpty()) {
+                focusRestored = true
+                restoreGridFocus(state.gridState, 0, restoreCardFocus)
+            }
+            return@LaunchedEffect
+        }
         focusRestored = true
         when {
             key == FocusKeys.ui("filter") -> restoreFocus(filterButtonFocus)
@@ -420,7 +433,9 @@ fun CategoryScreen(
                             item, accent,
                             fillWidth = true,
                             modifier = Modifier.then(
-                                if (key == state.focusedKey) {
+                                if (key == state.focusedKey ||
+                                    (state.focusedKey == null && item == visible.firstOrNull())
+                                ) {
                                     Modifier.focusRequester(restoreCardFocus)
                                 } else Modifier
                             ),

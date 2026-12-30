@@ -103,6 +103,10 @@ fun TvSearchScreen(accent: Color, state: SearchBrowseState, onOpen: (ContentSumm
     val restoreFocusRequester = remember { FocusRequester() }
     val filterButtonFocus = remember { FocusRequester() }
     var focusRestored by remember { mutableStateOf(false) }
+    // First visit: land on the on-screen keyboard, not the nav pill.
+    LaunchedEffect(Unit) {
+        if (state.focusedKey == null) restoreFocus(restoreFocusRequester)
+    }
     LaunchedEffect(visible.isNotEmpty()) {
         if (focusRestored || state.panelOpen) return@LaunchedEffect
         val key = state.focusedKey ?: return@LaunchedEffect
@@ -153,7 +157,6 @@ fun TvSearchScreen(accent: Color, state: SearchBrowseState, onOpen: (ContentSumm
                     else -> false
                 }
             }
-            .focusable(),
     ) {
         Column(Modifier.width((layout.posterWidth * 2.8f).coerceIn(340.dp, 470.dp))) {
             Text("Search", color = Color.White, fontSize = layout.titleSize, fontWeight = FontWeight.Black)
@@ -175,7 +178,9 @@ fun TvSearchScreen(accent: Color, state: SearchBrowseState, onOpen: (ContentSumm
                         val keyId = FocusKeys.ui("key:$ch")
                         SearchKey(
                             ch.toString(), accent,
-                            modifier = if (state.focusedKey == keyId) {
+                            modifier = if (state.focusedKey == keyId ||
+                                (state.focusedKey == null && ch == 'A')
+                            ) {
                                 Modifier.focusRequester(restoreFocusRequester)
                             } else Modifier,
                             onFocused = { state.focusedKey = keyId },
@@ -292,7 +297,7 @@ private fun SearchKey(
         modifier.width(if (wide) 132.dp else 52.dp).height(52.dp)
             .background(if (focused) accent else Panel, RoundedCornerShape(presetCorner(10.dp)))
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
-            .focusable().clickable { onClick() },
+            .tvClickable { onClick() },
         contentAlignment = Alignment.Center,
     ) {
         Text(label, color = if (focused) Color.Black else Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)

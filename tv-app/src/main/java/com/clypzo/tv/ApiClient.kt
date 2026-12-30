@@ -62,6 +62,7 @@ object ApiClient {
     private val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(45, TimeUnit.SECONDS)
         .build()
 
     suspend fun contents(
@@ -85,6 +86,19 @@ object ApiClient {
         return json.optJSONArray("data").toSummaries()
     }
 
+    /** One page plus the RAW item count (before blank filtering). */
+    private suspend fun contentsPage(
+        type: String?, page: Int, limit: Int, tag: String?, filter: String?,
+    ): Pair<List<ContentSummary>, Int> {
+        val params = mutableListOf("page=$page", "limit=$limit")
+        if (!type.isNullOrBlank()) params += "type=${enc(type)}"
+        if (!tag.isNullOrBlank()) params += "tag=${enc(tag)}"
+        if (!filter.isNullOrBlank()) params += "filter=${enc(filter)}"
+        val json = getJson("/api/v1/contents?${params.joinToString("&")}")
+        val data = json.optJSONArray("data")
+        return data.toSummaries() to (data?.length() ?: 0)
+    }
+
     /** Fetch every page for one section so TV filters can work locally. */
     suspend fun allContents(
         type: String? = null,
@@ -93,10 +107,12 @@ object ApiClient {
     ): List<ContentSummary> {
         val all = mutableListOf<ContentSummary>()
         var page = 1
-        while (page <= 10) {
-            val batch = contents(type = type, page = page, limit = 100, filter = filter, tag = tag)
+        while (page <= 20) {
+            val (batch, rawCount) = contentsPage(type, page, 100, tag, filter)
             all += batch
-            if (batch.size < 100) break
+            // Terminate on the RAW page size: one blank item in a
+            // full page used to stop pagination early.
+            if (rawCount < 100) break
             page++
         }
         return all.distinctBy { it.type + ":" + it.id }
@@ -124,10 +140,25 @@ object ApiClient {
                         catching { allContents(type = type, tag = tag) }
                             .getOrDefault(emptyList())
                     }
-                }.awaitAll().flatten()
+                }.awaitAll().interleave()
             }.distinctBy { it.type + ":" + it.id }
         }
         return enforceBanglaDubbedRule(filter, items)
+    }
+
+    /** Round-robin merge so no single tag fills a row/section. */
+    private fun List<List<ContentSummary>>.interleave(): List<ContentSummary> {
+        val out = mutableListOf<ContentSummary>()
+        var index = 0
+        while (true) {
+            var added = false
+            for (list in this) {
+                list.getOrNull(index)?.let { out += it; added = true }
+            }
+            if (!added) break
+            index++
+        }
+        return out
     }
 
     /** First [limit] titles for one Home row (same matching as sections). */
@@ -147,7 +178,7 @@ object ApiClient {
                         catching { contents(type = type, tag = tag, limit = limit) }
                             .getOrDefault(emptyList())
                     }
-                }.awaitAll().flatten()
+                }.awaitAll().interleave()
             }.distinctBy { it.type + ":" + it.id }.take(limit)
         }
         return enforceBanglaDubbedRule(filter, items)
@@ -218,12 +249,17 @@ object ApiClient {
             ?: return null
         val formatted = formatDurationSeconds(seconds)
         if (formatted.isBlank()) return null
+        if (durationCache.size > 500) durationCache.clear()
         durationCache[url] = formatted
         return formatted
     }
 
     private suspend fun playlistSeconds(url: String, depth: Int): Double? {
         val text = fetchText(url) ?: return null
+        // A truncated read or a live/event playlist (no ENDLIST)
+        // sums to a partial length; never cache that as truth.
+        val complete = text.contains("#EXT-X-ENDLIST") ||
+            text.contains("#EXT-X-STREAM-INF")
         var total = 0.0
         var segments = 0
         var variant: String? = null
@@ -243,7 +279,7 @@ object ApiClient {
                 }
             }
         }
-        if (segments > 0) return total
+        if (segments > 0) return if (complete) total else null
         // Master playlist: measure the first variant instead.
         val next = variant ?: return null
         if (depth >= 2) return null

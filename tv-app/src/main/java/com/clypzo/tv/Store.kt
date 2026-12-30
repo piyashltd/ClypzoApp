@@ -16,6 +16,24 @@ data class ProgressItem(
 class Store(context: Context) {
     private val prefs = context.getSharedPreferences("clypzo_tv", Context.MODE_PRIVATE)
 
+    // Parsed-list caches: progress() is read in Home composition and
+    // saveProgress fires every second during playback -- re-parsing
+    // and rewriting the whole JSON array each time is main-thread
+    // work a low-end TV feels. Invalidated on every write.
+    private var watchlistCache: List<ContentSummary>? = null
+    private var progressCache: List<ProgressItem>? = null
+    private var lastSaveKey: String? = null
+    private var lastSavePositionMs: Long = 0
+
+    /** Corrupt stored JSON must self-heal, never crash-loop the app. */
+    private fun storedArray(key: String): JSONArray {
+        val text = prefs.getString(key, "[]") ?: "[]"
+        return runCatching { JSONArray(text) }.getOrElse {
+            prefs.edit().remove(key).apply()
+            JSONArray()
+        }
+    }
+
     var autoNext: Boolean
         get() = prefs.getBoolean("auto_next", true)
         set(v) = prefs.edit().putBoolean("auto_next", v).apply()
@@ -55,12 +73,18 @@ class Store(context: Context) {
         set(v) = prefs.edit().putBoolean("data_saver", v).apply()
 
     fun watchlist(): List<ContentSummary> {
-        val arr = JSONArray(prefs.getString("watchlist", "[]") ?: "[]")
-        return (0 until arr.length()).mapNotNull { i ->
+        watchlistCache?.let { return it }
+        val arr = storedArray("watchlist")
+        val list = (0 until arr.length()).mapNotNull { i ->
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
             ContentSummary(
-                title = o.optString("title"), slug = o.optString("id").ifBlank { null },
-                token = null, type = o.optString("type", "movies"),
+                title = o.optString("title"),
+                // Old entries stored only "id" (slug or token mixed);
+                // treat it as the slug for back-compat.
+                slug = o.optString("slug").ifBlank { o.optString("id") }
+                    .takeIf { it.isNotBlank() && it != "null" },
+                token = o.optString("token").takeIf { it.isNotBlank() && it != "null" },
+                type = o.optString("type", "movies"),
                 poster = o.optString("poster"), backdrop = o.optString("backdrop"),
                 rating = o.optDouble("rating", 0.0), quality = o.optString("quality"),
                 releaseDate = o.optString("releaseDate"),
@@ -68,11 +92,15 @@ class Store(context: Context) {
                 status = o.optString("status"),
                 languages = o.optJSONArray("languages").strings(),
                 views = o.optLong("views", 0),
+                subtitleKey = o.optString("subtitleKey").takeIf { it != "null" }.orEmpty(),
                 subtitles = o.optJSONArray("subtitles").strings(),
                 tags = o.optJSONArray("tags").strings(),
                 country = o.optString("country"),
+                runtime = o.optString("runtime").takeIf { it != "null" }.orEmpty(),
             )
         }
+        watchlistCache = list
+        return list
     }
 
     fun isWatchlisted(item: ContentSummary): Boolean =
@@ -86,6 +114,8 @@ class Store(context: Context) {
         list.take(100).forEach { s ->
             arr.put(JSONObject().apply {
                 put("title", s.title); put("id", s.id); put("type", s.type)
+                put("slug", s.slug.orEmpty()); put("token", s.token.orEmpty())
+                put("subtitleKey", s.subtitleKey); put("runtime", s.runtime)
                 put("poster", s.poster); put("backdrop", s.backdrop)
                 put("rating", s.rating); put("quality", s.quality)
                 put("releaseDate", s.releaseDate); put("status", s.status)
@@ -95,12 +125,14 @@ class Store(context: Context) {
             })
         }
         prefs.edit().putString("watchlist", arr.toString()).apply()
+        watchlistCache = list.take(100)
         return !exists
     }
 
     fun progress(): List<ProgressItem> {
-        val arr = JSONArray(prefs.getString("progress", "[]") ?: "[]")
-        return (0 until arr.length()).mapNotNull { i ->
+        progressCache?.let { return it }
+        val arr = storedArray("progress")
+        val list = (0 until arr.length()).mapNotNull { i ->
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
             ProgressItem(
                 o.optString("type"), o.optString("id"), o.optString("title"),
@@ -109,18 +141,33 @@ class Store(context: Context) {
                 o.optLong("positionMs"), o.optLong("durationMs"), o.optLong("updatedAt"),
             )
         }.sortedByDescending { it.updatedAt }
+        progressCache = list
+        return list
     }
 
     fun progressFor(type: String, id: String, season: Int, episode: Int): ProgressItem? =
         progress().firstOrNull { it.type == type && it.id == id && it.season == season && it.episode == episode }
 
     fun saveProgress(item: ProgressItem) {
-        if (item.durationMs <= 0 || item.positionMs < 5_000) return
+        // Throttle the per-second playback tick: same title/episode
+        // within 8s of the last write needs no disk write (resume
+        // lands within a few seconds either way). Finishing always
+        // writes so Continue Watching clears promptly.
+        val saveKey = "${item.type}:${item.id}:${item.season}:${item.episode}"
+        if (saveKey == lastSaveKey && item.fraction < 0.95f &&
+            kotlin.math.abs(item.positionMs - lastSavePositionMs) < 8_000
+        ) return
+        lastSaveKey = saveKey
+        lastSavePositionMs = item.positionMs
         val list = progress().filterNot {
             it.type == item.type && it.id == item.id && it.season == item.season && it.episode == item.episode
         }.toMutableList()
-        // Finished items leave Continue Watching.
-        if (item.fraction < 0.95f) list.add(0, item)
+        // Finished / restarted-from-zero items leave Continue
+        // Watching: removal above runs even when the new position
+        // is too small to store.
+        if (item.durationMs > 0 && item.positionMs >= 5_000 && item.fraction < 0.95f) {
+            list.add(0, item)
+        }
         val arr = JSONArray()
         list.take(50).forEach { p ->
             arr.put(JSONObject().apply {
@@ -132,10 +179,17 @@ class Store(context: Context) {
             })
         }
         prefs.edit().putString("progress", arr.toString()).apply()
+        progressCache = list.take(50)
     }
 
-    fun clearHistory() = prefs.edit().remove("progress").apply()
-    fun clearWatchlist() = prefs.edit().remove("watchlist").apply()
+    fun clearHistory() {
+        progressCache = emptyList()
+        prefs.edit().remove("progress").apply()
+    }
+    fun clearWatchlist() {
+        watchlistCache = emptyList()
+        prefs.edit().remove("watchlist").apply()
+    }
 
     private fun JSONArray?.strings(): List<String> =
         if (this == null) emptyList() else (0 until length()).mapNotNull {

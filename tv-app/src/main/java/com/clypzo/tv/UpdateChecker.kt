@@ -9,8 +9,8 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 object TvVersion {
-    const val CODE = 12
-    const val NAME = "1.9.1"
+    const val CODE = 13
+    const val NAME = "1.9.2"
 }
 
 data class TvUpdateInfo(
@@ -30,11 +30,12 @@ object UpdateChecker {
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(30, TimeUnit.SECONDS)
         .build()
 
     suspend fun check(): TvUpdateInfo = withContext(Dispatchers.IO) {
         val request = Request.Builder()
-            .url(UPDATE_URL)
+            .url("$UPDATE_URL?t=${System.currentTimeMillis()}")
             .header("Accept", "application/json")
             .header("User-Agent", "ClypzoTV/${TvVersion.NAME}")
             .build()
@@ -43,12 +44,24 @@ object UpdateChecker {
             if (!response.isSuccessful) throw IOException("Update check failed (${response.code})")
             val json = runCatching { JSONObject(body) }.getOrNull()
                 ?: throw IOException("Update information is unavailable")
+            // A broken manifest must fail loudly, not masquerade as
+            // "latest version" via defaults.
+            if (!json.has("versionCode")) {
+                throw IOException("Update information is unavailable")
+            }
+            fun str(key: String): String =
+                json.optString(key).takeIf { it != "null" }.orEmpty()
+            val changelog = json.optJSONArray("changelog")?.let { arr ->
+                (0 until arr.length()).mapNotNull {
+                    arr.optString(it).takeIf { v -> v.isNotBlank() && v != "null" }
+                }.joinToString("\n")
+            } ?: str("changelog")
             TvUpdateInfo(
                 versionCode = json.optInt("versionCode", TvVersion.CODE),
-                versionName = json.optString("versionName", TvVersion.NAME),
-                apkUrl = json.optString("apkUrl"),
+                versionName = str("versionName").ifBlank { TvVersion.NAME },
+                apkUrl = str("apkUrl"),
                 apkSize = json.optLong("apkSize", 0L),
-                changelog = json.optString("changelog"),
+                changelog = changelog,
             )
         }
     }

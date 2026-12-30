@@ -8,11 +8,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -45,6 +48,9 @@ fun TvSettingsScreen(accent: Color, store: Store, preset: UiPreset, onPresetChan
     }
 
     val layout = LocalTvLayout.current
+    val initialFocus = remember { FocusRequester() }
+    // First visit: land on the active preset card, not the nav pill.
+    LaunchedEffect(Unit) { restoreFocus(initialFocus) }
     LazyColumn(
         Modifier.fillMaxSize().padding(start = layout.pagePadding, end = layout.pagePadding, top = layout.pagePadding + layout.topInset, bottom = layout.pagePadding + layout.bottomInset),
         userScrollEnabled = false,
@@ -60,20 +66,28 @@ fun TvSettingsScreen(accent: Color, store: Store, preset: UiPreset, onPresetChan
                 color = Muted, fontSize = 15.sp,
             )
             Spacer(Modifier.height(14.dp))
-            // Six presets: two rows of three preview cards.
-            UiPresets.all.chunked(3).forEach { rowPresets ->
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    rowPresets.forEach { cfg ->
-                        PresetPreviewCard(
-                            cfg = cfg,
-                            active = cfg.preset == preset,
-                            modifier = Modifier.weight(1f),
-                        ) { onPresetChange(cfg.preset) }
-                    }
+        }
+        // Six presets: two rows of three preview cards. Each row is
+        // its own lazy item -- one giant first item filled the whole
+        // viewport, so the setting rows below were never composed
+        // and D-pad Down from the preset cards went dead.
+        items(UiPresets.all.chunked(3), key = { it.first().preset.name }) { rowPresets ->
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                rowPresets.forEach { cfg ->
+                    PresetPreviewCard(
+                        cfg = cfg,
+                        active = cfg.preset == preset,
+                        modifier = Modifier.weight(1f).then(
+                            if (cfg.preset == preset) {
+                                Modifier.focusRequester(initialFocus)
+                            } else Modifier
+                        ),
+                    ) { onPresetChange(cfg.preset) }
                 }
-                Spacer(Modifier.height(16.dp))
             }
-            Spacer(Modifier.height(22.dp))
+        }
+        item {
+            Spacer(Modifier.height(6.dp))
             Text("Playback", color = accent, fontSize = 20.sp, fontWeight = FontWeight.Bold)
         }
         item {
@@ -197,7 +211,7 @@ private fun TvSettingRow(title: String, value: String, accent: Color, onClick: (
             .background(if (focused) accent.copy(alpha = 0.22f) else Panel, RoundedCornerShape(presetCorner(14.dp)))
             .border(if (focused) 2.dp else 0.dp, accent, RoundedCornerShape(presetCorner(14.dp)))
             .onFocusChanged { focused = it.isFocused }
-            .focusable().clickable { onClick() }
+            .tvClickable { onClick() }
             .padding(horizontal = 22.dp, vertical = 18.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -229,7 +243,7 @@ private fun PresetPreviewCard(
                 RoundedCornerShape(presetCorner(16.dp)),
             )
             .onFocusChanged { focused = it.isFocused }
-            .focusable().clickable { onClick() }
+            .tvClickable { onClick() }
             .padding(16.dp),
     ) {
         // Miniature layout schematic.

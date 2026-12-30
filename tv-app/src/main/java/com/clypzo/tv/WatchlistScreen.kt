@@ -55,7 +55,15 @@ fun TvWatchlistScreen(
             focusRestored = false
         }
         if (focusRestored || state.panelOpen) return@LaunchedEffect
-        val key = state.focusedKey ?: return@LaunchedEffect
+        val key = state.focusedKey
+        if (key == null) {
+            // First visit: land on the first card, not the nav pill.
+            if (visible.isNotEmpty()) {
+                focusRestored = true
+                restoreGridFocus(state.gridState, 0, restoreFocusRequester)
+            }
+            return@LaunchedEffect
+        }
         focusRestored = true
         when {
             key == FocusKeys.ui("filter") -> restoreFocus(filterButtonFocus)
@@ -156,7 +164,9 @@ fun TvWatchlistScreen(
                                 item, accent,
                                 fillWidth = true,
                                 modifier = Modifier.then(
-                                    if (key == state.focusedKey) {
+                                    if (key == state.focusedKey ||
+                                        (state.focusedKey == null && item == visible.firstOrNull())
+                                    ) {
                                         Modifier.focusRequester(restoreFocusRequester)
                                     } else Modifier
                                 ),

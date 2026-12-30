@@ -23,7 +23,8 @@ data class CatalogFilterState(
 ) {
     val activeCount: Int
         get() = listOf(genre, audio, subtitle, year).count { it != "All" } +
-            if (minRating > 0) 1 else 0
+            (if (minRating > 0) 1 else 0) +
+            (if (sort != CatalogSort.Latest) 1 else 0)
 }
 
 object CatalogFilters {
@@ -47,9 +48,9 @@ object CatalogFilters {
 
     fun apply(items: List<ContentSummary>, state: CatalogFilterState): List<ContentSummary> {
         val filtered = items.filter { item ->
-            (state.genre == "All" || item.genres.any { it.equals(state.genre, true) }) &&
-                (state.audio == "All" || item.languages.any { it.equals(state.audio, true) }) &&
-                (state.subtitle == "All" || item.subtitles.any { it.equals(state.subtitle, true) }) &&
+            (state.genre == "All" || item.genres.any { it.trim().equals(state.genre, true) }) &&
+                (state.audio == "All" || item.languages.any { it.trim().equals(state.audio, true) }) &&
+                (state.subtitle == "All" || item.subtitles.any { it.trim().equals(state.subtitle, true) }) &&
                 (state.year == "All" || item.year == state.year) &&
                 item.rating >= state.minRating
         }

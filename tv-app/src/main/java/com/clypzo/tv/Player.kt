@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioManager
 import android.media.audiofx.LoudnessEnhancer
 import android.view.KeyEvent as AndroidKeyEvent
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -191,6 +193,8 @@ fun TvPlayer(
     var subtitleSize by remember { mutableStateOf(defaults.subtitleSize) }
     var subtitlePosition by remember { mutableStateOf(defaults.subtitlePosition) }
     val effectiveDefaults = defaults.copy(
+        aspectMode = aspectMode,
+        speed = speed,
         subtitleSize = subtitleSize,
         subtitlePosition = subtitlePosition,
     )
@@ -249,8 +253,16 @@ fun TvPlayer(
     var pendingFocus by remember { mutableStateOf<FocusRequester?>(null) }
     LaunchedEffect(pendingFocus) {
         val target = pendingFocus ?: return@LaunchedEffect
-        delay(60) // let the target compose before requesting focus
-        runCatching { target.requestFocus() }
+        // Retry until the target is composed/attached (settings
+        // panel rows below the fold attach late); one silent failure
+        // used to leave focus nowhere with no way back.
+        repeat(12) {
+            delay(60)
+            if (runCatching { target.requestFocus() }.isSuccess) {
+                if (pendingFocus == target) pendingFocus = null
+                return@LaunchedEffect
+            }
+        }
         if (pendingFocus == target) pendingFocus = null
     }
 
@@ -282,6 +294,7 @@ fun TvPlayer(
         if (focus != null) pendingFocus = focus
     }
     fun hideControls() {
+        seekFocused = false
         controlsVisible = false
         upNextVisible = false
         upNextFocusedIndex = -1
@@ -438,6 +451,12 @@ fun TvPlayer(
         settingsOpen = false
         settingsCategory = null
         errorMessage = null
+        tracks = null
+        isPlaying = false
+        isLive = false
+        seekFocused = false
+        upNextFocusedIndex = -1
+        playbackState = Player.STATE_BUFFERING
         position = request.startPositionMs
         duration = 0
         buffered = 0
@@ -468,16 +487,37 @@ fun TvPlayer(
             }
             override fun onPlaybackStateChanged(state: Int) {
                 playbackState = state
+                if (state == Player.STATE_READY) {
+                    // Saved position past the (re-encoded) duration
+                    // would jump straight to ended and auto-next
+                    // would skip the episode; restart instead.
+                    val dur = player.duration
+                    if (dur > 0 && player.currentPosition >= dur - 5_000 &&
+                        request.startPositionMs >= dur - 5_000
+                    ) {
+                        player.seekTo(0)
+                    }
+                }
                 if (state == Player.STATE_ENDED) {
                     ended = true
+                    settingsOpen = false
+                    settingsCategory = null
+                    scrubMs = null
+                    seekFocused = false
                     upNextVisible = false
+                    upNextFocusedIndex = -1
                     controlsVisible = true
                     pendingFocus = endedFocus
                 }
             }
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 errorMessage = error.localizedMessage ?: error.errorCodeName
+                settingsOpen = false
+                settingsCategory = null
+                scrubMs = null
+                seekFocused = false
                 upNextVisible = false
+                upNextFocusedIndex = -1
                 controlsVisible = true
                 pendingFocus = errorFocus
             }
@@ -550,8 +590,10 @@ fun TvPlayer(
     }
 
     // Auto-next countdown on the end screen (cancellable).
-    LaunchedEffect(ended, autoNext, hasNext, countdownCancelled) {
-        if (ended && autoNext && hasNext && !countdownCancelled) {
+    LaunchedEffect(ended, autoNext, hasNext, countdownCancelled, settingsOpen, errorMessage) {
+        if (ended && autoNext && hasNext && !countdownCancelled &&
+            !settingsOpen && errorMessage == null
+        ) {
             for (seconds in 5 downTo 1) {
                 countdown = seconds
                 delay(1_000)
@@ -640,8 +682,15 @@ fun TvPlayer(
             null
         }
         if (externalSelectedLang == option.lang) {
-            externalDocument = parsed
-            if (parsed == null) externalSelectedLang = null
+            // An empty/garbage document (HTML error page, UTF-16,
+            // truncated cache) must fall back to embedded tracks,
+            // not silently disable every subtitle.
+            if (parsed == null || parsed.events.isEmpty()) {
+                externalDocument = null
+                externalSelectedLang = null
+            } else {
+                externalDocument = parsed
+            }
         }
     }
 
@@ -680,7 +729,7 @@ fun TvPlayer(
             AndroidKeyEvent.KEYCODE_ENTER,
             AndroidKeyEvent.KEYCODE_NUMPAD_ENTER -> when {
                 repeat -> true
-                scrubMs != null -> {
+                scrubMs != null && !ended && errorMessage == null && !settingsOpen -> {
                     commitScrub()
                     true
                 }
@@ -717,6 +766,10 @@ fun TvPlayer(
                     adjustVolume(if (code == AndroidKeyEvent.KEYCODE_DPAD_UP) 1 else -1)
                     true
                 }
+                // Second tick of a hold: swallow it so holding for
+                // the booster never leaks a focus move first.
+                event.nativeKeyEvent.repeatCount == 1 &&
+                    !settingsOpen && !ended && errorMessage == null -> true
                 !controlsVisible && !settingsOpen && !ended && errorMessage == null -> {
                     if (repeat) return true // holding the key must not re-open/move
                     // Down is the only way the Up Next shelf appears, and
@@ -915,7 +968,10 @@ fun TvPlayer(
     }
 
     fun soundBoosterRows(): List<PanelRowData> =
-        listOf(0, 300, 600, 900, 1_200, 1_500).map { gainMb ->
+        // Include the exact current gain (hold steps by 100 mB) so
+        // a row is always checked/focusable.
+        (listOf(0, 300, 600, 900, 1_200, 1_500) + boostGainMb)
+            .distinct().sorted().map { gainMb ->
             PanelRowData(
                 label = if (gainMb == 0) "Off" else "Boost +${gainMb / 100} dB",
                 sublabel = if (gainMb == 0) {
@@ -1108,6 +1164,12 @@ fun TvPlayer(
         return request.detail.summary.backdrop.ifBlank { request.detail.summary.poster }
             .takeIf { it.isNotBlank() }
     }
+
+    // Safety net: if focus is ever nowhere (panel row below the
+    // fold, overlay swap), system Back still closes panel/shelf
+    // instead of exiting the app. Focused keys are consumed by
+    // handleKey first, so this never double-fires.
+    BackHandler { handleBack() }
 
     val displayMs = scrubMs ?: position
     val showControlsUi = controlsVisible && !settingsOpen && !ended && errorMessage == null
@@ -1443,7 +1505,7 @@ fun TvPlayer(
  * [clickable] alone does not guarantee on TV remotes.
  */
 @Composable
-private fun Modifier.tvClickable(onClick: () -> Unit): Modifier {
+internal fun Modifier.tvClickable(onClick: () -> Unit): Modifier {
     val interactionSource = remember { MutableInteractionSource() }
     return this
         .onPreviewKeyEvent { event ->
@@ -1841,8 +1903,22 @@ private fun SettingsPanel(
             fontSize = 14.sp,
         )
         Spacer(Modifier.height(20.dp))
-        LazyColumn(userScrollEnabled = false, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(rows) { row -> PanelRow(row, accent, panelFocus) }
+        val listState = rememberLazyListState()
+        // The attach-focus row may start below the fold (8 category
+        // rows at TV density); scroll it into composition first or
+        // focus lands nowhere.
+        LaunchedEffect(rows) {
+            val index = rows.indexOfFirst { it.attachFocus }
+            if (index > 0) runCatching { listState.scrollToItem(index) }
+        }
+        LazyColumn(
+            state = listState,
+            userScrollEnabled = false,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            items(rows, key = { it.label + "|" + (it.sublabel ?: "") + "|" + (it.value ?: "") }) { row ->
+                PanelRow(row, accent, panelFocus)
+            }
         }
     }
 }
@@ -2134,8 +2210,12 @@ private fun loadAssText(context: Context, url: String): String {
         File(context.filesDir, "subtitle_cache").apply { mkdirs() },
         "$digest.ass",
     )
-    if (cacheFile.isFile && cacheFile.length() > 0L) {
-        return cacheFile.readText()
+    val cacheFresh = cacheFile.isFile && cacheFile.length() > 0L &&
+        System.currentTimeMillis() - cacheFile.lastModified() < 7L * 24 * 3600 * 1000
+    if (cacheFresh) {
+        val cached = cacheFile.readText()
+        if (cached.contains("[Events]") || cached.contains("Dialogue:")) return cached
+        cacheFile.delete() // poisoned cache: refetch below
     }
     val request = Request.Builder().url(url).build()
     val text = subtitleHttpClient.newCall(request).execute().use { response ->
@@ -2144,6 +2224,15 @@ private fun loadAssText(context: Context, url: String): String {
         }
         response.body?.string() ?: error("Empty subtitle response")
     }
-    runCatching { cacheFile.writeText(text) }
+    if (text.contains("[Events]") || text.contains("Dialogue:")) {
+        runCatching {
+            val tmp = File(cacheFile.parentFile, cacheFile.name + ".tmp")
+            tmp.writeText(text)
+            if (!tmp.renameTo(cacheFile)) {
+                cacheFile.writeText(text)
+                tmp.delete()
+            }
+        }
+    }
     return text
 }

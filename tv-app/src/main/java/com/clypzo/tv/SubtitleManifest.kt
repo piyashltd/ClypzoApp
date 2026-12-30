@@ -43,6 +43,8 @@ object SubtitleManifest {
 
     @Volatile
     private var cachedManifest: JSONObject? = null
+    @Volatile
+    private var cachedAtMs: Long = 0
 
     private val fetchMutex = Mutex()
 
@@ -148,9 +150,13 @@ object SubtitleManifest {
     }
 
     private suspend fun fetchManifest(): JSONObject? {
-        cachedManifest?.let { return it }
+        // 20-minute TTL: subtitles added while the app stays alive
+        // must appear without a restart.
+        val fresh = System.currentTimeMillis() - cachedAtMs < 20 * 60 * 1000L
+        if (fresh) cachedManifest?.let { return it }
         return fetchMutex.withLock {
-            cachedManifest?.let { return@withLock it }
+            val stillFresh = System.currentTimeMillis() - cachedAtMs < 20 * 60 * 1000L
+            if (stillFresh) cachedManifest?.let { return@withLock it }
             val fetched = withContext(Dispatchers.IO) {
                 runCatching {
                     val request = Request.Builder()
@@ -166,8 +172,11 @@ object SubtitleManifest {
                     }
                 }.getOrNull()
             }
-            if (fetched != null) cachedManifest = fetched
-            fetched
+            if (fetched != null) {
+                cachedManifest = fetched
+                cachedAtMs = System.currentTimeMillis()
+            }
+            fetched ?: cachedManifest
         }
     }
 }

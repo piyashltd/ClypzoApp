@@ -141,8 +141,8 @@ object AssParser {
                         val key = line.substring(0, idx).trim().lowercase()
                         val value = line.substring(idx + 1).trim()
                         when (key) {
-                            "playresx" -> value.toIntOrNull()?.takeIf { it > 0 }?.let { playResX = it }
-                            "playresy" -> value.toIntOrNull()?.takeIf { it > 0 }?.let { playResY = it }
+                            "playresx" -> value.toIntOrNull()?.takeIf { it in 160..7680 }?.let { playResX = it }
+                            "playresy" -> value.toIntOrNull()?.takeIf { it in 120..4320 }?.let { playResY = it }
                         }
                     }
                 }
