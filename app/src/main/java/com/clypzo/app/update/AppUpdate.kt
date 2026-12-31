@@ -41,6 +41,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.clypzo.app.ui.AppIcons
 import com.clypzo.app.ui.isTv
 import java.io.File
@@ -51,6 +54,7 @@ import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -75,7 +79,7 @@ private const val UPDATE_JSON_URL =
 private const val PING_URL = "https://api-backend1.up.railway.app/api/v1/app/ping"
 private const val PREFS = "clypzo_app"
 private const val SNOOZE_MS = 24L * 60 * 60 * 1000
-private const val PING_THROTTLE_MS = 6L * 60 * 60 * 1000
+private const val PING_INTERVAL_MS = 10L * 60 * 1000
 
 private data class UpdateInfo(
     val versionCode: Int,
@@ -137,44 +141,78 @@ private suspend fun fetchUpdate(context: Context): UpdateInfo? = withContext(Dis
     }
 }
 
-/** Anonymous install/active ping for the admin dashboard. Silent on failure. */
+/**
+ * Anonymous install/active ping for the admin dashboard, every
+ * 10 minutes while the app is in the foreground. Silent on failure.
+ *
+ * repeatOnLifecycle(STARTED) runs the loop only while the activity
+ * is visible: backgrounding cancels the wait, and returning to the
+ * foreground resumes it. The persisted last-success time keeps the
+ * cadence at most one ping per 10 minutes even across restarts and
+ * quick background/foreground switches, so returning early waits
+ * out the remainder instead of pinging again at once.
+ */
 @Composable
 fun AppPingEffect() {
     val context = LocalContext.current
-    LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) {
-            try {
-                val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                val now = System.currentTimeMillis()
-                if (now - prefs.getLong("last_ping_at", 0L) < PING_THROTTLE_MS) return@withContext
-                var deviceId = prefs.getString("device_id", null)
-                if (deviceId.isNullOrBlank()) {
-                    deviceId = UUID.randomUUID().toString()
-                    prefs.edit().putString("device_id", deviceId).apply()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                val lastPingAt = context
+                    .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .getLong("last_ping_at", 0L)
+                val waitMs = (lastPingAt + PING_INTERVAL_MS - System.currentTimeMillis())
+                    .coerceIn(0L, PING_INTERVAL_MS)
+                if (waitMs > 0L) {
+                    delay(waitMs)
+                    continue
                 }
-                val (code, name) = currentVersion(context)
-                val body = JSONObject()
-                    .put("deviceId", deviceId)
-                    .put("appVersion", name)
-                    .put("versionCode", code)
-                    .put("platform", if (isTv(context)) "tv" else "phone")
-                    .put("androidVersion", Build.VERSION.RELEASE ?: "")
-                    .put("model", Build.MODEL ?: "")
-                    .toString()
-                val connection = URL(PING_URL).openConnection() as HttpURLConnection
-                connection.requestMethod = "POST"
-                connection.connectTimeout = 5000
-                connection.readTimeout = 5000
-                connection.doOutput = true
-                connection.setRequestProperty("Content-Type", "application/json")
-                connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-                if (connection.responseCode in 200..299) {
-                    prefs.edit().putLong("last_ping_at", now).apply()
+                if (!pingOnce(context)) {
+                    // Failed attempt: wait a full interval before
+                    // retrying instead of hammering the backend.
+                    delay(PING_INTERVAL_MS)
                 }
-            } catch (_: Exception) {
-                // Analytics must never disturb the app.
             }
         }
+    }
+}
+
+/** One ping attempt. Returns true only on a 2xx response. */
+private suspend fun pingOnce(context: Context): Boolean = withContext(Dispatchers.IO) {
+    try {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        var deviceId = prefs.getString("device_id", null)
+        if (deviceId.isNullOrBlank()) {
+            deviceId = UUID.randomUUID().toString()
+            prefs.edit().putString("device_id", deviceId).apply()
+        }
+        val (code, name) = currentVersion(context)
+        val body = JSONObject()
+            .put("deviceId", deviceId)
+            .put("appVersion", name)
+            .put("versionCode", code)
+            .put("platform", if (isTv(context)) "tv" else "phone")
+            .put("androidVersion", Build.VERSION.RELEASE ?: "")
+            .put("model", Build.MODEL ?: "")
+            .toString()
+        val connection = URL(PING_URL).openConnection() as HttpURLConnection
+        connection.requestMethod = "POST"
+        connection.connectTimeout = 5000
+        connection.readTimeout = 5000
+        connection.doOutput = true
+        connection.setRequestProperty("Content-Type", "application/json")
+        connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+        if (connection.responseCode in 200..299) {
+            prefs.edit().putLong("last_ping_at", now).apply()
+            true
+        } else {
+            false
+        }
+    } catch (_: Exception) {
+        // Analytics must never disturb the app.
+        false
     }
 }
 

@@ -11,8 +11,8 @@ android {
         applicationId = "com.clypzo.tv"
         minSdk = 24 // Android 7.0
         targetSdk = 35
-        versionCode = 42
-        versionName = "1.12.3"
+        versionCode = 43
+        versionName = "1.12.4"
     }
     signingConfigs {
         create("release") {
@@ -78,6 +78,8 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
+    // Lifecycle-aware foreground ping loop (same version as phone app).
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.4")
     // Full Material icon set (navigation + player iconography).
     implementation("androidx.compose.material:material-icons-extended")
     // Android TV Compose libraries (focus surfaces / TV foundation).

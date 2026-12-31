@@ -52,6 +52,7 @@ import androidx.compose.ui.input.key.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -176,7 +177,11 @@ private fun NetCutTvApp(safeMode: Boolean = false) {
             else TvConfigLoader.initial(context)
         )
     }
-    LaunchedEffect(Unit) { ActivityPing.ping(context) }
+    // Anonymous activity ping every 10 minutes while foreground.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
+        ActivityPing.pingWhileForeground(context, lifecycleOwner)
+    }
     LaunchedEffect(Unit) {
         if (safeMode) return@LaunchedEffect
         TvConfigLoader.fetchRemote(context)?.let { remote ->
