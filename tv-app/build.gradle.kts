@@ -114,13 +114,7 @@ dependencies {
 // densities) are decoded at build time because binary files
 // cannot go through the text-only repository push.
 val netcutBrandingRes = layout.buildDirectory.dir("generated/netcut-branding/res")
-android {
-    sourceSets {
-        getByName("main") {
-            res.srcDir(netcutBrandingRes)
-        }
-    }
-}
+android.sourceSets.getByName("main").res.srcDir(netcutBrandingRes)
 val generateNetcutBranding = tasks.register("generateNetcutBranding") {
     outputs.dir(netcutBrandingRes)
     doLast {
