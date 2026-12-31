@@ -46,6 +46,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -155,7 +156,12 @@ private data class PanelRowData(
  * actual language (bn/ben/Bengali all read "Bangla") or "Unknown".
  *
  * D-pad model: with controls hidden, Left/Right starts scrubbing (accent
- * seek bar + preview bubble), OK pauses/plays and shows controls, a tap
+ * seek bar + preview bubble), a short OK tap pauses/plays and shows
+ * controls, and holding OK (450 ms) temporarily plays at 2x with a
+ * top-centre "2X Hold OK" indicator; releasing OK restores the exact
+ * previous speed and paused/playing state. With controls shown a short
+ * OK tap still activates the focused control (dispatched on key-up so
+ * a hold never triggers it first). A tap
  * Up shows controls, and a tap Down is the Episodes shortcut: Design 7
  * Cinema + Min opens full-screen (S01 season filter, focused-episode
  * hero, then a six-card thumbnail strip labelled EP + minute). Only an
@@ -332,6 +338,16 @@ fun TvPlayer(
     // repeats turn the press into the sound booster instead.
     var pendingVerticalKey by remember { mutableStateOf<Int?>(null) }
     var verticalHoldBoosted by remember { mutableStateOf(false) }
+    // Tap-vs-hold for D-pad OK: a short press performs the focused
+    // control's normal action on release; holding OK for 450 ms
+    // temporarily plays at 2x and release restores the exact previous
+    // speed (and paused state, if it was paused before the hold).
+    var pendingOkKey by remember { mutableStateOf<Int?>(null) }
+    var pendingOkGeneration by remember { mutableIntStateOf(0) }
+    var okHoldActive by remember { mutableStateOf(false) }
+    var speedBeforeOkHold by remember { mutableFloatStateOf(defaults.speed) }
+    var wasPlayingBeforeOkHold by remember { mutableStateOf(false) }
+    var focusedPlayerControl by remember { mutableStateOf("play") }
     // Pending focus carries a generation: a newer request supersedes an
     // older retry loop even when both target the same requester, and a
     // stale loop can never clear (or steal) the newer request.
@@ -420,6 +436,34 @@ fun TvPlayer(
     }
     fun togglePlay() {
         if (player.isPlaying) player.pause() else player.play()
+        interaction++
+    }
+    /** Starts temporary 2x playback for a held OK press. */
+    fun beginOkHold() {
+        if (pendingOkKey == null || okHoldActive || settingsOpen ||
+            episodesOpen || ended || errorMessage != null
+        ) return
+        // A scrub preview is committed first, never stranded at 2x.
+        scrubMs?.let {
+            player.seekTo(it)
+            position = it
+        }
+        scrubMs = null
+        scrubRepeat = 0
+        speedBeforeOkHold = speed
+        wasPlayingBeforeOkHold = player.isPlaying
+        okHoldActive = true
+        PlayerOptions.setSpeed(player, 2f)
+        if (!player.isPlaying) player.play()
+        interaction++
+    }
+    /** Ends a held-OK press, restoring the previous speed/state. */
+    fun endOkHold() {
+        pendingOkKey = null
+        if (!okHoldActive) return
+        okHoldActive = false
+        PlayerOptions.setSpeed(player, speedBeforeOkHold)
+        if (!wasPlayingBeforeOkHold) player.pause()
         interaction++
     }
     /** Mute pill: icon swaps directly, no dialog/toast. */
@@ -682,6 +726,7 @@ fun TvPlayer(
         )
     }
     fun handleBack() {
+        endOkHold()
         pendingVerticalKey = null
         verticalHoldBoosted = false
         when {
@@ -706,6 +751,53 @@ fun TvPlayer(
         }
     }
 
+    /**
+     * A short OK tap, dispatched on release so a hold can become 2x
+     * instead of first activating the focused control. The action is
+     * exactly the focused control's normal OK action.
+     */
+    fun performOkTap() {
+        if (settingsOpen || episodesOpen || ended || errorMessage != null) return
+        interaction++
+        if (scrubMs != null) {
+            commitScrub()
+            return
+        }
+        if (!controlsVisible) {
+            togglePlay()
+            showControls(playFocus)
+            return
+        }
+        when (focusedPlayerControl) {
+            "back" -> onBackState.value()
+            "quality" -> openSettings(SettingsCategory.Quality, qualityFocus)
+            "audio" -> openSettings(SettingsCategory.Audio, audioFocus)
+            "cc" -> openSettings(SettingsCategory.Subtitles, ccFocus)
+            "episodesTop" -> openEpisodes(returnFocus = episodesTopFocus)
+            "settings" -> openSettings(null, settingsFocus)
+            "mute" -> toggleMute()
+            "quickSpeed" -> openSettings(SettingsCategory.Speed, quickSpeedFocus)
+            "boost" -> openSettings(SettingsCategory.SoundBooster, boostFocus)
+            "episodesBottom" -> openEpisodes(returnFocus = episodesBottomFocus)
+            "rewind" -> seekRelative(-10_000)
+            "previous" -> previousEpisode?.let { playEpisode(it) }
+            "next" -> nextEpisode?.let { playEpisode(it) }
+            "forward" -> seekRelative(10_000)
+            "bottomSpeed" -> openSettings(SettingsCategory.Speed, bottomSpeedFocus)
+            "resizer" -> cycleAspect()
+            else -> togglePlay() // play + seek
+        }
+    }
+
+    // Hold threshold for OK -> 2x. A timer (not only key repeats)
+    // makes this work on remotes that repeat slowly or not at all.
+    LaunchedEffect(pendingOkGeneration) {
+        if (pendingOkKey != null) {
+            delay(450)
+            if (pendingOkKey != null && !okHoldActive) beginOkHold()
+        }
+    }
+
     // Load / reload when the episode (or movie) changes. The player itself is
     // kept, so quality/audio/subtitle/speed choices carry to the next episode.
     LaunchedEffect(
@@ -714,6 +806,7 @@ fun TvPlayer(
         request.episode?.number,
         request.url,
     ) {
+        endOkHold()
         ended = false
         countdown = null
         countdownCancelled = false
@@ -783,6 +876,7 @@ fun TvPlayer(
                     episodesOpen = false
                     scrubMs = null
                     seekFocused = false
+                    endOkHold()
                     pendingVerticalKey = null
                     verticalHoldBoosted = false
                     controlsVisible = true
@@ -994,6 +1088,21 @@ fun TvPlayer(
         // (the booster half is gated).
         val modal = settingsOpen || episodesOpen || ended || errorMessage != null
         if (event.type == KeyEventType.KeyUp) {
+            // OK release: a hold restores the previous speed; a short
+            // tap performs the focused control's action now.
+            if (code == AndroidKeyEvent.KEYCODE_DPAD_CENTER ||
+                code == AndroidKeyEvent.KEYCODE_ENTER ||
+                code == AndroidKeyEvent.KEYCODE_NUMPAD_ENTER
+            ) {
+                if (pendingOkKey == code) {
+                    val held = okHoldActive
+                    pendingOkKey = null
+                    if (held) endOkHold() else performOkTap()
+                } else if (okHoldActive) {
+                    endOkHold()
+                }
+                return true
+            }
             // D-pad Up/Down tap: act on release, but only if the press
             // never became a booster hold. This is what stops a Down
             // hold leaking repeats into Design 7: the list only opens
@@ -1034,6 +1143,18 @@ fun TvPlayer(
         interaction++
         val repeatCount = event.nativeKeyEvent.repeatCount
         val repeat = repeatCount > 0
+        // Another key (except volume, which can adjust during 2x)
+        // ends the hold first so speed never sticks behind a panel,
+        // scrub or episode change.
+        if (okHoldActive &&
+            code != AndroidKeyEvent.KEYCODE_DPAD_CENTER &&
+            code != AndroidKeyEvent.KEYCODE_ENTER &&
+            code != AndroidKeyEvent.KEYCODE_NUMPAD_ENTER &&
+            code != AndroidKeyEvent.KEYCODE_VOLUME_UP &&
+            code != AndroidKeyEvent.KEYCODE_VOLUME_DOWN
+        ) {
+            endOkHold()
+        }
         return when (code) {
             AndroidKeyEvent.KEYCODE_BACK, AndroidKeyEvent.KEYCODE_ESCAPE -> {
                 if (!repeat) handleBack()
@@ -1042,18 +1163,22 @@ fun TvPlayer(
             AndroidKeyEvent.KEYCODE_DPAD_CENTER,
             AndroidKeyEvent.KEYCODE_ENTER,
             AndroidKeyEvent.KEYCODE_NUMPAD_ENTER -> when {
-                repeat -> true
-                modal -> false // focused panel/card/button handles it
-                scrubMs != null -> {
-                    commitScrub()
+                // Modal surfaces keep plain OK navigation; no 2x hold
+                // behind a panel, episode list, end screen or error.
+                modal -> false
+                repeat -> {
+                    // Fallback if repeats arrive before the 450 ms
+                    // timer; the timer is the primary threshold.
+                    if (pendingOkKey == code && repeatCount >= 2) beginOkHold()
                     true
                 }
-                !controlsVisible -> {
-                    togglePlay()
-                    showControls(playFocus)
+                else -> {
+                    // Defer the tap action to key-up (performOkTap);
+                    // holding past 450 ms becomes temporary 2x.
+                    pendingOkKey = code
+                    pendingOkGeneration++
                     true
                 }
-                else -> false // focused control handles it
             }
             AndroidKeyEvent.KEYCODE_DPAD_LEFT, AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> {
                 val direction = if (code == AndroidKeyEvent.KEYCODE_DPAD_LEFT) -1 else 1
@@ -1650,6 +1775,7 @@ fun TvPlayer(
                             size = 48.dp,
                             accent = MxGreen,
                             focusRequester = backFocus,
+                            onFocusChanged = { if (it) focusedPlayerControl = "back" },
                             modifier = Modifier.focusGraph(
                                 right = qualityFocus,
                                 down = muteFocus,
@@ -1703,6 +1829,7 @@ fun TvPlayer(
                             icon = TvIcons.HighQuality,
                             selected = videoOverrideActive,
                             focusRequester = qualityFocus,
+                            onFocusChanged = { if (it) focusedPlayerControl = "quality" },
                             modifier = Modifier.focusGraph(
                                 left = backFocus,
                                 right = audioFocus,
@@ -1716,6 +1843,7 @@ fun TvPlayer(
                             size = 48.dp,
                             accent = MxGreen,
                             focusRequester = audioFocus,
+                            onFocusChanged = { if (it) focusedPlayerControl = "audio" },
                             modifier = Modifier.focusGraph(
                                 left = qualityFocus,
                                 right = ccFocus,
@@ -1730,6 +1858,7 @@ fun TvPlayer(
                             accent = MxGreen,
                             selected = subtitlesOn,
                             focusRequester = ccFocus,
+                            onFocusChanged = { if (it) focusedPlayerControl = "cc" },
                             modifier = Modifier.focusGraph(
                                 left = audioFocus,
                                 right = if (request.episode != null) {
@@ -1748,6 +1877,7 @@ fun TvPlayer(
                                 size = 48.dp,
                                 accent = MxGreen,
                                 focusRequester = episodesTopFocus,
+                                onFocusChanged = { if (it) focusedPlayerControl = "episodesTop" },
                                 modifier = Modifier.focusGraph(
                                     left = ccFocus,
                                     right = settingsFocus,
@@ -1762,6 +1892,7 @@ fun TvPlayer(
                             size = 48.dp,
                             accent = MxGreen,
                             focusRequester = settingsFocus,
+                            onFocusChanged = { if (it) focusedPlayerControl = "settings" },
                             modifier = Modifier.focusGraph(
                                 left = if (request.episode != null) {
                                     episodesTopFocus
@@ -1785,6 +1916,7 @@ fun TvPlayer(
                             accent = MxGreen,
                             selected = muted,
                             focusRequester = muteFocus,
+                            onFocusChanged = { if (it) focusedPlayerControl = "mute" },
                             modifier = Modifier.focusGraph(
                                 right = quickSpeedFocus,
                                 up = backFocus,
@@ -1793,15 +1925,18 @@ fun TvPlayer(
                         ) { toggleMute() }
                         Spacer(Modifier.width(10.dp))
                         PillControl(
-                            label = if (speed == 1f) {
+                            label = if (okHoldActive) {
+                                "2X"
+                            } else if (speed == 1f) {
                                 "1X"
                             } else {
                                 "${speed.toString().trimEnd('0').trimEnd('.')}X"
                             },
                             accent = MxGreen,
                             icon = null,
-                            selected = speed != 1f,
+                            selected = speed != 1f || okHoldActive,
                             focusRequester = quickSpeedFocus,
+                            onFocusChanged = { if (it) focusedPlayerControl = "quickSpeed" },
                             modifier = Modifier.focusGraph(
                                 left = muteFocus,
                                 right = boostFocus,
@@ -1816,6 +1951,7 @@ fun TvPlayer(
                             icon = TvIcons.GraphicEq,
                             selected = boostGainMb > 0,
                             focusRequester = boostFocus,
+                            onFocusChanged = { if (it) focusedPlayerControl = "boost" },
                             modifier = Modifier.focusGraph(
                                 left = quickSpeedFocus,
                                 up = qualityFocus,
@@ -1861,7 +1997,7 @@ fun TvPlayer(
                             focused = seekFocused,
                             accent = MxGreen,
                             focusRequester = seekFocus,
-                            onFocusChanged = { seekFocused = it },
+                            onFocusChanged = { seekFocused = it; if (it) focusedPlayerControl = "seek" },
                             onOk = { togglePlay() },
                             modifier = Modifier.weight(1f).focusGraph(
                                 up = boostFocus,
@@ -1891,6 +2027,7 @@ fun TvPlayer(
                                     size = 52.dp,
                                     accent = MxGreen,
                                     focusRequester = episodesBottomFocus,
+                                    onFocusChanged = { if (it) focusedPlayerControl = "episodesBottom" },
                                     modifier = Modifier.focusGraph(
                                         right = rewindFocus,
                                         up = seekFocus,
@@ -1905,6 +2042,7 @@ fun TvPlayer(
                                 52.dp,
                                 MxGreen,
                                 focusRequester = rewindFocus,
+                                onFocusChanged = { if (it) focusedPlayerControl = "rewind" },
                                 modifier = Modifier.focusGraph(
                                     left = if (request.episode != null) {
                                         episodesBottomFocus
@@ -1927,6 +2065,7 @@ fun TvPlayer(
                                     52.dp,
                                     MxGreen,
                                     focusRequester = previousFocus,
+                                    onFocusChanged = { if (it) focusedPlayerControl = "previous" },
                                     modifier = Modifier.focusGraph(
                                         left = rewindFocus,
                                         right = playFocus,
@@ -1941,6 +2080,7 @@ fun TvPlayer(
                                 size = 72.dp,
                                 accent = MxGreen,
                                 focusRequester = playFocus,
+                                onFocusChanged = { if (it) focusedPlayerControl = "play" },
                                 halo = true,
                                 modifier = Modifier.focusGraph(
                                     left = if (previousEpisode != null) {
@@ -1964,6 +2104,7 @@ fun TvPlayer(
                                     52.dp,
                                     MxGreen,
                                     focusRequester = nextFocus,
+                                    onFocusChanged = { if (it) focusedPlayerControl = "next" },
                                     modifier = Modifier.focusGraph(
                                         left = playFocus,
                                         right = forwardFocus,
@@ -1978,6 +2119,7 @@ fun TvPlayer(
                                 52.dp,
                                 MxGreen,
                                 focusRequester = forwardFocus,
+                                onFocusChanged = { if (it) focusedPlayerControl = "forward" },
                                 modifier = Modifier.focusGraph(
                                     left = if (nextEpisode != null) {
                                         nextFocus
@@ -1998,8 +2140,9 @@ fun TvPlayer(
                                 label = "Speed",
                                 accent = MxGreen,
                                 icon = null,
-                                selected = speed != 1f,
+                                selected = speed != 1f || okHoldActive,
                                 focusRequester = bottomSpeedFocus,
+                                onFocusChanged = { if (it) focusedPlayerControl = "bottomSpeed" },
                                 modifier = Modifier.focusGraph(
                                     left = forwardFocus,
                                     right = resizerFocus,
@@ -2022,6 +2165,7 @@ fun TvPlayer(
                                 },
                                 selected = aspectMode != "Fit",
                                 focusRequester = resizerFocus,
+                                onFocusChanged = { if (it) focusedPlayerControl = "resizer" },
                                 modifier = Modifier.focusGraph(
                                     left = bottomSpeedFocus,
                                     up = seekFocus,
@@ -2057,10 +2201,41 @@ fun TvPlayer(
             }
         }
 
+        // Temporary 2x indicator while OK is held.
+        if (okHoldActive) {
+            Box(
+                Modifier.align(Alignment.TopCenter).padding(top = 36.dp)
+                    .background(Color.Black.copy(alpha = 0.85f), RoundedCornerShape(presetCorner(20.dp)))
+                    .padding(horizontal = 22.dp, vertical = 10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = TvIcons.Forward10,
+                        contentDescription = null,
+                        tint = MxGreen,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "2X",
+                        color = MxGreen, fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "Hold OK",
+                        color = Color.White, fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+
         // Sound-booster feedback while holding D-pad Up/Down.
         volumeOverlay?.let { message ->
             Box(
-                Modifier.align(Alignment.TopCenter).padding(top = 36.dp)
+                Modifier.align(Alignment.TopCenter)
+                    .padding(top = if (okHoldActive) 92.dp else 36.dp)
                     .background(Color.Black.copy(alpha = 0.85f), RoundedCornerShape(presetCorner(20.dp)))
                     .padding(horizontal = 22.dp, vertical = 10.dp)
             ) {
@@ -2277,6 +2452,7 @@ private fun RoundControl(
     focusRequester: FocusRequester? = null,
     halo: Boolean = false,
     modifier: Modifier = Modifier,
+    onFocusChanged: (Boolean) -> Unit = {},
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -2294,7 +2470,7 @@ private fun RoundControl(
                 CircleShape,
             )
             .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged { focused = it.isFocused; onFocusChanged(it.isFocused) }
             .tvClickable(onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -2335,6 +2511,7 @@ private fun PillControl(
     selected: Boolean = false,
     focusRequester: FocusRequester? = null,
     modifier: Modifier = Modifier,
+    onFocusChanged: (Boolean) -> Unit = {},
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -2348,7 +2525,7 @@ private fun PillControl(
                 RoundedCornerShape(24.dp),
             )
             .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged { focused = it.isFocused; onFocusChanged(it.isFocused) }
             .tvClickable(onClick)
             .padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center,
