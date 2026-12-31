@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- NetCut TV banner: red ribbon N, wordmark bars and red rule. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="320dp" android:height="180dp" android:viewportWidth="320" android:viewportHeight="180">
-    <path android:fillColor="#050607" android:pathData="M0,0h320v180h-320z"/>
-    <path android:fillColor="#F5B544" android:pathData="M128,48 L214,90 L128,132 Z"/>
+    <path android:fillColor="#000000" android:pathData="M0,0h320v180h-320z"/>
+    <path android:fillColor="#8F060D" android:pathData="M66,132 L66,48 L82,48 L112,96 L112,48 L128,48 L128,132 L112,132 L82,84 L82,132 Z"/>
+    <path android:fillColor="#E50914" android:pathData="M60,132 L60,48 L76,48 L106,96 L106,48 L122,48 L122,132 L106,132 L76,84 L76,132 Z"/>
+    <path android:fillColor="#FFFFFF" android:pathData="M146,70h18v8h-18z M146,86h34v8h-34z M146,102h24v8h-24z"/>
+    <path android:fillColor="#E50914" android:pathData="M146,122h92v5h-92z"/>
 </vector>

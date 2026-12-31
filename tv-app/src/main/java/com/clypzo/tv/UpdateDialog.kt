@@ -67,7 +67,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /**
- * Direct in-app update for Clypzo TV.
+ * Direct in-app update for NetCut TV.
  *
  * Md. asked (2026-12-30, from his TV photo showing the old
  * "Update 1.9.6 available - open Settings to download" banner) that
@@ -107,9 +107,9 @@ private object UpdateDownloader {
         .build()
 
     fun apkFile(context: Context, info: TvUpdateInfo): File =
-        File(File(context.cacheDir, "updates"), "clypzo-tv-${info.versionCode}.apk")
+        File(File(context.cacheDir, "updates"), "netcut-tv-${info.versionCode}.apk")
 
-    /** Null when [file] is a valid, newer Clypzo TV APK for [info]. */
+    /** Null when [file] is a valid, newer NetCut TV APK for [info]. */
     fun validationError(context: Context, info: TvUpdateInfo, file: File): String? {
         if (!file.isFile || file.length() == 0L) return "The update file is missing."
         if (info.apkSize > 0 && file.length() != info.apkSize) {
@@ -153,7 +153,7 @@ private object UpdateDownloader {
         part.delete()
         val request = Request.Builder()
             .url(info.apkUrl)
-            .header("User-Agent", "ClypzoTV/${TvVersion.NAME}")
+            .header("User-Agent", "NetCutTV/${TvVersion.NAME}")
             .build()
         val call = http.newCall(request)
         registerCall(call)
@@ -305,7 +305,7 @@ fun TvUpdateDialog(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !context.packageManager.canRequestPackageInstalls()
         ) {
-            note = "Allow Clypzo TV to install updates, then press Install again."
+            note = "Allow NetCut TV to install updates, then press Install again."
             runCatching {
                 context.startActivity(
                     Intent(
@@ -397,7 +397,7 @@ fun TvUpdateDialog(
                             maxLines = 1,
                         )
                         Text(
-                            "Clypzo TV ${TvVersion.NAME}  →  ${info.versionName}" +
+                            "NetCut TV ${TvVersion.NAME}  →  ${info.versionName}" +
                                 if (info.apkSize > 0) "  •  ${formatMb(info.apkSize)}" else "",
                             color = accent,
                             fontSize = 16.sp,
@@ -547,6 +547,22 @@ fun TvUpdateDialog(
                                 focusRequester = laterFocus,
                             ) { onLater() }
                         }
+                    }
+                }
+                Spacer(Modifier.height(20.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CommunityQr(54)
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text(
+                            "Community Support",
+                            color = config.textPrimary, fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            NetCutBrand.COMMUNITY_URL,
+                            color = config.textSecondary, fontSize = 13.sp,
+                        )
                     }
                 }
             }

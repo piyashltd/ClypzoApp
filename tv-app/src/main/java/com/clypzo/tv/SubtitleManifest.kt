@@ -163,7 +163,7 @@ object SubtitleManifest {
                         .url("$MANIFEST_URL?t=${System.currentTimeMillis()}")
                         .header("Accept", "application/json")
                         .header("Cache-Control", "no-cache")
-                        .header("User-Agent", "ClypzoAndroid/1.0")
+                        .header("User-Agent", "NetCutTV/${TvVersion.NAME}")
                         .build()
                     http.newCall(request).execute().use { response ->
                         if (!response.isSuccessful) return@use null

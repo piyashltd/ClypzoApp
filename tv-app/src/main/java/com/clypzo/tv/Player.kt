@@ -3457,7 +3457,7 @@ private fun loadAssText(context: Context, url: String): String {
         .digest(url.toByteArray(Charsets.UTF_8))
         .joinToString("") { "%02x".format(it) }
     val cacheFile = File(
-        File(context.filesDir, "subtitle_cache").apply { mkdirs() },
+        File(context.filesDir, "subtitle_cache_v2").apply { mkdirs() },
         "$digest.ass",
     )
     val cacheFresh = cacheFile.isFile && cacheFile.length() > 0L &&

@@ -48,8 +48,8 @@ import androidx.compose.ui.unit.sp
  * restored from storage before first render, so the splash already
  * matches the theme the app is about to open in.
  *
- * Sequence (~1.8s): dark screen, accent glow, logo disc zooms in,
- * "Clypzo" letters stagger in, tagline fades, progress line fills,
+ * Sequence (~1.8s): dark screen, red glow, the red NetCut "N"
+ * zooms in, "NetCut TV" letters stagger in, tagline fades, progress line fills,
  * then the whole splash fades out over the already-loading Home.
  * Any remote key (or Back) skips it instantly. It holds focus while
  * visible so D-pad presses cannot navigate the page behind it; the
@@ -122,7 +122,7 @@ internal fun TvSplash(config: UiPresetConfig, onFinished: () -> Unit) {
             )
         )
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            // Logo disc: cinematic zoom-in with a soft settle.
+            // Red NetCut "N": cinematic zoom-in with a soft settle.
             val logoScale = 0.55f + 0.45f * logoIn
             Box(
                 Modifier.size(132.dp)
@@ -132,30 +132,24 @@ internal fun TvSplash(config: UiPresetConfig, onFinished: () -> Unit) {
                         alpha = logoIn
                     }
                     .clip(RoundedCornerShape(config.cornerFor(40.dp)))
-                    .background(
-                        Brush.linearGradient(listOf(accent, secondary.copy(alpha = 0.85f)))
-                    )
+                    .background(Color.Black.copy(alpha = 0.72f))
                     .border(
-                        2.dp, Color.White.copy(alpha = 0.35f),
+                        2.dp, NetCutBrand.Red.copy(alpha = 0.65f),
                         RoundedCornerShape(config.cornerFor(40.dp)),
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    "C", color = onAccent, fontSize = 78.sp,
-                    fontWeight = FontWeight.Black,
-                )
+                NetCutNLogo(Modifier.size(118.dp), fontSize = 104)
             }
             Spacer(Modifier.height(26.dp))
-            // "Clypzo" letter by letter; "zo" carries the theme accent,
-            // like the website logo.
+            // "NetCut TV" letter by letter; "Cut" carries brand red.
             Row {
-                "Clypzo".forEachIndexed { index, letter ->
-                    val letterIn = phase(0.22f + index * 0.055f, 0.42f + index * 0.055f)
+                "NetCut TV".forEachIndexed { index, letter ->
+                    val letterIn = phase(0.22f + index * 0.04f, 0.42f + index * 0.04f)
                     Text(
                         letter.toString(),
-                        color = if (index >= 4) accent else config.textPrimary,
-                        fontSize = 64.sp,
+                        color = if (index in 3..5) NetCutBrand.Red else config.textPrimary,
+                        fontSize = 58.sp,
                         fontWeight = FontWeight.Black,
                         modifier = Modifier.graphicsLayer {
                             alpha = letterIn
@@ -181,7 +175,7 @@ internal fun TvSplash(config: UiPresetConfig, onFinished: () -> Unit) {
                 Box(
                     Modifier.fillMaxWidth(phase(0.05f, 0.86f)).height(4.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(Brush.horizontalGradient(listOf(accent, secondary)))
+                        .background(Brush.horizontalGradient(listOf(NetCutBrand.Red, NetCutBrand.DarkRed)))
                 )
             }
             Spacer(Modifier.height(16.dp))
@@ -193,7 +187,7 @@ internal fun TvSplash(config: UiPresetConfig, onFinished: () -> Unit) {
             )
         }
         Text(
-            "CLYPZO TV",
+            "NetCut TV",
             color = config.textSecondary.copy(alpha = 0.75f),
             fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 4.sp,
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 34.dp)

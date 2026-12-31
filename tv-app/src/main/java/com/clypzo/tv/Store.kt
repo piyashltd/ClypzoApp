@@ -27,49 +27,63 @@ class Store(context: Context) {
 
     /** Corrupt stored JSON must self-heal, never crash-loop the app. */
     private fun storedArray(key: String): JSONArray {
-        val text = prefs.getString(key, "[]") ?: "[]"
+        // Type-safe read: a wrong-typed value from an older build
+        // must never throw ClassCastException during startup.
+        val text = prefs.all[key] as? String ?: run {
+            if (prefs.contains(key)) prefs.edit().remove(key).apply()
+            return JSONArray()
+        }
         return runCatching { JSONArray(text) }.getOrElse {
             prefs.edit().remove(key).apply()
             JSONArray()
         }
     }
 
+    private fun bool(key: String, fallback: Boolean): Boolean =
+        prefs.all[key] as? Boolean ?: fallback
+
+    private fun text(key: String, fallback: String, options: Set<String>? = null): String {
+        val value = prefs.all[key] as? String ?: return fallback
+        return if (options == null || value in options) value else fallback
+    }
+
     var autoNext: Boolean
-        get() = prefs.getBoolean("auto_next", true)
+        get() = bool("auto_next", true)
         set(v) = prefs.edit().putBoolean("auto_next", v).apply()
     var lowRam: Boolean
-        get() = prefs.getBoolean("low_ram", false)
+        get() = bool("low_ram", false)
         set(v) = prefs.edit().putBoolean("low_ram", v).apply()
     var accentAmber: Boolean
-        get() = prefs.getBoolean("accent_amber", true)
+        get() = bool("accent_amber", true)
         set(v) = prefs.edit().putBoolean("accent_amber", v).apply()
     /** Selected interface & theme preset; survives restarts. */
     var uiPreset: UiPreset
-        get() = UiPresets.fromStored(prefs.getString("ui_preset", null))
+        get() = UiPresets.fromStored(prefs.all["ui_preset"] as? String)
         set(v) = prefs.edit().putString("ui_preset", v.name).apply()
     var defaultQuality: String
-        get() = prefs.getString("default_quality", "Auto") ?: "Auto"
+        get() = text("default_quality", "Auto", setOf("Auto", "480p", "720p", "1080p"))
         set(v) = prefs.edit().putString("default_quality", v).apply()
     var defaultAudio: String
-        get() = prefs.getString("default_audio", "Auto") ?: "Auto"
+        get() = text("default_audio", "Auto")
         set(v) = prefs.edit().putString("default_audio", v).apply()
     var defaultSubtitle: String
-        get() = prefs.getString("default_subtitle", "Auto") ?: "Auto"
+        get() = text("default_subtitle", "Auto")
         set(v) = prefs.edit().putString("default_subtitle", v).apply()
     var defaultSpeed: Float
-        get() = prefs.getFloat("default_speed", 1f)
+        get() = (prefs.all["default_speed"] as? Number)?.toFloat()
+            ?.takeIf { it in listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f) } ?: 1f
         set(v) = prefs.edit().putFloat("default_speed", v).apply()
     var aspectMode: String
-        get() = prefs.getString("aspect_mode", "Fit") ?: "Fit"
+        get() = text("aspect_mode", "Fit", setOf("Fit", "Fill", "Zoom"))
         set(v) = prefs.edit().putString("aspect_mode", v).apply()
     var subtitleSize: String
-        get() = prefs.getString("subtitle_size", "Medium") ?: "Medium"
+        get() = text("subtitle_size", "Medium", setOf("Small", "Medium", "Large", "Extra Large"))
         set(v) = prefs.edit().putString("subtitle_size", v).apply()
     var subtitlePosition: String
-        get() = prefs.getString("subtitle_position", "Bottom") ?: "Bottom"
+        get() = text("subtitle_position", "Bottom", setOf("Bottom", "Raised", "Center", "Top"))
         set(v) = prefs.edit().putString("subtitle_position", v).apply()
     var dataSaver: Boolean
-        get() = prefs.getBoolean("data_saver", false)
+        get() = bool("data_saver", false)
         set(v) = prefs.edit().putBoolean("data_saver", v).apply()
 
     fun watchlist(): List<ContentSummary> {
@@ -99,8 +113,12 @@ class Store(context: Context) {
                 runtime = o.optString("runtime").takeIf { it != "null" }.orEmpty(),
             )
         }
-        watchlistCache = list
-        return list
+        // Blank ids / duplicates from old data would crash lazy
+        // lists with duplicate keys; drop them, keep the rest.
+        val cleaned = list.filter { it.id.isNotBlank() && it.id != "null" }
+            .distinctBy { "${it.type}:${it.id}" }
+        watchlistCache = cleaned
+        return cleaned
     }
 
     fun isWatchlisted(item: ContentSummary): Boolean =
@@ -140,7 +158,12 @@ class Store(context: Context) {
                 o.optInt("season", 1), o.optInt("episode", 0),
                 o.optLong("positionMs"), o.optLong("durationMs"), o.optLong("updatedAt"),
             )
-        }.sortedByDescending { it.updatedAt }
+        }.filter {
+            it.id.isNotBlank() && it.id != "null" && it.season in 0..100 &&
+                it.episode in 0..10000 && it.positionMs >= 0 &&
+                it.durationMs > 0 && it.positionMs <= it.durationMs
+        }.distinctBy { "${it.type}:${it.id}:${it.season}:${it.episode}" }
+            .sortedByDescending { it.updatedAt }
         progressCache = list
         return list
     }

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "_comment": "Edit this file on GitHub (main branch) to change Clypzo TV sections, Home rows and OTT platforms without an app update. title = label shown, tags = catalog tag ids (a title matching ANY listed tag is included), filter = special server filter (bangla-dubbed = only bangla-dub/bangla-dubbed tags; bangla-movies = Bangla-audio movies), order = sort order (lower first), enabled = false hides it. OTT logo = image URL (blank shows the name tile).",
+  "_comment": "Edit this file on GitHub (main branch) to change NetCut TV sections, Home rows and OTT platforms without an app update. title = label shown, tags = catalog tag ids (a title matching ANY listed tag is included), filter = special server filter (bangla-dubbed = only bangla-dub/bangla-dubbed tags; bangla-movies = Bangla-audio movies), order = sort order (lower first), enabled = false hides it. OTT logo = image URL (blank shows the name tile).",
   "tabs": {
     "drama": [
       {

@@ -466,7 +466,7 @@ private suspend fun downloadTypefaceLocked(context: Context): Typeface? =
                 .build()
             val request = Request.Builder()
                 .url(BTS_FONT_URL)
-                .header("User-Agent", "ClypzoAndroid/1.0")
+                .header("User-Agent", "NetCutTV/${TvVersion.NAME}")
                 .build()
             val bytes = client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@use null

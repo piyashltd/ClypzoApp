@@ -1,7 +1,7 @@
-# Clypzo TV
+# NetCut TV
 
-Android TV / Google TV app for Clypzo. English UI, Android 7.0+ (minSdk 24),
-package `com.clypzo.tv` so it installs beside the phone app. Version 1.1.0.
+Android TV / Google TV app (NetCut TV, powered by Clypzo). English UI, Android 7.0+ (minSdk 24),
+package `com.clypzo.tv` so it installs beside the phone app. Version 1.11.0.
 
 Features: cinematic home with focus backdrop preview; Home rows in order
 Continue Watching, Browse by OTT (Netflix, Prime Video, Hoichoi, Chorki,
@@ -49,4 +49,21 @@ bundled defaults for that part only.
 
 The existing GitHub Actions workflow builds `assembleRelease` for every
 module when Actions is enabled. Its APK is copied next to the phone APK as
-`clypzo-tv-release.apk` in the same Actions artifact.
+`netcut-tv-release.apk` in the same Actions artifact.
+
+## Crash safety and support
+
+Startup runs a data migration and crash guard before any stored
+data is read, so an update with incompatible old data self-heals
+instead of crash-looping until app data is cleared. Two failed
+starts in a row (or Settings > Restart in Safe Mode) opens Safe
+Mode: bundled section config, no Continue Watching row, no hero
+rotation/backdrop following and no image disk cache. A crash opens
+a screenshot-ready details screen (error code, versions, TV,
+screen, likely cause, full stack trace under View Full Details)
+with the Community Support QR/link
+(https://t.me/netcut_community); the last five reports stay under
+Settings > Support & Crash Reports. Nothing is sent automatically
+and reports strip URL queries and token-looking values. The
+package remains `com.clypzo.tv`, so NetCut TV installs over
+Clypzo TV and keeps watchlist, progress and settings.

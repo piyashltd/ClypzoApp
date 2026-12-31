@@ -103,6 +103,12 @@ private enum class Screen { Home, Drama, Series, Movies, Anime, Search, Watchlis
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Crash guard + data migration FIRST, before trust roots,
+        // the image loader or any stored-data read: an update with
+        // incompatible old data must self-heal or open Safe Mode /
+        // the crash-details screen, never loop splash -> launcher
+        // until the user clears app data by hand.
+        val safeMode = CrashGuard.install(this)
         // Bundled modern trust roots first: every HTTP client below
         // (Coil here, API/player/subtitles/update later) uses them.
         TvTrust.init(this)
@@ -123,21 +129,28 @@ class MainActivity : ComponentActivity() {
                 }
                 .memoryCache {
                     MemoryCache.Builder(this@MainActivity)
-                        .maxSizePercent(0.25)
+                        // Safe Mode: smaller memory cache, no disk cache.
+                        .maxSizePercent(if (safeMode) 0.10 else 0.25)
                         .build()
                 }
-                .diskCache {
-                    DiskCache.Builder()
-                        .directory(cacheDir.resolve("image_cache"))
-                        .maxSizeBytes(256L * 1024 * 1024)
-                        .build()
+                .apply {
+                    if (!safeMode) {
+                        diskCache {
+                            DiskCache.Builder()
+                                // Versioned namespace: pre-rebrand
+                                // caches are never read again.
+                                .directory(cacheDir.resolve("image_cache_v2"))
+                                .maxSizeBytes(256L * 1024 * 1024)
+                                .build()
+                        }
+                    }
                 }
                 .crossfade(220)
                 .build()
         )
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(background = Bg, primary = UiPresetState.config.accent, surface = Panel)) {
-                ClypzoTvApp()
+                NetCutTvApp(safeMode)
             }
         }
     }
@@ -145,7 +158,7 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ClypzoTvApp() {
+private fun NetCutTvApp(safeMode: Boolean = false) {
     val context = LocalContext.current
     val store = remember { Store(context) }
     // Restore the persisted interface preset before first render.
@@ -156,8 +169,15 @@ private fun ClypzoTvApp() {
     // JSON-configurable sections/Home rows/OTT: bundled or last cached
     // remote copy first, then refreshed from GitHub in the background
     // so the owner can change them without an app update.
-    var config by remember { mutableStateOf(TvConfigLoader.initial(context)) }
+    var config by remember {
+        mutableStateOf(
+            // Safe Mode ignores the cached/remote section config.
+            if (safeMode) TvConfigLoader.bundled(context)
+            else TvConfigLoader.initial(context)
+        )
+    }
     LaunchedEffect(Unit) {
+        if (safeMode) return@LaunchedEffect
         TvConfigLoader.fetchRemote(context)?.let { remote ->
             if (remote.signature != config.signature) config = remote
         }
@@ -189,6 +209,17 @@ private fun ClypzoTvApp() {
     var seeAll by remember { mutableStateOf<SeeAllRequest?>(null) }
     val detail = browse.currentDetail
     var playRequest by remember { mutableStateOf<PlayRequest?>(null) }
+    LaunchedEffect(screen, seeAll, detail?.summary?.id, playRequest?.detail?.summary?.id) {
+        CrashGuard.breadcrumb(
+            context,
+            when {
+                playRequest != null -> "Player: ${playRequest!!.detail.summary.title}"
+                detail != null -> "Detail: ${detail!!.summary.title}"
+                seeAll != null -> "See All: ${seeAll!!.title}"
+                else -> screen.name
+            },
+        )
+    }
     var loadingDetail by remember { mutableStateOf(false) }
     var detailLoadJob by remember { mutableStateOf<Job?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -484,6 +515,7 @@ private fun ClypzoTvApp() {
                     } else when (screen) {
                         Screen.Home -> HomeScreen(
                             accent, store, config, browse.home,
+                            safeMode = safeMode,
                             onOpen = ::openDetail,
                             onSeeAll = { openSeeAll(it) },
                             entryFocus = contentEntryFocus,
@@ -649,9 +681,23 @@ private fun ClypzoTvApp() {
                 }
             }
         }
+        if (safeMode && !showSplash && playRequest == null) {
+            Box(
+                Modifier.align(Alignment.TopCenter).padding(top = 10.dp)
+                    .background(NetCutBrand.Red, RoundedCornerShape(50))
+                    .padding(horizontal = 18.dp, vertical = 7.dp),
+            ) {
+                Text(
+                    "SAFE MODE  •  Settings > Support & Crash Reports",
+                    color = Color.White, fontSize = 13.sp,
+                    fontWeight = FontWeight.Black, maxLines = 1,
+                )
+            }
+        }
         if (showSplash) {
             TvSplash(UiPresets.configFor(preset)) {
                 showSplash = false
+                CrashGuard.markStartupSucceeded(context)
                 // If an update dialog is waiting behind the splash,
                 // it takes focus itself; do not yank focus to Home.
                 if (updateInfo == null || !updateDialogVisible) {
@@ -874,11 +920,10 @@ private fun BoxScope.TopTextNav(current: Screen, accent: Color, navFocus: FocusR
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Box(
-            Modifier.size(40.dp).background(accent, RoundedCornerShape(50)),
+            Modifier.size(40.dp).background(Color.Black, RoundedCornerShape(50)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Rounded.PlayArrow, contentDescription = "Clypzo TV",
-                tint = Color.Black, modifier = Modifier.size(24.dp))
+            NetCutNLogo(Modifier.size(40.dp), fontSize = 32)
         }
         Spacer(Modifier.width(6.dp))
         NavItems.forEachIndexed { index, item ->
@@ -1007,11 +1052,10 @@ private fun BoxScope.RightRailNav(current: Screen, accent: Color, navFocus: Focu
     ) {
         Box(
             Modifier.size(48.dp).align(Alignment.CenterHorizontally)
-                .background(accent, RoundedCornerShape(50)),
+                .background(Color.Black, RoundedCornerShape(50)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Rounded.PlayArrow, contentDescription = "Clypzo TV",
-                tint = Color.Black, modifier = Modifier.size(28.dp))
+            NetCutNLogo(Modifier.size(48.dp), fontSize = 36)
         }
         Spacer(Modifier.height(6.dp))
         NavItems.forEachIndexed { index, item ->
@@ -1063,13 +1107,12 @@ private fun BoxScope.TopStripNav(current: Screen, accent: Color, navFocus: Focus
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Box(
-            Modifier.size(38.dp).background(accent, RoundedCornerShape(8.dp)),
+            Modifier.size(38.dp).background(Color.Black, RoundedCornerShape(8.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Rounded.PlayArrow, contentDescription = "Clypzo TV",
-                tint = Color.Black, modifier = Modifier.size(24.dp))
+            NetCutNLogo(Modifier.size(38.dp), fontSize = 32)
         }
-        Text("CLYPZO", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Black)
+        Text("NetCut", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Black)
         Spacer(Modifier.width(12.dp))
         NavItems.forEachIndexed { index, item ->
             var focused by remember(item.screen) { mutableStateOf(false) }
@@ -1157,15 +1200,14 @@ private fun BoxScope.LeftRailNav(
         ) {
             Box(
                 Modifier.size(48.dp)
-                    .background(accent, RoundedCornerShape(presetCorner(16.dp))),
+                    .background(Color.Black, RoundedCornerShape(presetCorner(16.dp))),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.PlayArrow, contentDescription = "Clypzo TV",
-                    tint = Color.Black, modifier = Modifier.size(28.dp))
+                NetCutNLogo(Modifier.size(48.dp), fontSize = 36)
             }
             if (expanded) {
                 Spacer(Modifier.width(12.dp))
-                Text("Clypzo TV", color = cfg.textPrimary, fontSize = 19.sp,
+                Text("NetCut TV", color = cfg.textPrimary, fontSize = 19.sp,
                     fontWeight = FontWeight.Black, maxLines = 1)
             }
         }
@@ -1276,6 +1318,7 @@ private fun HomeScreen(
     store: Store,
     config: TvConfig,
     state: HomeBrowseState,
+    safeMode: Boolean = false,
     onOpen: (ContentSummary) -> Unit,
     onSeeAll: (SeeAllRequest) -> Unit,
     entryFocus: FocusRequester,
@@ -1353,7 +1396,7 @@ private fun HomeScreen(
     val scope = rememberCoroutineScope()
     var backdropJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val hero = state.hero
-    val progress = store.progress()
+    val progress = if (safeMode) emptyList() else store.progress()
     // Idle hero rotation: latest titles cycle with a crossfade while
     // Home is at the top and focus is on the hero (or nowhere yet).
     // Browsing any row pauses it -- the focused poster owns the
@@ -1368,7 +1411,7 @@ private fun HomeScreen(
     // (entryEnabled false): the hero must not change under the nav,
     // and the focused hero button keeps its identity across the
     // crossfade (buttons live outside the AnimatedContent title).
-    val heroIdle = entryEnabled &&
+    val heroIdle = !safeMode && entryEnabled &&
         (state.focusedKey == null || state.focusedKey == "ui:loading" ||
             state.focusedKey!!.startsWith("hero|")) &&
         state.listState.firstVisibleItemIndex == 0 &&
@@ -1954,7 +1997,7 @@ private fun HomeScreen(
                                                         // scrolling does not
                                                         // flicker.
                                                         backdropJob?.cancel()
-                                                        backdropJob = scope.launch {
+                                                        if (!safeMode) backdropJob = scope.launch {
                                                             delay(300)
                                                             if (state.focusedKey == key) {
                                                                 state.hero = item

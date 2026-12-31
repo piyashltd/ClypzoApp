@@ -11,8 +11,8 @@ android {
         applicationId = "com.clypzo.tv"
         minSdk = 24 // Android 7.0
         targetSdk = 35
-        versionCode = 31
-        versionName = "1.10.4"
+        versionCode = 32
+        versionName = "1.11.0"
     }
     signingConfigs {
         create("release") {
@@ -55,12 +55,12 @@ tasks.register<Copy>("copyTvApkToAppArtifact") {
     from(layout.buildDirectory.dir("outputs/apk/release"))
     include("*.apk")
     into(rootProject.layout.projectDirectory.dir("app/build/outputs/apk/release"))
-    rename { "clypzo-tv-release.apk" }
+    rename { "netcut-tv-release.apk" }
     doLast {
         val tvApk = rootProject.layout.projectDirectory
-            .file("app/build/outputs/apk/release/clypzo-tv-release.apk").asFile
+            .file("app/build/outputs/apk/release/netcut-tv-release.apk").asFile
         if (tvApk.exists()) {
-            println("::notice title=Clypzo TV APK::clypzo-tv-release.apk ${tvApk.length()} bytes")
+            println("::notice title=NetCut TV APK::netcut-tv-release.apk ${tvApk.length()} bytes")
         }
     }
 }
@@ -91,6 +91,7 @@ dependencies {
     implementation("io.coil-kt:coil-svg:2.7.0") // SVG OTT logos
     implementation("io.coil-kt:coil-gif:2.7.0") // animated artwork
     implementation("io.coil-kt:coil-video:2.7.0") // video-frame thumbnails
+    implementation("com.google.zxing:core:3.5.3") // community QR code
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
     val media3 = "1.4.1"
     implementation("androidx.media3:media3-exoplayer:$media3")

@@ -9,8 +9,8 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 object TvVersion {
-    const val CODE = 31
-    const val NAME = "1.10.4"
+    const val CODE = 32
+    const val NAME = "1.11.0"
 }
 
 data class TvUpdateInfo(
@@ -43,7 +43,7 @@ object UpdateChecker {
         val request = Request.Builder()
             .url("$UPDATE_URL?t=${System.currentTimeMillis()}")
             .header("Accept", "application/json")
-            .header("User-Agent", "ClypzoTV/${TvVersion.NAME}")
+            .header("User-Agent", "NetCutTV/${TvVersion.NAME}")
             .build()
         http.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty()

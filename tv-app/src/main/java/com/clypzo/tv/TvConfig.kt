@@ -10,7 +10,7 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /**
- * JSON-configurable browse layout for Clypzo TV.
+ * JSON-configurable browse layout for NetCut TV.
  *
  * The owner edits `tv-sections.json` in the GitHub repo (main branch)
  * and the app picks it up on next launch -- no app update needed:
@@ -188,8 +188,11 @@ object TvConfigLoader {
 
     /** Cached remote copy if present, else the bundled asset/defaults. */
     fun initial(context: Context): TvConfig {
-        val cached = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_JSON, null)
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val cached = prefs.all[KEY_JSON] as? String
+        if (cached == null && prefs.contains(KEY_JSON)) {
+            prefs.edit().remove(KEY_JSON).apply()
+        }
         if (!cached.isNullOrBlank()) parse(cached)?.let { return it }
         return bundled(context)
     }
@@ -210,7 +213,7 @@ object TvConfigLoader {
             val request = Request.Builder()
                 .url("$REMOTE_URL?t=${System.currentTimeMillis()}")
                 .header("Accept", "application/json")
-                .header("User-Agent", "ClypzoTV/${TvVersion.NAME}")
+                .header("User-Agent", "NetCutTV/${TvVersion.NAME}")
                 .build()
             http.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@runCatching null

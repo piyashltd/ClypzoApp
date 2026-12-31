@@ -19,6 +19,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.Intent
+import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.launch
 
 @Composable
@@ -47,6 +49,9 @@ fun TvSettingsScreen(
     var updateText by remember { mutableStateOf("Checking for updates...") }
     var updateInfo by remember { mutableStateOf<TvUpdateInfo?>(null) }
     var checking by remember { mutableStateOf(false) }
+    var showCrashReports by remember { mutableStateOf(false) }
+    var supportNotice by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
 
     // Direct update: reopen the same themed Update Available
     // dialog (download progress + install) instead of sending
@@ -121,8 +126,11 @@ fun TvSettingsScreen(
             listOf(
                 "row:data-saver", "row:low-ram", "row:clear-history",
                 "row:clear-list", "row:update",
+                "row:community", "row:crash-reports", "row:safe-mode",
+                "row:clear-cache", "row:reset-settings",
             )
         )
+        add("support-header")
         add("footer")
     }
     fun itemIndexFor(focusKey: String?): Int {
@@ -394,14 +402,9 @@ fun TvSettingsScreen(
         }
         item(key = "row:update") {
             TvSettingRow(
-                updateText, "Clypzo TV ${TvVersion.NAME}", accent,
+                updateText, "NetCut TV ${TvVersion.NAME}", accent,
                 modifier = Modifier
-                    .tvContentEdge(
-                        navStyle, onFocusNav,
-                        left = true, right = true,
-                        // Lowest focusable row: Down to bottom dock.
-                        bottom = true,
-                    )
+                    .tvContentEdge(navStyle, onFocusNav, left = true, right = true)
                     .entryTarget("row:update"),
                 onFocused = { focusedKey = "row:update" },
             ) {
@@ -415,14 +418,102 @@ fun TvSettingsScreen(
                 }
             }
         }
+        item(key = "support-header") {
+            Spacer(Modifier.height(10.dp))
+            Text("Support", color = accent, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            supportNotice?.let {
+                Spacer(Modifier.height(6.dp))
+                Text(it, color = Color(0xFF7EE2A8), fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        item(key = "row:community") {
+            TvSettingRow(
+                "Community Support", NetCutBrand.COMMUNITY_URL, accent,
+                modifier = Modifier
+                    .tvContentEdge(navStyle, onFocusNav, left = true, right = true)
+                    .entryTarget("row:community"),
+                onFocused = { focusedKey = "row:community" },
+            ) { openCommunity(context) }
+        }
+        item(key = "row:crash-reports") {
+            TvSettingRow(
+                "Support & Crash Reports",
+                "${CrashGuard.reports(context).size} saved", accent,
+                modifier = Modifier
+                    .tvContentEdge(navStyle, onFocusNav, left = true, right = true)
+                    .entryTarget("row:crash-reports"),
+                onFocused = { focusedKey = "row:crash-reports" },
+            ) { showCrashReports = true }
+        }
+        item(key = "row:safe-mode") {
+            TvSettingRow(
+                "Restart in Safe Mode",
+                if (CrashGuard.safeMode) "Active now" else "Restart", accent,
+                modifier = Modifier
+                    .tvContentEdge(navStyle, onFocusNav, left = true, right = true)
+                    .entryTarget("row:safe-mode"),
+                onFocused = { focusedKey = "row:safe-mode" },
+            ) {
+                CrashGuard.requestSafeMode(context)
+                context.startActivity(
+                    Intent(context, MainActivity::class.java).addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+                    )
+                )
+            }
+        }
+        item(key = "row:clear-cache") {
+            TvSettingRow(
+                "Clear cache", "Clear", accent,
+                modifier = Modifier
+                    .tvContentEdge(navStyle, onFocusNav, left = true, right = true)
+                    .entryTarget("row:clear-cache"),
+                onFocused = { focusedKey = "row:clear-cache" },
+            ) {
+                CrashGuard.clearCache(context)
+                supportNotice = "Cache cleared."
+            }
+        }
+        item(key = "row:reset-settings") {
+            TvSettingRow(
+                "Reset settings", "Reset", accent,
+                modifier = Modifier
+                    .tvContentEdge(
+                        navStyle, onFocusNav,
+                        left = true, right = true,
+                        // Lowest focusable row: Down to bottom dock.
+                        bottom = true,
+                    )
+                    .entryTarget("row:reset-settings"),
+                onFocused = { focusedKey = "row:reset-settings" },
+            ) {
+                CrashGuard.resetSettings(context)
+                supportNotice = "Settings reset. Watchlist and history kept. Restart the app."
+            }
+        }
         item(key = "footer") {
             Spacer(Modifier.height(14.dp))
-            Text(
-                "Clypzo TV ${TvVersion.NAME}  •  Android 7.0 and newer",
-                color = Muted,
-                fontSize = 15.sp,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                NetCutNLogo(Modifier.size(40.dp), fontSize = 38)
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text(
+                        "NetCut TV ${TvVersion.NAME}  •  Android 7.0 and newer",
+                        color = Color.White, fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        "Powered by Clypzo  •  ${NetCutBrand.COMMUNITY_URL}",
+                        color = Muted, fontSize = 14.sp,
+                    )
+                }
+                Spacer(Modifier.width(18.dp))
+                CommunityQr(72)
+            }
         }
+    }
+    if (showCrashReports) {
+        CrashReportsOverlay { showCrashReports = false }
     }
 }
 

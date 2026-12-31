@@ -297,7 +297,7 @@ object ApiClient {
         currentCoroutineContext().ensureActive()
         val request = Request.Builder()
             .url(url)
-            .header("User-Agent", "ClypzoAndroid/1.0")
+            .header("User-Agent", "NetCutTV/${TvVersion.NAME}")
             .build()
         http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return@use null
@@ -332,7 +332,7 @@ object ApiClient {
         val request = Request.Builder()
             .url(BASE_URL + path)
             .header("Accept", "application/json")
-            .header("User-Agent", "ClypzoAndroid/1.0")
+            .header("User-Agent", "NetCutTV/${TvVersion.NAME}")
             .build()
         currentCoroutineContext().ensureActive()
         http.newCall(request).execute().use { response ->
