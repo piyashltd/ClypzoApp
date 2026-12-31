@@ -1,5 +1,5 @@
 {
-  "apkSize": 7088745,
+  "apkSize": 7088804,
   "apkUrl": "https://raw.githubusercontent.com/piyashltd/ClypzoApp/main/releases/clypzo-release.apk",
   "changelog": [
     "TV D-pad navigation like YouTube",
@@ -10,6 +10,6 @@
   "forceUpdate": false,
   "minVersionCode": 0,
   "updateMessage": "A new version of Clypzo is available.",
-  "versionCode": 21,
-  "versionName": "3.7.2"
+  "versionCode": 22,
+  "versionName": "3.7.3"
 }

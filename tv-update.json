@@ -1,7 +1,7 @@
 {
   "apkUrl": "https://raw.githubusercontent.com/piyashltd/ClypzoApp/main/releases/netcut-tv-release.apk",
   "changelog": "Home scroll fixed: D-pad Up from the first row (Browse by OTT) now returns to the hero top exactly like first entry. Clypzo TV is now Android TV only and cannot be installed on phones.",
-  "versionCode": 42,
-  "versionName": "1.12.3",
+  "versionCode": 43,
+  "versionName": "1.12.4",
   "apkSize": 17337166
 }
