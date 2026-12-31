@@ -1,7 +1,7 @@
 # NetCut TV
 
 Android TV / Google TV app (NetCut TV, powered by Clypzo). English UI, Android 7.0+ (minSdk 24),
-package `com.clypzo.tv` so it installs beside the phone app. Version 1.11.5.
+package `com.clypzo.tv` so it installs beside the phone app. Version 1.11.0.
 
 Features: cinematic home with focus backdrop preview; Home rows in order
 Continue Watching, Browse by OTT (Netflix, Prime Video, Hoichoi, Chorki,
@@ -16,7 +16,7 @@ uniform episode cards (Episode X / Show Name S0X / Duration); TV keyboard
 search; My List; playback defaults; data saver and low-RAM buffering;
 update check through `tv-update.json`; and a remote-first Media3 player
 (quality, audio, subtitles, speed, aspect, next episode, resume,
-auto-next; hold D-pad OK for temporary 2x playback, release to restore the previous speed).
+auto-next).
 
 Browse state (tab, section, filter, scroll position, focused card,
 loaded items) is kept in a root-level cache, so Back from Detail, Player
