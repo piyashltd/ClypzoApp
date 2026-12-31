@@ -47,7 +47,8 @@ object CatalogFilters {
             .distinct().sortedDescending()
 
     fun apply(items: List<ContentSummary>, state: CatalogFilterState): List<ContentSummary> {
-        val filtered = items.filter { item ->
+        // Duplicate type:id rows crash lazy grids (duplicate keys).
+        val filtered = items.distinctBy { "${it.type}:${it.id}" }.filter { item ->
             (state.genre == "All" || item.genres.any { it.trim().equals(state.genre, true) }) &&
                 (state.audio == "All" || item.languages.any { it.trim().equals(state.audio, true) }) &&
                 (state.subtitle == "All" || item.subtitles.any { it.trim().equals(state.subtitle, true) }) &&

@@ -9,8 +9,8 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 object TvVersion {
-    const val CODE = 35
-    const val NAME = "1.11.3"
+    const val CODE = 36
+    const val NAME = "1.11.4"
 }
 
 data class TvUpdateInfo(

@@ -152,6 +152,14 @@ class MainActivity : ComponentActivity() {
         // process killed first) is shown here, before Home composes
         // the code path that may have crashed.
         val pendingCrash = CrashGuard.pendingReport(this)
+        if (pendingCrash != null) {
+            // Once only: clear before composing, so if this screen
+            // itself crashes the next launch reaches Safe Mode Home
+            // instead of showing the crashing screen forever. The
+            // report remains under Settings > Crash Reports.
+            CrashGuard.clearPendingReport(this)
+            CrashGuard.markCrashScreen(this)
+        }
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(background = Bg, primary = UiPresetState.config.accent, surface = Panel)) {
                 if (pendingCrash != null) {
@@ -1427,7 +1435,7 @@ private fun HomeScreen(
     val scope = rememberCoroutineScope()
     var backdropJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val hero = state.hero
-    val progress = if (safeMode) emptyList() else store.progress()
+    val progress = if (safeMode) emptyList() else store.continueWatching()
     // Idle hero rotation: latest titles cycle with a crossfade while
     // Home is at the top and focus is on the hero (or nowhere yet).
     // Browsing any row pauses it -- the focused poster owns the
@@ -1468,7 +1476,7 @@ private fun HomeScreen(
         .mapIndexedNotNull { index, row ->
             val keys = when (row.kind) {
                 "continue" -> progress.map {
-                    FocusKeys.homeContinue(row.id, it.type, it.id)
+                    FocusKeys.homeContinue(row.id, it.type, it.id, it.season, it.episode)
                 }
                 "ott" -> config.enabledOtt.map {
                     FocusKeys.homeOtt(row.id, it.name)
@@ -1902,8 +1910,8 @@ private fun HomeScreen(
                                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                                     contentPadding = PaddingValues(start = 8.dp, end = layout.pagePadding),
                                 ) {
-                                    itemsIndexed(progress, key = { _, it -> it.type + ":" + it.id }) { itemIndex, p ->
-                                        val key = FocusKeys.homeContinue(row.id, p.type, p.id)
+                                    itemsIndexed(progress, key = { _, it -> "${it.type}:${it.id}:${it.season}:${it.episode}" }) { itemIndex, p ->
+                                        val key = FocusKeys.homeContinue(row.id, p.type, p.id, p.season, p.episode)
                                         ContinueCard(
                                             p, accent,
                                             modifier = Modifier.homeItemKeys(row.id, itemIndex)
@@ -2997,7 +3005,7 @@ private fun DetailScreen(
                             state = state.relatedState,
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
-                            itemsIndexed(detail.related, key = { _, it -> it.cardKey() }) { itemIndex, item ->
+                            itemsIndexed(detail.related.distinctBy { it.cardKey() }, key = { _, it -> it.cardKey() }) { itemIndex, item ->
                                 val relatedKey = FocusKeys.detailRelated(item)
                                 PosterCard(
                                     item, accent,

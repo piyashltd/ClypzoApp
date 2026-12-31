@@ -11,8 +11,8 @@ android {
         applicationId = "com.clypzo.tv"
         minSdk = 24 // Android 7.0
         targetSdk = 35
-        versionCode = 35
-        versionName = "1.11.3"
+        versionCode = 36
+        versionName = "1.11.4"
     }
     signingConfigs {
         create("release") {
@@ -105,20 +105,4 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-rtsp:$media3")
     implementation("androidx.media3:media3-datasource-okhttp:$media3")
     implementation("androidx.media3:media3-session:$media3")
-}
-
-// Bitmap launcher branding (Md., 2026-12-31: launcher kept the old
-// yellow-play banner; vector-only banner cannot render on several
-// TV launchers). PNGs are decoded by scripts/netcut_branding.py
-// into src/main/res before resources merge. Decoding inside this
-// build script broke runs 99-108, and the workflow file cannot be
-// pushed by the integration, so an Exec task does it instead.
-tasks.register<Exec>("generateNetcutBranding") {
-    workingDir = rootProject.projectDir
-    commandLine("python3", "scripts/netcut_branding.py")
-}
-tasks.configureEach {
-    if (name.startsWith("merge") && name.endsWith("Resources")) {
-        dependsOn("generateNetcutBranding")
-    }
 }

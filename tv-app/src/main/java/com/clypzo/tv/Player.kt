@@ -2691,7 +2691,8 @@ private fun EpisodesCinemaList(
 ) {
     val seasons = remember(episodes) { episodes.map { it.season }.distinct().sorted() }
     val seasonEpisodes = remember(episodes, season) {
-        episodes.filter { it.season == season }.sortedBy { it.number }
+        episodes.filter { it.season == season }
+            .distinctBy { it.number }.sortedBy { it.number }
     }
     val initialEpisode = seasonEpisodes.firstOrNull { episode ->
         current != null && episode.season == current.season &&
