@@ -176,6 +176,7 @@ private fun NetCutTvApp(safeMode: Boolean = false) {
             else TvConfigLoader.initial(context)
         )
     }
+    LaunchedEffect(Unit) { ActivityPing.ping(context) }
     LaunchedEffect(Unit) {
         if (safeMode) return@LaunchedEffect
         TvConfigLoader.fetchRemote(context)?.let { remote ->
