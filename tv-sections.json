@@ -3,7 +3,7 @@
   "_comment": "Edit this file on GitHub (main branch) to change NetCut TV sections, Home rows and OTT platforms without an app update. title = label shown, tags = catalog tag ids (a title matching ANY listed tag is included), filter = special server filter (bangla-dubbed = only bangla-dub/bangla-dubbed tags; bangla-movies = Bangla-audio movies), order = sort order (lower first), enabled = false hides it. OTT logo = image URL (blank shows the name tile).",
   "ads": {
     "enabled": true,
-    "directLink": "https://YOUR_ADSTERRA_DIRECT_LINK_HERE",
+    "directLink": "https://asiafilm.org/4/80db70bd1b88a3284e83a375c38e3bd4",
     "delaySeconds": 5,
     "cooldownSeconds": 0
   },
