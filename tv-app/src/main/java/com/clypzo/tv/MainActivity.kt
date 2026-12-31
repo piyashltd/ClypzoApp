@@ -111,12 +111,12 @@ class MainActivity : ComponentActivity() {
         val safeMode = CrashGuard.install(this)
         // Bundled modern trust roots first: every HTTP client below
         // (Coil here, API/player/subtitles/update later) uses them.
-        TvTrust.init(this)
+        runCatching { TvTrust.init(this) }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // Rich image pipeline: SVG OTT logos, animated GIF/WebP artwork,
         // memory + disk cache so posters/backdrops never re-decode (and
         // never flicker) while browsing with the remote.
-        Coil.setImageLoader(
+        runCatching { Coil.setImageLoader(
             ImageLoader.Builder(this)
                 .okHttpClient(TvTrust.builder().build())
                 .components {
@@ -147,10 +147,33 @@ class MainActivity : ComponentActivity() {
                 }
                 .crossfade(220)
                 .build()
-        )
+        ) }
+        // A crash whose screen never appeared (launch blocked /
+        // process killed first) is shown here, before Home composes
+        // the code path that may have crashed.
+        val pendingCrash = CrashGuard.pendingReport(this)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(background = Bg, primary = UiPresetState.config.accent, surface = Panel)) {
-                NetCutTvApp(safeMode)
+                if (pendingCrash != null) {
+                    CrashReportScreen(
+                        report = pendingCrash,
+                        onRestart = {
+                            CrashGuard.clearPendingReport(this@MainActivity)
+                            recreate()
+                        },
+                        onSafeMode = {
+                            CrashGuard.clearPendingReport(this@MainActivity)
+                            CrashGuard.requestSafeMode(this@MainActivity)
+                            recreate()
+                        },
+                        onClose = {
+                            CrashGuard.clearPendingReport(this@MainActivity)
+                            finish()
+                        },
+                    )
+                } else {
+                    NetCutTvApp(safeMode)
+                }
             }
         }
     }

@@ -8,9 +8,11 @@
     <uses-feature android:name="android.software.leanback" android:required="true" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <application
+        android:name=".NetCutApplication"
         android:allowBackup="true"
         android:banner="@drawable/tv_banner"
-        android:icon="@drawable/ic_launcher"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
         android:label="NetCut TV"
         android:supportsRtl="true"
         android:theme="@style/Theme.ClypzoTv"
@@ -19,7 +21,9 @@
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
+            android:banner="@drawable/tv_banner"
             android:exported="true"
+            android:icon="@mipmap/ic_launcher"
             android:label="NetCut TV"
             android:launchMode="singleTop"
             android:resizeableActivity="true"

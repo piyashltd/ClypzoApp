@@ -1,6 +1,7 @@
 package com.clypzo.tv
 
 import android.app.Activity
+import android.app.Application
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
@@ -197,6 +198,19 @@ data class CrashReport(
  * itself (the update-crash loop Md. hit: splash, then launcher,
  * until app data was cleared by hand).
  */
+/**
+ * Earliest possible crash-guard install: Application.onCreate runs
+ * before any Activity, theme inflation or stored-data read, so a
+ * startup crash can no longer die before the handler exists
+ * (Md., 2026-12-31: direct crash, no crash screen).
+ */
+class NetCutApplication : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        CrashGuard.installHandler(this)
+    }
+}
+
 object CrashGuard {
     private const val META = "netcut_tv_meta"
     private const val DATA_SCHEMA = 2
@@ -223,6 +237,7 @@ object CrashGuard {
      * loader or any stored-data read. Returns true in Safe Mode.
      */
     fun install(context: Context): Boolean {
+        installHandler(context)
         val app = context.applicationContext
         val prefs = meta(app)
         val previousVersion = safeString(prefs, "last_version")
@@ -240,21 +255,41 @@ object CrashGuard {
             .commit()
         runCatching { migrate(app) }
         breadcrumb(app, if (safeMode) "Startup (Safe Mode)" else "Startup")
-        if (!installed) {
-            installed = true
-            val fallback = Thread.getDefaultUncaughtExceptionHandler()
-            Thread.setDefaultUncaughtExceptionHandler { thread, error ->
-                val shown = runCatching { handleCrash(app, error) }.getOrDefault(false)
-                if (!shown) {
-                    fallback?.uncaughtException(thread, error)
-                        ?: run {
-                            Process.killProcess(Process.myPid())
-                            kotlin.system.exitProcess(10)
-                        }
-                }
+        return safeMode
+    }
+
+    /** Handler only; safe to call from Application.onCreate. */
+    fun installHandler(context: Context) {
+        if (installed) return
+        installed = true
+        val app = context.applicationContext
+        val fallback = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            val shown = runCatching { handleCrash(app, error) }.getOrDefault(false)
+            if (!shown) {
+                fallback?.uncaughtException(thread, error)
+                    ?: run {
+                        Process.killProcess(Process.myPid())
+                        kotlin.system.exitProcess(10)
+                    }
             }
         }
-        return safeMode
+    }
+
+    /**
+     * Report saved by a crash whose screen may not have appeared
+     * (background-activity-launch block / process killed first).
+     * MainActivity shows it before composing Home, so the user
+     * always sees the crash screen on the next open at the latest.
+     */
+    fun pendingReport(context: Context): CrashReport? {
+        val id = safeString(meta(context.applicationContext), "pending_crash_id")
+        if (id.isBlank()) return null
+        return reports(context).firstOrNull { it.id == id }
+    }
+
+    fun clearPendingReport(context: Context) {
+        meta(context.applicationContext).edit().remove("pending_crash_id").commit()
     }
 
     /** Home composed and splash finished: this launch is healthy. */
@@ -325,12 +360,20 @@ object CrashGuard {
         // to the system handler.
         val prefs = meta(context)
         val lastScreen = safeString(prefs, "last_screen")
-        if (lastScreen.startsWith("Crash screen")) return false
         val report = buildReport(context, error)
         val existing = reports(context)
         val arr = JSONArray()
         (listOf(report) + existing).take(5).forEach { arr.put(it.toJson()) }
-        prefs.edit().putString("crash_reports", arr.toString()).commit()
+        // Pending flag first: even if the activity launch below is
+        // blocked or the process dies first, the next open shows
+        // this report before Home.
+        prefs.edit()
+            .putString("crash_reports", arr.toString())
+            .putString("pending_crash_id", report.id)
+            .commit()
+        // Never loop launching the crash screen from itself; the
+        // pending report above still surfaces on next open.
+        if (lastScreen.startsWith("Crash screen")) return false
         val intent = Intent(context, CrashActivity::class.java).apply {
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -340,6 +383,10 @@ object CrashGuard {
             putExtra("report_id", report.id)
         }
         context.startActivity(intent)
+        // Give ActivityManager time to register the launch before
+        // this process dies; killing instantly raced the launch
+        // and the launcher came back with no crash screen.
+        runCatching { Thread.sleep(400) }
         Process.killProcess(Process.myPid())
         kotlin.system.exitProcess(10)
         return true
@@ -583,6 +630,7 @@ object CrashGuard {
 class CrashActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashGuard.clearPendingReport(this)
         CrashGuard.breadcrumb(this, "Crash screen")
         val reportId = intent?.getStringExtra("report_id")
         val reports = CrashGuard.reports(this)

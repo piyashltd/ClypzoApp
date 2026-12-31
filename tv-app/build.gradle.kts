@@ -11,8 +11,8 @@ android {
         applicationId = "com.clypzo.tv"
         minSdk = 24 // Android 7.0
         targetSdk = 35
-        versionCode = 34
-        versionName = "1.11.2"
+        versionCode = 35
+        versionName = "1.11.3"
     }
     signingConfigs {
         create("release") {
@@ -105,4 +105,95 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-rtsp:$media3")
     implementation("androidx.media3:media3-datasource-okhttp:$media3")
     implementation("androidx.media3:media3-session:$media3")
+}
+
+// Bitmap launcher branding (Md., 2026-12-31: TV launcher kept the
+// old yellow-play banner). The banner/icon shipped as vector XML
+// only; several TV launchers cannot render a vector banner and
+// fall back to their cached old bitmap. Android TV banners must
+// be bitmaps (320x180 at xhdpi), so generate real PNGs for every
+// density at build time -- binary files cannot go through the
+// text-only repository push, the build creates them instead.
+val netcutBrandingRes = layout.buildDirectory.dir("generated/netcut-branding/res")
+android.sourceSets.getByName("main").res.srcDir(netcutBrandingRes)
+val generateNetcutBranding = tasks.register("generateNetcutBranding") {
+    outputs.dir(netcutBrandingRes)
+    doLast {
+        fun drawN(g: java.awt.Graphics2D, pts: List<Pair<Double, Double>>, color: java.awt.Color) {
+            val poly = java.awt.Polygon()
+            pts.forEach { poly.addPoint(it.first.toInt(), it.second.toInt()) }
+            g.color = color
+            g.fillPolygon(poly)
+        }
+        fun canvas(w: Int, h: Int): Pair<java.awt.image.BufferedImage, java.awt.Graphics2D> {
+            val img = java.awt.image.BufferedImage(w, h, java.awt.image.BufferedImage.TYPE_INT_RGB)
+            val g = img.createGraphics()
+            g.setRenderingHint(
+                java.awt.RenderingHints.KEY_ANTIALIASING,
+                java.awt.RenderingHints.VALUE_ANTIALIAS_ON,
+            )
+            g.setRenderingHint(
+                java.awt.RenderingHints.KEY_TEXT_ANTIALIASING,
+                java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON,
+            )
+            g.color = java.awt.Color.BLACK
+            g.fillRect(0, 0, w, h)
+            return img to g
+        }
+        // Design 1 Classic Red N, in the vector's 320x180 space.
+        fun banner(w: Int, h: Int): java.awt.image.BufferedImage {
+            val (img, g) = canvas(w, h)
+            val s = w / 320.0
+            fun pts(vararg p: Pair<Int, Int>) = p.map { it.first * s to it.second * s }
+            drawN(g, pts(50 to 140, 50 to 40, 68 to 40, 98 to 92, 98 to 40, 116 to 40, 116 to 140, 98 to 140, 68 to 88, 68 to 140), java.awt.Color(0x8F, 0x06, 0x0D))
+            drawN(g, pts(42 to 140, 42 to 40, 60 to 40, 90 to 92, 90 to 40, 108 to 40, 108 to 140, 90 to 140, 60 to 88, 60 to 140), java.awt.Color(0xE5, 0x09, 0x14))
+            fun text(str: String, x: Double, y: Double, size: Double, color: java.awt.Color, maxW: Double) {
+                var px = size * s
+                g.font = java.awt.Font("SansSerif", java.awt.Font.BOLD, px.toInt().coerceAtLeast(6))
+                val width = g.fontMetrics.stringWidth(str)
+                if (width > maxW * s) {
+                    px *= (maxW * s) / width
+                    g.font = java.awt.Font("SansSerif", java.awt.Font.BOLD, px.toInt().coerceAtLeast(6))
+                }
+                g.color = color
+                g.drawString(str, (x * s).toFloat(), (y * s).toFloat())
+            }
+            text("NETCUT", 128.0, 92.0, 30.0, java.awt.Color.WHITE, 142.0)
+            text("TV", 128.0, 126.0, 25.0, java.awt.Color(0xE5, 0x09, 0x14), 60.0)
+            g.color = java.awt.Color(0xE5, 0x09, 0x14)
+            g.fillRect((128 * s).toInt(), (140 * s).toInt(), (142 * s).toInt(), maxOf(1, (4 * s).toInt()))
+            g.dispose()
+            return img
+        }
+        fun icon(size: Int): java.awt.image.BufferedImage {
+            val (img, g) = canvas(size, size)
+            val s = size / 108.0
+            fun pts(vararg p: Pair<Int, Int>) = p.map { it.first * s to it.second * s }
+            drawN(g, pts(34 to 84, 34 to 24, 46 to 24, 68 to 58, 68 to 24, 80 to 24, 80 to 84, 68 to 84, 46 to 50, 46 to 84), java.awt.Color(0x8F, 0x06, 0x0D))
+            drawN(g, pts(30 to 84, 30 to 24, 42 to 24, 64 to 58, 64 to 24, 76 to 24, 76 to 84, 64 to 84, 42 to 50, 42 to 84), java.awt.Color(0xE5, 0x09, 0x14))
+            g.dispose()
+            return img
+        }
+        val base = netcutBrandingRes.get().asFile
+        val densities = listOf(
+            "mdpi" to (160 to 90), "hdpi" to (240 to 135),
+            "xhdpi" to (320 to 180), "xxhdpi" to (480 to 270),
+            "xxxhdpi" to (640 to 360),
+        )
+        densities.forEach { (density, size) ->
+            val dir = java.io.File(base, "drawable-$density").apply { mkdirs() }
+            javax.imageio.ImageIO.write(banner(size.first, size.second), "png", java.io.File(dir, "tv_banner.png"))
+        }
+        listOf("mdpi" to 48, "hdpi" to 72, "xhdpi" to 96, "xxhdpi" to 144, "xxxhdpi" to 192)
+            .forEach { (density, size) ->
+                val dir = java.io.File(base, "mipmap-$density").apply { mkdirs() }
+                javax.imageio.ImageIO.write(icon(size), "png", java.io.File(dir, "ic_launcher.png"))
+            }
+        println("::notice title=NetCut TV branding::bitmap banner+icon PNGs generated for all densities")
+    }
+}
+tasks.configureEach {
+    if (name == "preBuild" || (name.startsWith("merge") && name.endsWith("Resources"))) {
+        dependsOn(generateNetcutBranding)
+    }
 }
