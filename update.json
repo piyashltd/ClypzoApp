@@ -1,6 +1,6 @@
 {
-  "apkSize": 0,
-  "apkUrl": "https://cdn.ottstream.bond/stream/1OlzxiMSvu3GVbu6rjaCvY7tV2gVJmM4O.apk",
+  "apkSize": 7088745,
+  "apkUrl": "https://raw.githubusercontent.com/piyashltd/ClypzoApp/main/releases/clypzo-release.apk",
   "changelog": [
     "TV D-pad navigation like YouTube",
     "Player seek, next/previous episode with remote",
@@ -10,6 +10,6 @@
   "forceUpdate": false,
   "minVersionCode": 0,
   "updateMessage": "A new version of Clypzo is available.",
-  "versionCode": 14,
-  "versionName": "3.2"
+  "versionCode": 21,
+  "versionName": "3.7.2"
 }
