@@ -13,6 +13,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.focus.FocusRequester
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Browse state hoisted to the app root (see ClypzoTvApp) so it survives
@@ -140,7 +141,13 @@ internal suspend fun restoreFocus(
             // but repeated the same skipped scroll 8 times).
             // Scroll lambdas are idempotent checks, except the
             // hero/header ones, which force scrollToItem(0).
-            scroll()
+            // A scroll competing with the still-focused source
+            // card's bring-into-view relocation can suspend far
+            // longer than a D-pad move may take. Bound every
+            // attempt: timeout cancels that scroll and the next
+            // attempt starts clean instead of one stuck job
+            // swallowing every later Up press.
+            withTimeoutOrNull(900L) { scroll() }
             withFrameNanos { }
             requester.requestFocus()
             if (isFocused == null) return true

@@ -1494,26 +1494,62 @@ private fun HomeScreen(
     // on the parent Box so root nav-exit/modal restore, which
     // requests contentEntryFocus, still lands on hero Play.
     val heroPlayFocus = remember { FocusRequester() }
+
+    // Permanently composed, invisible focus anchor OUTSIDE the
+    // LazyColumn. This is the deterministic escape from the
+    // Browse-by-OTT trap (still present in 1.12.1 on Ambient and
+    // Regal): scrolling the column to the hero/Continue Watching
+    // while the OTT card itself still held focus let that card's
+    // bring-into-view relocation fight/cancel the scroll, and
+    // the same-target coalescing then ignored every later Up
+    // press while that one job stayed active. A move whose
+    // target is not already usably visible therefore FIRST
+    // parks focus on this anchor -- the source card loses focus,
+    // so nothing relocates the column back -- then scrolls, then
+    // requests the target and verifies it landed. The anchor is
+    // focusable only while a move is running (or parked after a
+    // failed move, where any D-pad press retries to the hero),
+    // so geometry search can never land on it during browsing.
+    val homeMoveAnchorFocus = remember { FocusRequester() }
+    var homeMoveAnchorEnabled by remember { mutableStateOf(false) }
+    var homeMoveAnchorFocused by remember { mutableStateOf(false) }
     var homeFocusJob by remember { mutableStateOf<Job?>(null) }
     var homeFocusTarget by remember { mutableStateOf<String?>(null) }
+    var homeFocusGeneration by remember { mutableStateOf(0) }
+
+    /** Park focus on the anchor; true once it actually holds it. */
+    suspend fun parkFocusOnAnchor(): Boolean {
+        homeMoveAnchorEnabled = true
+        repeat(6) {
+            withFrameNanos { }
+            runCatching { homeMoveAnchorFocus.requestFocus() }
+            repeat(4) {
+                if (homeMoveAnchorFocused) return true
+                delay(30L)
+            }
+        }
+        return homeMoveAnchorFocused
+    }
+
     fun focusHomeKey(key: String, columnIndex: Int, rowId: String?, itemIndex: Int) {
-        // Rapid/repeat presses for the SAME target coalesce into
-        // the move already running; cancelling and restarting it
-        // on every key repeat is how a move could starve. A
-        // different target still wins immediately.
-        if (homeFocusJob?.isActive == true && homeFocusTarget == key) return
+        // Every press starts a fresh move. The 1.12.1 same-target
+        // coalescing meant one stuck scroll job silently ate
+        // every later Up press; cancelling and restarting means
+        // the LAST press always runs to completion.
+        val generation = ++homeFocusGeneration
         homeFocusJob?.cancel()
         homeFocusTarget = key
+        // Park only when a real scroll is needed: adjacent
+        // visible rows keep the direct, flicker-free transfer.
+        val needsPark = !state.listState.itemUsablyVisible(columnIndex) ||
+            (rowId != null && itemIndex >= 0 &&
+                !state.rowState(rowId).itemUsablyVisible(itemIndex))
         homeFocusJob = scope.launch {
+            var landed = false
             try {
+                if (needsPark) parkFocusOnAnchor()
                 state.focusedKey = key
-                val landed = restoreFocus(entryFocus, scroll = {
-                    // Usably visible, not merely composed: a row
-                    // clipped in the top padding zone must scroll
-                    // (see itemUsablyVisible). No runCatching here:
-                    // it swallowed CancellationException; other
-                    // scroll failures are caught and retried by
-                    // restoreFocus itself.
+                landed = restoreFocus(entryFocus, scroll = {
                     if (!state.listState.itemUsablyVisible(columnIndex)) {
                         state.listState.scrollToItem(columnIndex)
                     }
@@ -1525,12 +1561,19 @@ private fun HomeScreen(
                     }
                 }, isFocused = { state.actualFocusedKey == key })
                 if (!landed) {
-                    // Resync identity with reality so the next press
-                    // starts from where focus truly is, never a trap.
                     state.actualFocusedKey?.let { state.focusedKey = it }
                 }
             } finally {
-                if (homeFocusTarget == key) homeFocusTarget = null
+                if (homeFocusGeneration == generation) {
+                    homeFocusTarget = null
+                    // Keep the anchor reachable only if focus is
+                    // parked on it after a failed move; its key
+                    // handler then retries to the hero instead of
+                    // leaving the user with no focus at all.
+                    if (landed || !homeMoveAnchorFocused) {
+                        homeMoveAnchorEnabled = false
+                    }
+                }
             }
         }
     }
@@ -1541,28 +1584,24 @@ private fun HomeScreen(
     }
 
     /**
-     * First row -> hero Play (the Browse-by-OTT trap). This move
-     * NEVER consults visibleItemsInfo: the tall hero item can be
-     * composed in the top padding zone while Play itself is
-     * off-screen, and 1.12.0 read that as "already visible",
-     * skipped the scroll, and repeated the same failing request
-     * on every Up. Here every attempt first forces the column
-     * to item 0 / offset 0, waits a frame for layout, then
-     * requests the dedicated Play requester and verifies focus
-     * actually landed on hero|play; a failed attempt retries
-     * with the forced scroll again, so failure recovers instead
-     * of only being detected. Same-target repeat Up coalesces.
+     * First row -> hero Play (the Browse-by-OTT trap), exactly
+     * like first entry: park focus on the anchor so the OTT /
+     * Continue card cannot relocate the column back, force the
+     * column to item 0 / offset 0, request the dedicated Play
+     * requester, verify focus truly landed on hero|play, and
+     * retry the whole sequence if it did not. Every Up press
+     * restarts the move, so no press is ever swallowed.
      */
     fun focusHeroTop() {
-        if (homeFocusJob?.isActive == true &&
-            homeFocusTarget == "hero|play"
-        ) return
+        val generation = ++homeFocusGeneration
         homeFocusJob?.cancel()
         homeFocusTarget = "hero|play"
         homeFocusJob = scope.launch {
+            var landed = false
             try {
+                parkFocusOnAnchor()
                 state.focusedKey = "hero|play"
-                val landed = restoreFocus(
+                landed = restoreFocus(
                     if (hero != null) heroPlayFocus else entryFocus,
                     scroll = { state.listState.scrollToItem(0) },
                     isFocused = { state.actualFocusedKey == "hero|play" },
@@ -1571,7 +1610,12 @@ private fun HomeScreen(
                     state.actualFocusedKey?.let { state.focusedKey = it }
                 }
             } finally {
-                if (homeFocusTarget == "hero|play") homeFocusTarget = null
+                if (homeFocusGeneration == generation) {
+                    homeFocusTarget = null
+                    if (landed || !homeMoveAnchorFocused) {
+                        homeMoveAnchorEnabled = false
+                    }
+                }
             }
         }
     }
@@ -1717,11 +1761,11 @@ private fun HomeScreen(
                     if (key == "hero|play") {
                         focusHeroTop()
                     } else {
-                        // Details/Watchlist restore: top first,
-                        // then the shared entry requester (it is
-                        // attached to that exact button's Box).
-                        state.listState.scrollToItem(0)
-                        restoreFocus(entryFocus)
+                        // Details/Watchlist restore through the
+                        // same parked move (column 0); the shared
+                        // entry requester is attached to that
+                        // exact button's Box.
+                        focusHomeKey(key, 0, null, -1)
                     }
                 }
             }
@@ -2110,6 +2154,37 @@ private fun HomeScreen(
             }
             }
         }
+        // Invisible move anchor (see parkFocusOnAnchor): outside
+        // the LazyColumn, focusable only during a focus move.
+        // While a move runs it consumes D-pad keys so geometry
+        // cannot wander; parked after a failed move, any D-pad
+        // press retries straight to the hero top.
+        Box(
+            Modifier.align(Alignment.TopStart).size(1.dp)
+                .focusProperties { canFocus = homeMoveAnchorEnabled }
+                .focusRequester(homeMoveAnchorFocus)
+                .onPreviewKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown) {
+                        false
+                    } else when (event.key) {
+                        Key.DirectionUp, Key.DirectionDown,
+                        Key.DirectionLeft, Key.DirectionRight,
+                        Key.DirectionCenter, Key.Enter,
+                        Key.NumPadEnter -> {
+                            if (homeFocusJob?.isActive != true) {
+                                focusHeroTop()
+                            }
+                            true
+                        }
+                        else -> false
+                    }
+                }
+                .onFocusChanged {
+                    homeMoveAnchorFocused = it.isFocused
+                    if (it.isFocused) state.actualFocusedKey = null
+                }
+                .focusable()
+        )
     }
 }
 
@@ -2783,10 +2858,8 @@ private fun DetailScreen(
     /** Move focus to [key] by identity, scrolling it into
      *  composition and verifying focus actually landed there. */
     fun focusDetailKey(key: String) {
-        // Same-target repeat presses coalesce; a new target wins.
-        if (detailFocusJob?.isActive == true &&
-            detailFocusTarget == key
-        ) return
+        // Every press restarts the move (see Home): a stuck
+        // job must never swallow later D-pad presses.
         detailFocusJob?.cancel()
         detailFocusTarget = key
         detailFocusJob = scope.launch {
