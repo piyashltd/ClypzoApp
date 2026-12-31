@@ -250,6 +250,15 @@ private fun NetCutTvApp(safeMode: Boolean = false) {
     // Cinematic opening splash in the active theme's colours; Home
     // loads behind it and initial focus waits until it finishes.
     var showSplash by remember { mutableStateOf(true) }
+    // Healthy launch = Home still alive 4s after the splash. Marking
+    // success at splash-end hid the blue-splash-then-crash loop from
+    // Safe Mode (failed-start count reset before Home even composed).
+    LaunchedEffect(showSplash) {
+        if (!showSplash) {
+            kotlinx.coroutines.delay(4000)
+            CrashGuard.markStartupSucceeded(context)
+        }
+    }
     // Deterministic focus entry/exit between navigation and content.
     // Geometry-only D-pad search from the overlay nav could not reach
     // the content below it (focus on the Home tab, Down did nothing --
@@ -720,7 +729,6 @@ private fun NetCutTvApp(safeMode: Boolean = false) {
         if (showSplash) {
             TvSplash(UiPresets.configFor(preset)) {
                 showSplash = false
-                CrashGuard.markStartupSucceeded(context)
                 // If an update dialog is waiting behind the splash,
                 // it takes focus itself; do not yank focus to Home.
                 if (updateInfo == null || !updateDialogVisible) {

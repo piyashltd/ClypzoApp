@@ -242,10 +242,11 @@ object CrashGuard {
         val prefs = meta(app)
         val previousVersion = safeString(prefs, "last_version")
         val manualSafe = safeBoolean(prefs, "safe_mode_next", false)
-        // Count launches that never reached a healthy Home. Two in a
-        // row (the update crash loop) turns Safe Mode on by itself.
+        // Count launches that never reached a healthy Home (healthy
+        // = still alive seconds after the splash, see MainActivity).
+        // One crashed launch makes the next launch Safe Mode.
         val failedStarts = safeInt(prefs, "failed_starts", 0) + 1
-        safeMode = manualSafe || failedStarts >= 3
+        safeMode = manualSafe || failedStarts >= 2
         prefs.edit()
             .putInt("failed_starts", failedStarts)
             .putBoolean("safe_mode_next", false)
@@ -383,10 +384,10 @@ object CrashGuard {
             putExtra("report_id", report.id)
         }
         context.startActivity(intent)
-        // Give ActivityManager time to register the launch before
-        // this process dies; killing instantly raced the launch
-        // and the launcher came back with no crash screen.
-        runCatching { Thread.sleep(400) }
+        // CrashActivity runs in its own :crash process, so killing
+        // this crashed process cannot take the crash screen down
+        // with it (the old same-process launch raced the kill and
+        // the launcher came back with no crash screen).
         Process.killProcess(Process.myPid())
         kotlin.system.exitProcess(10)
         return true
