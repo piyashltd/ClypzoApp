@@ -11,8 +11,8 @@ android {
         applicationId = "com.clypzo.tv"
         minSdk = 24 // Android 7.0
         targetSdk = 35
-        versionCode = 36
-        versionName = "1.11.4"
+        versionCode = 37
+        versionName = "1.11.5"
     }
     signingConfigs {
         create("release") {

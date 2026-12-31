@@ -8,11 +8,9 @@
     <uses-feature android:name="android.software.leanback" android:required="true" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <application
-        android:name=".NetCutApplication"
         android:allowBackup="true"
         android:banner="@drawable/tv_banner"
         android:icon="@drawable/ic_launcher"
-        android:roundIcon="@drawable/ic_launcher"
         android:label="NetCut TV"
         android:supportsRtl="true"
         android:theme="@style/Theme.ClypzoTv"
@@ -21,9 +19,7 @@
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
-            android:banner="@drawable/tv_banner"
             android:exported="true"
-            android:icon="@drawable/ic_launcher"
             android:label="NetCut TV"
             android:launchMode="singleTop"
             android:resizeableActivity="true"
@@ -34,13 +30,9 @@
                     <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>
-        <!-- Crash-details screen: screenshot-ready report + QR support.
-             Own process, so killing the crashed main process can
-             never kill the crash screen with it (Md., 2026-12-31:
-             blue splash, then launcher, no crash screen). -->
+        <!-- Crash-details screen: screenshot-ready report + QR support. -->
         <activity
             android:name=".CrashActivity"
-            android:process=":crash"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
             android:exported="false"
             android:label="NetCut TV Crash Report"

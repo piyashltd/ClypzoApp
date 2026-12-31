@@ -39,8 +39,7 @@ internal fun ContentSummary.cardKey(): String = "$type:$id"
  */
 internal object FocusKeys {
     fun homePoster(rowId: String, item: ContentSummary) = "$rowId|poster:${item.cardKey()}"
-    fun homeContinue(rowId: String, type: String, id: String, season: Int, episode: Int) =
-        "$rowId|continue:$type:$id:$season:$episode"
+    fun homeContinue(rowId: String, type: String, id: String) = "$rowId|continue:$type:$id"
     fun homeOtt(rowId: String, name: String) = "$rowId|ott:$name"
     fun homeSeeAllHeader(rowId: String) = "$rowId|seeall:header"
     fun homeSeeAllTile(rowId: String) = "$rowId|seeall:tile"

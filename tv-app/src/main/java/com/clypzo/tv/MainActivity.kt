@@ -111,12 +111,12 @@ class MainActivity : ComponentActivity() {
         val safeMode = CrashGuard.install(this)
         // Bundled modern trust roots first: every HTTP client below
         // (Coil here, API/player/subtitles/update later) uses them.
-        runCatching { TvTrust.init(this) }
+        TvTrust.init(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // Rich image pipeline: SVG OTT logos, animated GIF/WebP artwork,
         // memory + disk cache so posters/backdrops never re-decode (and
         // never flicker) while browsing with the remote.
-        runCatching { Coil.setImageLoader(
+        Coil.setImageLoader(
             ImageLoader.Builder(this)
                 .okHttpClient(TvTrust.builder().build())
                 .components {
@@ -147,41 +147,10 @@ class MainActivity : ComponentActivity() {
                 }
                 .crossfade(220)
                 .build()
-        ) }
-        // A crash whose screen never appeared (launch blocked /
-        // process killed first) is shown here, before Home composes
-        // the code path that may have crashed.
-        val pendingCrash = CrashGuard.pendingReport(this)
-        if (pendingCrash != null) {
-            // Once only: clear before composing, so if this screen
-            // itself crashes the next launch reaches Safe Mode Home
-            // instead of showing the crashing screen forever. The
-            // report remains under Settings > Crash Reports.
-            CrashGuard.clearPendingReport(this)
-            CrashGuard.markCrashScreen(this)
-        }
+        )
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(background = Bg, primary = UiPresetState.config.accent, surface = Panel)) {
-                if (pendingCrash != null) {
-                    CrashReportScreen(
-                        report = pendingCrash,
-                        onRestart = {
-                            CrashGuard.clearPendingReport(this@MainActivity)
-                            recreate()
-                        },
-                        onSafeMode = {
-                            CrashGuard.clearPendingReport(this@MainActivity)
-                            CrashGuard.requestSafeMode(this@MainActivity)
-                            recreate()
-                        },
-                        onClose = {
-                            CrashGuard.clearPendingReport(this@MainActivity)
-                            finish()
-                        },
-                    )
-                } else {
-                    NetCutTvApp(safeMode)
-                }
+                NetCutTvApp(safeMode)
             }
         }
     }
@@ -258,15 +227,6 @@ private fun NetCutTvApp(safeMode: Boolean = false) {
     // Cinematic opening splash in the active theme's colours; Home
     // loads behind it and initial focus waits until it finishes.
     var showSplash by remember { mutableStateOf(true) }
-    // Healthy launch = Home still alive 4s after the splash. Marking
-    // success at splash-end hid the blue-splash-then-crash loop from
-    // Safe Mode (failed-start count reset before Home even composed).
-    LaunchedEffect(showSplash) {
-        if (!showSplash) {
-            kotlinx.coroutines.delay(4000)
-            CrashGuard.markStartupSucceeded(context)
-        }
-    }
     // Deterministic focus entry/exit between navigation and content.
     // Geometry-only D-pad search from the overlay nav could not reach
     // the content below it (focus on the Home tab, Down did nothing --
@@ -737,6 +697,7 @@ private fun NetCutTvApp(safeMode: Boolean = false) {
         if (showSplash) {
             TvSplash(UiPresets.configFor(preset)) {
                 showSplash = false
+                CrashGuard.markStartupSucceeded(context)
                 // If an update dialog is waiting behind the splash,
                 // it takes focus itself; do not yank focus to Home.
                 if (updateInfo == null || !updateDialogVisible) {
@@ -1435,7 +1396,7 @@ private fun HomeScreen(
     val scope = rememberCoroutineScope()
     var backdropJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val hero = state.hero
-    val progress = if (safeMode) emptyList() else store.continueWatching()
+    val progress = if (safeMode) emptyList() else store.progress()
     // Idle hero rotation: latest titles cycle with a crossfade while
     // Home is at the top and focus is on the hero (or nowhere yet).
     // Browsing any row pauses it -- the focused poster owns the
@@ -1476,7 +1437,7 @@ private fun HomeScreen(
         .mapIndexedNotNull { index, row ->
             val keys = when (row.kind) {
                 "continue" -> progress.map {
-                    FocusKeys.homeContinue(row.id, it.type, it.id, it.season, it.episode)
+                    FocusKeys.homeContinue(row.id, it.type, it.id)
                 }
                 "ott" -> config.enabledOtt.map {
                     FocusKeys.homeOtt(row.id, it.name)
@@ -1910,8 +1871,8 @@ private fun HomeScreen(
                                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                                     contentPadding = PaddingValues(start = 8.dp, end = layout.pagePadding),
                                 ) {
-                                    itemsIndexed(progress, key = { _, it -> "${it.type}:${it.id}:${it.season}:${it.episode}" }) { itemIndex, p ->
-                                        val key = FocusKeys.homeContinue(row.id, p.type, p.id, p.season, p.episode)
+                                    itemsIndexed(progress, key = { _, it -> it.type + ":" + it.id }) { itemIndex, p ->
+                                        val key = FocusKeys.homeContinue(row.id, p.type, p.id)
                                         ContinueCard(
                                             p, accent,
                                             modifier = Modifier.homeItemKeys(row.id, itemIndex)
@@ -3005,7 +2966,7 @@ private fun DetailScreen(
                             state = state.relatedState,
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
-                            itemsIndexed(detail.related.distinctBy { it.cardKey() }, key = { _, it -> it.cardKey() }) { itemIndex, item ->
+                            itemsIndexed(detail.related, key = { _, it -> it.cardKey() }) { itemIndex, item ->
                                 val relatedKey = FocusKeys.detailRelated(item)
                                 PosterCard(
                                     item, accent,

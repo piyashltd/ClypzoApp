@@ -168,17 +168,6 @@ class Store(context: Context) {
         return list
     }
 
-    /**
-     * Continue Watching cards: ONE per title, latest episode first.
-     * progress() keeps every episode for per-episode resume, but the
-     * Home row keys cards by title -- feeding it several episodes of
-     * the same show gave duplicate LazyRow keys and crashed Home
-     * behind the splash on every open until app data was cleared
-     * (Md., 2026-12-31). Display dedupes; stored history is kept.
-     */
-    fun continueWatching(): List<ProgressItem> =
-        progress().distinctBy { "${it.type}:${it.id}" }
-
     fun progressFor(type: String, id: String, season: Int, episode: Int): ProgressItem? =
         progress().firstOrNull { it.type == type && it.id == id && it.season == season && it.episode == episode }
 
