@@ -177,10 +177,18 @@ fun TvSettingsScreen(
     LaunchedEffect(bannerVisible, preset) {
         if (!focusRestored) return@LaunchedEffect
         val index = itemIndexFor(focusedKey)
-        if (index >= 0 &&
-            listState.layoutInfo.visibleItemsInfo.none { it.index == index }
-        ) {
-            runCatching { listState.scrollToItem(index) }
+        if (index >= 0 && !listState.itemUsablyVisible(index)) {
+            // Composed-but-clipped counts as not visible (same
+            // pattern as the Home hero trap). Cancellation must
+            // propagate; other scroll failures are ignored here
+            // because focus itself never left the row.
+            try {
+                listState.scrollToItem(index)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Row not composed yet; entry restore handles it.
+            }
         }
     }
     // Auto-check on entering Settings: "Update available" must show

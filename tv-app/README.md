@@ -1,7 +1,7 @@
 # NetCut TV
 
 Android TV / Google TV app (NetCut TV, powered by Clypzo). English UI, Android 7.0+ (minSdk 24),
-package `com.clypzo.tv` so it installs beside the phone app. Version 1.12.0.
+package `com.clypzo.tv` so it installs beside the phone app. Version 1.12.1.
 
 Features: cinematic home with focus backdrop preview; Home rows in order
 Continue Watching, Browse by OTT (Netflix, Prime Video, Hoichoi, Chorki,

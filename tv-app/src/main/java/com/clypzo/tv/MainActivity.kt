@@ -1478,34 +1478,59 @@ private fun HomeScreen(
                 state.focusedKey == "ui:retry"))
         ) Modifier.focusRequester(entryFocus) else Modifier)
             .onFocusChanged {
-                if (it.hasFocus) state.actualFocusedKey = key
+                if (it.hasFocus) {
+                    state.actualFocusedKey = key
+                } else if (state.actualFocusedKey == key) {
+                    // Focus left this element (nav, modal, another
+                    // card that has not reported yet): never keep
+                    // a stale identity for verification/resync.
+                    state.actualFocusedKey = null
+                }
             }
 
+    // Dedicated hero Play requester, permanently attached to the
+    // Play button itself (not the parent Box, not the shared
+    // entryFocus that rotates between cards). entryFocus stays
+    // on the parent Box so root nav-exit/modal restore, which
+    // requests contentEntryFocus, still lands on hero Play.
+    val heroPlayFocus = remember { FocusRequester() }
     var homeFocusJob by remember { mutableStateOf<Job?>(null) }
+    var homeFocusTarget by remember { mutableStateOf<String?>(null) }
     fun focusHomeKey(key: String, columnIndex: Int, rowId: String?, itemIndex: Int) {
-        // Latest press wins; an unfinished move must not fight it.
+        // Rapid/repeat presses for the SAME target coalesce into
+        // the move already running; cancelling and restarting it
+        // on every key repeat is how a move could starve. A
+        // different target still wins immediately.
+        if (homeFocusJob?.isActive == true && homeFocusTarget == key) return
         homeFocusJob?.cancel()
+        homeFocusTarget = key
         homeFocusJob = scope.launch {
-            state.focusedKey = key
-            val landed = restoreFocus(entryFocus, scroll = {
-                if (state.listState.layoutInfo.visibleItemsInfo
-                        .none { it.index == columnIndex }
-                ) {
-                    runCatching { state.listState.scrollToItem(columnIndex) }
-                }
-                if (rowId != null && itemIndex >= 0) {
-                    val rowState = state.rowState(rowId)
-                    if (rowState.layoutInfo.visibleItemsInfo
-                            .none { it.index == itemIndex }
-                    ) {
-                        runCatching { rowState.scrollToItem(itemIndex) }
+            try {
+                state.focusedKey = key
+                val landed = restoreFocus(entryFocus, scroll = {
+                    // Usably visible, not merely composed: a row
+                    // clipped in the top padding zone must scroll
+                    // (see itemUsablyVisible). No runCatching here:
+                    // it swallowed CancellationException; other
+                    // scroll failures are caught and retried by
+                    // restoreFocus itself.
+                    if (!state.listState.itemUsablyVisible(columnIndex)) {
+                        state.listState.scrollToItem(columnIndex)
                     }
+                    if (rowId != null && itemIndex >= 0) {
+                        val rowState = state.rowState(rowId)
+                        if (!rowState.itemUsablyVisible(itemIndex)) {
+                            rowState.scrollToItem(itemIndex)
+                        }
+                    }
+                }, isFocused = { state.actualFocusedKey == key })
+                if (!landed) {
+                    // Resync identity with reality so the next press
+                    // starts from where focus truly is, never a trap.
+                    state.actualFocusedKey?.let { state.focusedKey = it }
                 }
-            }, isFocused = { state.actualFocusedKey == key })
-            if (!landed) {
-                // Resync identity with reality so the next press
-                // starts from where focus truly is, never a trap.
-                state.actualFocusedKey?.let { state.focusedKey = it }
+            } finally {
+                if (homeFocusTarget == key) homeFocusTarget = null
             }
         }
     }
@@ -1515,7 +1540,41 @@ private fun HomeScreen(
         focusHomeKey(row.keys[index], row.columnIndex, row.rowId, index)
     }
 
-    fun focusHeroTop() = focusHomeKey("hero|play", 0, null, -1)
+    /**
+     * First row -> hero Play (the Browse-by-OTT trap). This move
+     * NEVER consults visibleItemsInfo: the tall hero item can be
+     * composed in the top padding zone while Play itself is
+     * off-screen, and 1.12.0 read that as "already visible",
+     * skipped the scroll, and repeated the same failing request
+     * on every Up. Here every attempt first forces the column
+     * to item 0 / offset 0, waits a frame for layout, then
+     * requests the dedicated Play requester and verifies focus
+     * actually landed on hero|play; a failed attempt retries
+     * with the forced scroll again, so failure recovers instead
+     * of only being detected. Same-target repeat Up coalesces.
+     */
+    fun focusHeroTop() {
+        if (homeFocusJob?.isActive == true &&
+            homeFocusTarget == "hero|play"
+        ) return
+        homeFocusJob?.cancel()
+        homeFocusTarget = "hero|play"
+        homeFocusJob = scope.launch {
+            try {
+                state.focusedKey = "hero|play"
+                val landed = restoreFocus(
+                    if (hero != null) heroPlayFocus else entryFocus,
+                    scroll = { state.listState.scrollToItem(0) },
+                    isFocused = { state.actualFocusedKey == "hero|play" },
+                )
+                if (!landed) {
+                    state.actualFocusedKey?.let { state.focusedKey = it }
+                }
+            } finally {
+                if (homeFocusTarget == "hero|play") homeFocusTarget = null
+            }
+        }
+    }
 
     /**
      * Explicit keys for one row item ([itemIndex] -1 = See All
@@ -1642,8 +1701,9 @@ private fun HomeScreen(
             key == null || key == "ui:loading" -> {
                 if (hero != null) {
                     focusRestored = true
-                    state.focusedKey = "hero|play"
-                    restoreFocus(entryFocus)
+                    // Verified, forced-top hero move (also correct
+                    // when rows landed while scrolled down).
+                    focusHeroTop()
                 } else if (state.error != null && !state.loading) {
                     restoreFocus(entryFocus) // Retry fallback
                 } else {
@@ -1654,10 +1714,15 @@ private fun HomeScreen(
             key.startsWith("hero|") -> {
                 if (hero != null) {
                     focusRestored = true
-                    if (key != "hero|play") {
-                        runCatching { state.listState.scrollToItem(0) }
+                    if (key == "hero|play") {
+                        focusHeroTop()
+                    } else {
+                        // Details/Watchlist restore: top first,
+                        // then the shared entry requester (it is
+                        // attached to that exact button's Box).
+                        state.listState.scrollToItem(0)
+                        restoreFocus(entryFocus)
                     }
-                    restoreFocus(entryFocus)
                 }
             }
             else -> {
@@ -1834,6 +1899,9 @@ private fun HomeScreen(
                                             PlayerButton(
                                                 label, accent,
                                                 selected = label == "Watchlist" && store.isWatchlisted(item),
+                                                focusRequester = if (focusKey == "hero|play") {
+                                                    heroPlayFocus
+                                                } else null,
                                             ) {
                                                 state.focusedKey = focusKey
                                                 if (label == "Watchlist") {
@@ -2702,45 +2770,65 @@ private fun DetailScreen(
         (if (restoreTarget == key) {
             Modifier.focusRequester(restoreRequester)
         } else Modifier).onFocusChanged {
-            if (it.hasFocus) state.actualFocusedKey = key
+            if (it.hasFocus) {
+                state.actualFocusedKey = key
+            } else if (state.actualFocusedKey == key) {
+                state.actualFocusedKey = null // no stale identity
+            }
         }
 
     var detailFocusJob by remember { mutableStateOf<Job?>(null) }
+    var detailFocusTarget by remember { mutableStateOf<String?>(null) }
 
     /** Move focus to [key] by identity, scrolling it into
      *  composition and verifying focus actually landed there. */
     fun focusDetailKey(key: String) {
+        // Same-target repeat presses coalesce; a new target wins.
+        if (detailFocusJob?.isActive == true &&
+            detailFocusTarget == key
+        ) return
         detailFocusJob?.cancel()
+        detailFocusTarget = key
         detailFocusJob = scope.launch {
-            state.focusedKey = key
-            val section = sections.firstOrNull { key in it.keys }
-            val landed = restoreFocus(restoreRequester, scroll = {
-                if (section == null) {
-                    if (state.listState.firstVisibleItemIndex != 0) {
-                        runCatching { state.listState.scrollToItem(0) }
+            try {
+                state.focusedKey = key
+                val section = sections.firstOrNull { key in it.keys }
+                val landed = restoreFocus(restoreRequester, scroll = {
+                    if (section == null) {
+                        // Header (Back/Play/My List): unconditional
+                        // top scroll on every attempt. Checking
+                        // firstVisibleItemIndex != 0 skipped the
+                        // scroll when item 0 was composed but
+                        // scrolled within itself (offset > 0),
+                        // leaving Play clipped -- the Home hero
+                        // trap pattern on the Detail page.
+                        state.listState.scrollToItem(0)
+                    } else {
+                        if (!state.listState.itemUsablyVisible(
+                                section.columnIndex
+                            )
+                        ) {
+                            state.listState.scrollToItem(section.columnIndex)
+                        }
+                        val rowState = when (section.id) {
+                            "seasons" -> state.seasonRowState
+                            "episodes" -> state.episodeRowState(season)
+                            "cast" -> state.castState
+                            else -> state.relatedState
+                        }
+                        val itemIndex = section.keys.indexOf(key)
+                        if (itemIndex >= 0 &&
+                            !rowState.itemUsablyVisible(itemIndex)
+                        ) {
+                            rowState.scrollToItem(itemIndex)
+                        }
                     }
-                } else {
-                    if (state.listState.layoutInfo.visibleItemsInfo
-                            .none { it.index == section.columnIndex }
-                    ) {
-                        runCatching { state.listState.scrollToItem(section.columnIndex) }
-                    }
-                    val rowState = when (section.id) {
-                        "seasons" -> state.seasonRowState
-                        "episodes" -> state.episodeRowState(season)
-                        "cast" -> state.castState
-                        else -> state.relatedState
-                    }
-                    val itemIndex = section.keys.indexOf(key)
-                    if (itemIndex >= 0 && rowState.layoutInfo.visibleItemsInfo
-                            .none { it.index == itemIndex }
-                    ) {
-                        runCatching { rowState.scrollToItem(itemIndex) }
-                    }
+                }, isFocused = { state.actualFocusedKey == key })
+                if (!landed) {
+                    state.actualFocusedKey?.let { state.focusedKey = it }
                 }
-            }, isFocused = { state.actualFocusedKey == key })
-            if (!landed) {
-                state.actualFocusedKey?.let { state.focusedKey = it }
+            } finally {
+                if (detailFocusTarget == key) detailFocusTarget = null
             }
         }
     }

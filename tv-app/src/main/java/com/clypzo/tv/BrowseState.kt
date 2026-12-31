@@ -134,7 +134,13 @@ internal suspend fun restoreFocus(
             // before it is requested (the Browse-by-OTT trap: the
             // request landed back on the old card and "succeeded").
             withFrameNanos { }
-            if (attempt % 2 == 0) scroll()
+            // Scroll on EVERY attempt, not every other one: a
+            // failed first request must recover by scrolling
+            // again (the 1.12.0 hero trap detected the failure
+            // but repeated the same skipped scroll 8 times).
+            // Scroll lambdas are idempotent checks, except the
+            // hero/header ones, which force scrollToItem(0).
+            scroll()
             withFrameNanos { }
             requester.requestFocus()
             if (isFocused == null) return true
@@ -154,6 +160,40 @@ internal suspend fun restoreFocus(
     return isFocused?.invoke() == true
 }
 
+/**
+ * True only when item [index] is composed AND its start is inside
+ * the real viewport. An item can sit in `visibleItemsInfo` while
+ * clipped above/left of the screen inside the content-padding
+ * zone (the tall hero item at Browse-by-OTT scroll: composed,
+ * but its Play button is off-screen). "Present" must never be
+ * read as "usable visible" -- that skipped the top scroll and
+ * trapped D-pad Up on the first Home row (Md.'s video,
+ * 2026-12-31). A bottom/right-clipped item still counts: the
+ * pivot bring-into-view pulls it in once focus lands.
+ */
+internal fun LazyListState.itemUsablyVisible(index: Int): Boolean {
+    val info = layoutInfo
+    val item = info.visibleItemsInfo.firstOrNull { it.index == index }
+        ?: return false
+    // offset < 0: the item start is clipped above/left of the
+    // content area (possibly still composed in the padding
+    // zone). scrollToItem(index) can always align it to 0, so
+    // requiring offset >= 0 is reachable for every index.
+    val viewportMain = if (info.orientation ==
+        androidx.compose.foundation.gestures.Orientation.Vertical
+    ) info.viewportSize.height else info.viewportSize.width
+    return item.offset >= 0 && item.offset < viewportMain
+}
+
+/** Grid twin of [itemUsablyVisible] (vertical clipping). */
+internal fun LazyGridState.itemUsablyVisible(index: Int): Boolean {
+    val info = layoutInfo
+    val item = info.visibleItemsInfo.firstOrNull { it.index == index }
+        ?: return false
+    return item.offset.y >= 0 &&
+        item.offset.y < info.viewportSize.height
+}
+
 /** [restoreFocus] for one item of a [LazyListState] (row or column). */
 internal suspend fun restoreListFocus(
     listState: LazyListState,
@@ -162,8 +202,9 @@ internal suspend fun restoreListFocus(
 ): Boolean {
     if (index < 0) return false
     return restoreFocus(requester, scroll = {
-        val visible = listState.layoutInfo.visibleItemsInfo.any { it.index == index }
-        if (!visible) listState.scrollToItem(index)
+        if (!listState.itemUsablyVisible(index)) {
+            listState.scrollToItem(index)
+        }
     })
 }
 
@@ -175,8 +216,9 @@ internal suspend fun restoreGridFocus(
 ): Boolean {
     if (index < 0) return false
     return restoreFocus(requester, scroll = {
-        val visible = gridState.layoutInfo.visibleItemsInfo.any { it.index == index }
-        if (!visible) gridState.scrollToItem(index)
+        if (!gridState.itemUsablyVisible(index)) {
+            gridState.scrollToItem(index)
+        }
     })
 }
 
