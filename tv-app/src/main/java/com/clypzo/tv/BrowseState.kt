@@ -3,9 +3,11 @@ package com.clypzo.tv
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.focus.FocusRequester
 import kotlinx.coroutines.CancellationException
@@ -43,6 +45,73 @@ internal object FocusKeys {
     fun homeSeeAllTile(rowId: String) = "$rowId|seeall:tile"
     fun card(item: ContentSummary) = "card:${item.cardKey()}"
     fun ui(name: String) = "ui:$name"
+
+    // Detail identities (see DetailBrowseState.focusedKey).
+    const val DETAIL_PLAY = "play"
+    const val DETAIL_BACK = "back"
+    const val DETAIL_MY_LIST = "mylist"
+    fun detailSeason(season: Int) = "season:$season"
+    fun detailEpisode(season: Int, number: Int) = "episode:$season:$number"
+    fun detailCast(index: Int, name: String) = "cast:$index:$name"
+    fun detailRelated(item: ContentSummary) = "related:${item.cardKey()}"
+}
+
+/**
+ * Who owns D-pad focus at the browse root: the overlay navigation or
+ * the page content, plus the one-shot "nav exit was pressed, content
+ * entry may run" request that bridges the gap between the exit key
+ * and focus actually leaving the nav.
+ *
+ * Rules this enforces (all six presets):
+ * - Selecting a tab while the nav holds focus must NOT steal focus
+ *   into the new page: [contentEntryEnabled] stays false while
+ *   [navHasFocus], so screens compose without requesting entry focus.
+ * - Pressing the nav-exit direction (Down / Right / Left / Up per
+ *   preset) calls [requestContentEntry], which re-enables content
+ *   entry exactly once so the page restores its previous focused
+ *   element (not a Filter button / hero reset).
+ * - Moving within the nav after an exit request, or selecting a tab,
+ *   cancels the request, so a late-arriving row/catalog cannot yank
+ *   focus out of the nav the user is still using.
+ * - Content asking for the nav ([beginNavEntry]) disables content
+ *   entry immediately, before nav focus actually lands, so a row
+ *   landing in between cannot steal it back.
+ */
+class NavFocusState {
+    var navHasFocus by mutableStateOf(false)
+        private set
+    var contentEntryRequested by mutableStateOf(false)
+        private set
+
+    /** Screens may request/restore entry focus only when true. */
+    val contentEntryEnabled: Boolean
+        get() = contentEntryRequested || !navHasFocus
+
+    fun onNavContainerFocusChanged(hasFocus: Boolean) {
+        navHasFocus = hasFocus
+        if (!hasFocus) contentEntryRequested = false
+    }
+
+    /** A nav item gained focus (entry, or moving inside the nav). */
+    fun onNavItemFocused() {
+        navHasFocus = true
+        contentEntryRequested = false
+    }
+
+    /** Content -> nav: disable content entry before focus moves. */
+    fun beginNavEntry() {
+        navHasFocus = true
+        contentEntryRequested = false
+    }
+
+    /** Nav -> content exit key: allow one content entry/restore. */
+    fun requestContentEntry() {
+        contentEntryRequested = true
+    }
+
+    fun cancelContentEntryRequest() {
+        contentEntryRequested = false
+    }
 }
 
 /**
@@ -268,13 +337,17 @@ class DetailBrowseState {
     /** Selected season; null until the screen picks its default. */
     var season by mutableStateOf<Int?>(null)
     /** `play` / `back` / `mylist` / `season:<n>` / `episode:<s>:<n>` /
-     *  `related:<type>:<id>` -- whatever held focus when we left. */
+     *  `cast:<index>:<name>` / `related:<type>:<id>` -- whatever held focus
+     *  when we left (see [FocusKeys] detail helpers). */
     var focusedKey by mutableStateOf<String?>(null)
-    /** True after first entry: first entry focuses Play, later entries
-     *  (player Back, related Back) restore [focusedKey]. */
+    /** True after first entry: first entry focuses Play at the top,
+     *  later entries (player Back -> the launched episode, related
+     *  Back -> the exact related card, modal dismiss) restore
+     *  [focusedKey] with its scroll position. */
     var entered by mutableStateOf(false)
 
     val listState = LazyListState()
+    val castState = LazyListState()
     val relatedState = LazyListState()
     val seasonRowState = LazyListState()
     private val episodeRowStates = mutableMapOf<Int, LazyListState>()
@@ -313,6 +386,29 @@ class BrowseCache {
     /** Full detail payloads by `type:id`: reopening a title is instant. */
     val detailByKey: SnapshotStateMap<String, ContentDetail> = mutableStateMapOf()
     private val detailStates = mutableMapOf<String, DetailBrowseState>()
+
+    /**
+     * Detail back stack: opening a related title pushes it, Back pops
+     * to the parent title (whose hoisted [DetailBrowseState] restores
+     * the exact related card that was clicked), and only popping the
+     * last title returns to browsing. Opening a title from browsing
+     * replaces the stack with that single title.
+     */
+    val detailStack: SnapshotStateList<ContentDetail> = mutableStateListOf()
+    val currentDetail: ContentDetail? get() = detailStack.lastOrNull()
+
+    /** Open [detail] from browsing (fresh stack) or as a related push. */
+    fun openDetail(detail: ContentDetail, fromRelated: Boolean) {
+        if (currentDetail?.summary?.cardKey() == detail.summary.cardKey()) return
+        if (!fromRelated) detailStack.clear()
+        detailStack.add(detail)
+    }
+
+    /** Pop the top title; returns the new top, or null for browsing. */
+    fun popDetail(): ContentDetail? {
+        if (detailStack.isNotEmpty()) detailStack.removeAt(detailStack.lastIndex)
+        return currentDetail
+    }
 
     /**
      * Episode durations probed from m3u8 playlists, by stream URL.

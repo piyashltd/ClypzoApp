@@ -9,8 +9,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -48,11 +46,6 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -247,6 +240,7 @@ fun TvUpdateDialog(
     var activeCall by remember { mutableStateOf<Call?>(null) }
     val primaryFocus = remember { FocusRequester() }
     val cancelFocus = remember { FocusRequester() }
+    val laterFocus = remember { FocusRequester() }
 
     // A valid APK from an earlier attempt goes straight to Install.
     LaunchedEffect(info.versionCode) {
@@ -259,6 +253,10 @@ fun TvUpdateDialog(
             phase = UpdatePhase.Ready
         }
     }
+    // Every phase lands focus on its primary action (Update Now /
+    // Cancel while downloading / Install / Retry). Later is always
+    // one Right press away and Back/Later dismissal focus restore
+    // is the caller's existing onLater handling.
     LaunchedEffect(phase) {
         restoreFocus(if (phase == UpdatePhase.Downloading) cancelFocus else primaryFocus)
     }
@@ -345,26 +343,19 @@ fun TvUpdateDialog(
 
     val accent = config.accent
     val shape = RoundedCornerShape(config.cornerFor(24.dp))
+    // Scrim is a plain background only: never clickable/focusable,
+    // so focus can never land on an invisible target. The card
+    // below traps focus in every D-pad direction.
     Box(
         Modifier.fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.72f))
-            // The dialog is modal: vertical D-pad moves must not
-            // escape to the page underneath; Left/Right move
-            // between the dialog buttons.
-            .onPreviewKeyEvent { event ->
-                event.type == KeyEventType.KeyDown &&
-                    (event.key == Key.DirectionUp || event.key == Key.DirectionDown)
-            }
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) { },
+            .background(Color.Black.copy(alpha = 0.72f)),
         contentAlignment = Alignment.Center,
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth(0.88f)) {
             val cardWidth = minOf(maxWidth, 720.dp)
             Column(
                 Modifier.width(cardWidth)
+                    .tvModalFocusTrap()
                     .shadow(32.dp, shape)
                     .clip(shape)
                     .background(
@@ -517,6 +508,7 @@ fun TvUpdateDialog(
                                 label = "Later",
                                 config = config,
                                 primary = false,
+                                focusRequester = laterFocus,
                             ) { onLater() }
                         }
                         UpdatePhase.Downloading -> {
@@ -538,6 +530,7 @@ fun TvUpdateDialog(
                                 label = "Later",
                                 config = config,
                                 primary = false,
+                                focusRequester = laterFocus,
                             ) { onLater() }
                         }
                         UpdatePhase.Failed -> {
@@ -551,6 +544,7 @@ fun TvUpdateDialog(
                                 label = "Later",
                                 config = config,
                                 primary = false,
+                                focusRequester = laterFocus,
                             ) { onLater() }
                         }
                     }

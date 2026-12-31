@@ -28,6 +28,9 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
@@ -47,6 +51,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -72,6 +77,7 @@ import coil.decode.SvgDecoder
 import coil.request.ImageRequest
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.awaitAll
@@ -177,11 +183,14 @@ private fun ClypzoTvApp() {
     }
     // Hoisted browse cache: tab/section/filter/scroll/focus survive
     // Detail, Player and See All, so Back returns with no refetch.
+    // Detail itself is a stack in the cache: a related title pushes,
+    // Back pops to the parent title, then to browsing.
     val browse = remember { BrowseCache() }
     var seeAll by remember { mutableStateOf<SeeAllRequest?>(null) }
-    var detail by remember { mutableStateOf<ContentDetail?>(null) }
+    val detail = browse.currentDetail
     var playRequest by remember { mutableStateOf<PlayRequest?>(null) }
     var loadingDetail by remember { mutableStateOf(false) }
+    var detailLoadJob by remember { mutableStateOf<Job?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     // Cinematic opening splash in the active theme's colours; Home
@@ -190,44 +199,148 @@ private fun ClypzoTvApp() {
     // Deterministic focus entry/exit between navigation and content.
     // Geometry-only D-pad search from the overlay nav could not reach
     // the content below it (focus on the Home tab, Down did nothing --
-    // Md.'s TV, 2026-12-30), so nav exit keys and hero Up/Down move
-    // focus explicitly through these requesters instead.
+    // Md.'s TV, 2026-12-30), so every preset has an explicit
+    // content<->nav path instead: Ambient/Neon top nav (content Up /
+    // nav Down), Cinema/Otaku left rail (content Left / nav Right),
+    // Aurora right rail (content Right / nav Left), Regal bottom
+    // dock (content Down from the last row / nav Up).
+    //
+    // Nav exit and modal dismiss restore the PREVIOUS focused
+    // element, never a fixed Filter/hero reset (see
+    // restoreContentFocus). navFocus is attached to the
+    // selected nav item. NavFocusState decides when a screen may
+    // request entry focus at all: selecting a tab while the nav holds
+    // focus composes the new page WITHOUT stealing focus into it;
+    // only the nav-exit key re-enables one content entry.
     val contentEntryFocus = remember { FocusRequester() }
     val navFocus = remember { FocusRequester() }
+    val navFocusState = remember { NavFocusState() }
+    // Entry generation for the catalog/search/watchlist screens:
+    // their entryFocus requester sits on the Filter button, while
+    // their exact previous-focus restore runs once per composition
+    // entry (gated on entryFocusEnabled). Bumping the generation on
+    // nav exit / modal dismiss remounts just that screen -- all its
+    // state is hoisted in the browse cache, so nothing refetches or
+    // loses scroll/filter -- and its entry restore lands on the
+    // exact previous card instead of the Filter button. Home and
+    // Settings attach entryFocus to the exact element themselves,
+    // so they are restored directly without a remount.
+    var contentEntryGeneration by remember { mutableIntStateOf(0) }
+    // Whether the nav held focus when the update dialog appeared, so
+    // Later returns focus to the nav instead of into the page.
+    var updateOpenedFromNav by remember { mutableStateOf(false) }
+    LaunchedEffect(updateDialogVisible) {
+        if (updateDialogVisible) updateOpenedFromNav = navFocusState.navHasFocus
+    }
 
-    fun exitNavToContent() {
-        scope.launch {
-            if (screen == Screen.Home && seeAll == null) {
-                // Hero Play is the Home entry; it is disposed while the
-                // list is scrolled deep, so return to the top first --
-                // Down from the Home tab always lands on Play.
-                runCatching { browse.home.listState.scrollToItem(0) }
+    // Modal surfaces: FilterPanel (state hoisted in the browse
+    // cache, so the root can see it), the update dialog, the
+    // detail-loading scrim and the error card.
+    val filterPanelOpen = when {
+        seeAll != null -> browse.seeAll(seeAll!!.key).panelOpen
+        screen == Screen.Drama -> browse.tab("drama").panelOpen
+        screen == Screen.Series -> browse.tab("series").panelOpen
+        screen == Screen.Movies -> browse.tab("movies").panelOpen
+        screen == Screen.Anime -> browse.tab("anime").panelOpen
+        screen == Screen.Search -> browse.search.panelOpen
+        screen == Screen.Watchlist -> browse.watchlist.panelOpen
+        else -> false
+    }
+    // Root modals (update / loading / error) disable content entry;
+    // a FilterPanel does not: it is part of the content surface and
+    // its entryFocusEnabled must stay true while it owns focus so it
+    // captures focus and Back closes it. It only goes false when the
+    // nav owns focus (panel left open across a tab switch).
+    val rootModalOpen = updateDialogVisible || loadingDetail || error != null
+    val modalOpen = filterPanelOpen || rootModalOpen
+    // Dim the nav only when a modal actually owns focus: a panel
+    // left open while the nav is focused must not trap the nav.
+    val navDimmed = rootModalOpen ||
+        (filterPanelOpen && !navFocusState.navHasFocus)
+    val contentEntryEnabled = !showSplash && !rootModalOpen &&
+        navFocusState.contentEntryEnabled
+
+    /** Content -> nav (explicit boundary key in the page). */
+    fun focusNav() {
+        navFocusState.beginNavEntry()
+        scope.launch { restoreFocus(navFocus) }
+    }
+
+    /**
+     * Restore the previous content focus (nav exit, modal dismiss):
+     * never a Filter/hero reset. Catalog/search/watchlist screens
+     * restore by identity on a fresh entry generation (see above);
+     * Home/Settings are requested directly on their exact element.
+     * No scroll reset anywhere: Down from the Home tab preserves the
+     * exact card when there is one, hero Play is only the
+     * no-previous-focus fallback.
+     */
+    fun restoreContentFocus() {
+        navFocusState.requestContentEntry()
+        if (seeAll != null || screen == Screen.Drama ||
+            screen == Screen.Series || screen == Screen.Movies ||
+            screen == Screen.Anime || screen == Screen.Search ||
+            screen == Screen.Watchlist
+        ) {
+            contentEntryGeneration++
+        } else {
+            scope.launch {
+                if (!restoreFocus(contentEntryFocus)) {
+                    // Entry target not composed yet: keep focus in
+                    // the nav rather than dropping it; the user
+                    // presses the exit key again once it lands.
+                    restoreFocus(navFocus)
+                }
             }
-            restoreFocus(contentEntryFocus)
         }
     }
 
-    fun openDetail(item: ContentSummary) {
+    /** Nav -> content exit key. */
+    fun exitNavToContent() = restoreContentFocus()
+
+    fun openDetail(item: ContentSummary, fromRelated: Boolean = false) {
         // Detail cache: a title opened once this session reopens
         // instantly, with its season/focus state intact.
         browse.detailByKey[item.cardKey()]?.let {
-            detail = it
+            browse.openDetail(it, fromRelated)
             error = null
             return
         }
+        detailLoadJob?.cancel()
         loadingDetail = true; error = null
-        scope.launch {
+        detailLoadJob = scope.launch {
             catching { ApiClient.detail(item.type, item.id) }
                 .onSuccess {
                     browse.rememberDetail(it)
-                    detail = it
+                    browse.openDetail(it, fromRelated)
                 }
                 .onFailure { error = it.message ?: "Could not load this title" }
             loadingDetail = false
         }
     }
 
+    /** Back / OK on the loading scrim: cancel the load, restore focus. */
+    fun cancelDetailLoad() {
+        detailLoadJob?.cancel()
+        detailLoadJob = null
+        loadingDetail = false
+        if (detail == null) restoreContentFocus()
+        // With a detail underneath, DetailScreen re-restores its own
+        // focused element when its entryEnabled flips back on.
+    }
+
+    /** Dismiss the error card and restore the previous focus. */
+    fun dismissError() {
+        error = null
+        if (detail == null && playRequest == null) restoreContentFocus()
+    }
+
     fun selectScreen(next: Screen) {
+        // Tab select while the nav holds focus must not steal focus
+        // into the new page: cancel any armed entry request; the
+        // page composes with entryFocusEnabled=false and focus stays
+        // on the nav item until the exit key is pressed.
+        if (navFocusState.navHasFocus) navFocusState.cancelContentEntryRequest()
         // Seed the tab's current section from already-loaded titles so
         // it renders instantly while the full catalog loads behind it.
         when (next) {
@@ -262,15 +375,22 @@ private fun ClypzoTvApp() {
         )
         // Remember the episode actually playing (auto-next / picker
         // included) so player Back refocuses it on the detail screen.
+        val detailState = browse.detailState(detailValue)
         if (episode != null) {
-            val detailState = browse.detailState(detailValue)
             detailState.season = episode.season
-            detailState.focusedKey = "episode:${episode.season}:${episode.number}"
+            detailState.focusedKey =
+                FocusKeys.detailEpisode(episode.season, episode.number)
+        } else {
+            detailState.focusedKey = FocusKeys.DETAIL_PLAY
         }
         playRequest = PlayRequest(detailValue, episode, url, saved?.positionMs ?: 0)
     }
 
-    BackHandler(enabled = playRequest == null && detail != null) { detail = null }
+    // Detail Back pops the related-title stack first; only the last
+    // title returns to browsing. Modals handle their own Back below.
+    BackHandler(
+        enabled = playRequest == null && detail != null && !modalOpen,
+    ) { browse.popDetail() }
     // Responsive density: metrics follow the actual TV window size.
     BoxWithConstraints(Modifier.fillMaxSize()) {
     val layout = remember(maxWidth, maxHeight, preset) {
@@ -280,8 +400,13 @@ private fun ClypzoTvApp() {
         LocalTvLayout provides layout,
         LocalBringIntoViewSpec provides TvPivotSpec,
     ) {
-    BackHandler(enabled = playRequest == null && detail == null && seeAll != null) { seeAll = null }
-    BackHandler(enabled = playRequest == null && detail == null && seeAll == null && screen != Screen.Home) { screen = Screen.Home }
+    BackHandler(
+        enabled = playRequest == null && detail == null && seeAll != null && !modalOpen,
+    ) { seeAll = null }
+    BackHandler(
+        enabled = playRequest == null && detail == null && seeAll == null &&
+            screen != Screen.Home && !modalOpen,
+    ) { screen = Screen.Home }
 
     Box(Modifier.fillMaxSize().background(Bg)) {
         when {
@@ -318,16 +443,21 @@ private fun ClypzoTvApp() {
             }
             detail != null -> {
                 val currentDetail = detail!!
-                // Keyed by title id: opening a related title starts a
-                // fresh detail; returning from the player keeps the
-                // hoisted season/focus state for this title.
+                // Keyed by title id: opening a related title pushes a
+                // fresh detail on the stack; Back pops to this title
+                // and its hoisted season/focus state restores the
+                // exact related card. Player Back likewise restores
+                // the launched episode. entryEnabled drops while a
+                // modal (loading/error) covers the page, so dismissing
+                // it re-restores the element that had focus.
                 key(currentDetail.summary.cardKey()) {
                     DetailScreen(
                         detail = currentDetail, accent = accent, store = store,
                         state = browse.detailState(currentDetail), browse = browse,
+                        entryEnabled = !showSplash && !rootModalOpen,
                         onPlay = { ep -> play(currentDetail, ep) },
-                        onOpenRelated = { openDetail(it) },
-                        onBack = { detail = null },
+                        onOpenRelated = { openDetail(it, fromRelated = true) },
+                        onBack = { browse.popDetail() },
                     )
                 }
             }
@@ -336,6 +466,7 @@ private fun ClypzoTvApp() {
                 Box(Modifier.fillMaxSize()) {
                     val seeAllRequest = seeAll
                     if (seeAllRequest != null) {
+                      key(contentEntryGeneration) {
                         CategoryScreen(
                             title = seeAllRequest.title,
                             type = seeAllRequest.type,
@@ -344,44 +475,65 @@ private fun ClypzoTvApp() {
                             accent = accent,
                             onOpen = ::openDetail,
                             entryFocus = contentEntryFocus,
+                            entryFocusEnabled = contentEntryEnabled,
+                            onFocusNav = ::focusNav,
                             fixedSection = seeAllRequest.section,
                             onBack = { seeAll = null },
                         )
+                      }
                     } else when (screen) {
                         Screen.Home -> HomeScreen(
                             accent, store, config, browse.home,
                             onOpen = ::openDetail,
                             onSeeAll = { openSeeAll(it) },
                             entryFocus = contentEntryFocus,
-                            entryEnabled = !showSplash,
-                            onFocusNav = {
-                                scope.launch { restoreFocus(navFocus) }
-                            },
+                            entryEnabled = contentEntryEnabled,
+                            onFocusNav = ::focusNav,
                         )
-                        Screen.Drama -> CategoryScreen(
+                        Screen.Drama -> key(contentEntryGeneration) { CategoryScreen(
                             "Drama", "drama", config.sectionsFor("drama"),
                             browse.tab("drama"), accent, onOpen = ::openDetail,
                             entryFocus = contentEntryFocus,
-                        )
-                        Screen.Series -> CategoryScreen(
+                            entryFocusEnabled = contentEntryEnabled,
+                            onFocusNav = ::focusNav,
+                        ) }
+                        Screen.Series -> key(contentEntryGeneration) { CategoryScreen(
                             "Series", "series", config.sectionsFor("series"),
                             browse.tab("series"), accent, onOpen = ::openDetail,
                             entryFocus = contentEntryFocus,
-                        )
-                        Screen.Movies -> CategoryScreen(
+                            entryFocusEnabled = contentEntryEnabled,
+                            onFocusNav = ::focusNav,
+                        ) }
+                        Screen.Movies -> key(contentEntryGeneration) { CategoryScreen(
                             "Movies", "movies", config.sectionsFor("movies"),
                             browse.tab("movies"), accent, onOpen = ::openDetail,
                             entryFocus = contentEntryFocus,
-                        )
-                        Screen.Anime -> CategoryScreen(
+                            entryFocusEnabled = contentEntryEnabled,
+                            onFocusNav = ::focusNav,
+                        ) }
+                        Screen.Anime -> key(contentEntryGeneration) { CategoryScreen(
                             "Anime", "anime", config.sectionsFor("anime"),
                             browse.tab("anime"), accent, onOpen = ::openDetail,
                             entryFocus = contentEntryFocus,
-                        )
-                        Screen.Search -> TvSearchScreen(accent, browse.search, contentEntryFocus, onOpen = ::openDetail)
-                        Screen.Watchlist -> TvWatchlistScreen(accent, store, browse.watchlist, contentEntryFocus, onOpen = ::openDetail)
+                            entryFocusEnabled = contentEntryEnabled,
+                            onFocusNav = ::focusNav,
+                        ) }
+                        Screen.Search -> key(contentEntryGeneration) { TvSearchScreen(
+                            accent, browse.search, contentEntryFocus,
+                            entryFocusEnabled = contentEntryEnabled,
+                            onFocusNav = ::focusNav,
+                            onOpen = ::openDetail,
+                        ) }
+                        Screen.Watchlist -> key(contentEntryGeneration) { TvWatchlistScreen(
+                            accent, store, browse.watchlist, contentEntryFocus,
+                            entryFocusEnabled = contentEntryEnabled,
+                            onFocusNav = ::focusNav,
+                            onOpen = ::openDetail,
+                        ) }
                         Screen.Settings -> TvSettingsScreen(
                             accent, store, preset, contentEntryFocus,
+                            entryFocusEnabled = contentEntryEnabled,
+                            onFocusNav = ::focusNav,
                             onOpenUpdate = { info ->
                                 updateInfo = info
                                 updateDialogVisible = true
@@ -417,8 +569,14 @@ private fun ClypzoTvApp() {
                                 translationY = (1f - transition.value) * 36f
                             }
                     ) { content() }
+                    // Dimmed + unfocusable while a FilterPanel / update
+                    // dialog / loading / error modal owns focus, so
+                    // D-pad cannot escape into the nav behind it.
                     TvNavigation(
                         screen, accent, preset, navFocus,
+                        dimmed = navDimmed,
+                        onNavFocusChanged = navFocusState::onNavContainerFocusChanged,
+                        onNavItemFocused = navFocusState::onNavItemFocused,
                         onExitToContent = { exitNavToContent() },
                     ) { selectScreen(it) }
                 }
@@ -438,24 +596,56 @@ private fun ClypzoTvApp() {
                 config = UiPresets.configFor(preset),
                 onLater = {
                     updateDialogVisible = false
-                    scope.launch { restoreFocus(contentEntryFocus) }
+                    // Restore the focus the dialog interrupted: the nav
+                    // if it held focus, else the page's previous
+                    // element (contentEntryFocus), not a reset.
+                    if (updateOpenedFromNav) {
+                        navFocusState.beginNavEntry()
+                        scope.launch { restoreFocus(navFocus) }
+                    } else {
+                        restoreContentFocus()
+                    }
                 },
             )
         }
         if (loadingDetail) {
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
+            // Modal scrim: takes focus itself (D-pad cannot move the
+            // page behind it), Back cancels the load and restores the
+            // previous focus. OK/Center also cancels, harmlessly.
+            val loadingFocus = remember { FocusRequester() }
+            LaunchedEffect(Unit) { restoreFocus(loadingFocus) }
+            BackHandler { cancelDetailLoad() }
+            Box(
+                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f))
+                    .modalKeyTrap()
+                    .focusRequester(loadingFocus)
+                    .focusable(),
+                contentAlignment = Alignment.Center,
+            ) {
                 TvLoading()
             }
         }
         error?.let { message ->
-            Box(Modifier.fillMaxSize().padding(48.dp), contentAlignment = Alignment.BottomCenter) {
+            // Modal error card: OK takes focus, directions are trapped,
+            // Back dismisses; either way the previous focus (exact
+            // card / detail element) is restored, never a reset.
+            val errorFocus = remember { FocusRequester() }
+            LaunchedEffect(message) { restoreFocus(errorFocus) }
+            BackHandler { dismissError() }
+            Box(
+                Modifier.fillMaxSize().padding(48.dp)
+                    .modalKeyTrap(),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
                 Row(
                     Modifier.background(Color(0xFF3A1518), RoundedCornerShape(presetCorner(14.dp))).padding(20.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(message, color = Color.White, fontSize = 17.sp)
                     Spacer(Modifier.width(20.dp))
-                    PlayerButton("OK", accent) { error = null }
+                    PlayerButton("OK", accent, focusRequester = errorFocus) {
+                        dismissError()
+                    }
                 }
             }
         }
@@ -465,6 +655,7 @@ private fun ClypzoTvApp() {
                 // If an update dialog is waiting behind the splash,
                 // it takes focus itself; do not yank focus to Home.
                 if (updateInfo == null || !updateDialogVisible) {
+                    navFocusState.requestContentEntry()
                     scope.launch { restoreFocus(contentEntryFocus) }
                 }
             }
@@ -493,28 +684,46 @@ private val NavItems = listOf(
  * minimum-scroll that leaves focus at the screen edge and shifts the
  * whole page by one card on every D-pad press.
  */
+/**
+ * Pivot spec with overlay-nav insets: [startInsetPx] / [endInsetPx]
+ * reserve the strip the floating nav covers (Ambient pill / Neon
+ * strip at the top, Regal dock at the bottom) so a focused row is
+ * never parked underneath it. Provided around the Home column only;
+ * horizontal rows and grids keep the plain [TvPivotSpec], whose
+ * margins stay small enough to never demand an impossible scroll.
+ */
 @OptIn(ExperimentalFoundationApi::class)
-private object TvPivotSpec : BringIntoViewSpec {
+private class TvInsetPivotSpec(
+    private val startInsetPx: Float = 0f,
+    private val endInsetPx: Float = 0f,
+) : BringIntoViewSpec {
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
-        val margin = containerSize * 0.04f
+        val startMargin = maxOf(containerSize * 0.04f, startInsetPx)
+        val endMargin = maxOf(containerSize * 0.04f, endInsetPx)
         return when {
-            // Already fully visible: never scroll. The old centre
-            // pivot demanded an impossible negative scroll for
-            // left/top items (first card centre vs 32% pivot at
-            // scroll 0); the cancelled request could abort the
-            // parent LazyColumn scroll, so Home rows below the
-            // hero never came into composition and D-pad Down
+            // Already fully visible clear of the nav overlay: never
+            // scroll. The old centre pivot demanded an impossible
+            // negative scroll for left/top items (first card centre
+            // vs 32% pivot at scroll 0); the cancelled request could
+            // abort the parent LazyColumn scroll, so Home rows below
+            // the hero never came into composition and D-pad Down
             // went dead (Md.'s TV video, 2026-12-30).
-            offset >= margin && offset + size <= containerSize - margin -> 0f
-            // Above/left of the viewport: minimal scroll back.
-            offset < margin -> offset - margin
+            offset >= startMargin &&
+                offset + size <= containerSize - endMargin -> 0f
+            // Above/left of the clear region: minimal scroll back.
+            offset < startMargin -> offset - startMargin
             // Below/right: park the item at the 30% pivot so the
-            // next row/card is already partly visible.
-            else -> offset - minOf(containerSize * 0.30f, containerSize - size - margin)
-                .coerceAtLeast(margin)
+            // next row/card is already partly visible, but never so
+            // low that its end slides under the bottom dock.
+            else -> offset - minOf(
+                containerSize * 0.30f,
+                containerSize - size - endMargin,
+            ).coerceAtLeast(startMargin)
         }
     }
 }
+
+private val TvPivotSpec = TvInsetPivotSpec()
 
 /**
  * Detail page only: scroll the minimum needed, and not at all when
@@ -551,17 +760,62 @@ private fun BoxScope.TvNavigation(
     accent: Color,
     preset: UiPreset,
     navFocus: FocusRequester,
+    dimmed: Boolean,
+    onNavFocusChanged: (Boolean) -> Unit,
+    onNavItemFocused: () -> Unit,
     onExitToContent: () -> Unit,
     onSelect: (Screen) -> Unit,
 ) {
-    when (preset) {
-        UiPreset.AMBIENT_GLASS -> TopTextNav(current, accent, navFocus, onExitToContent, onSelect)
-        UiPreset.CINEMA_DARK -> LeftRailNav(current, accent, expandable = true, navFocus, onExitToContent, onSelect)
-        UiPreset.OTAKU_GRID -> LeftRailNav(current, accent, expandable = false, navFocus, onExitToContent, onSelect)
-        UiPreset.REGAL_GOLD -> BottomDockNav(current, accent, navFocus, onExitToContent, onSelect)
-        UiPreset.AURORA_WAVE -> RightRailNav(current, accent, navFocus, onExitToContent, onSelect)
-        UiPreset.NEON_ARCADE -> TopStripNav(current, accent, navFocus, onExitToContent, onSelect)
+    // While a modal owns focus the nav is dimmed and its items are
+    // unfocusable, so D-pad cannot escape behind the modal; the exit
+    // key is likewise inert until the modal closes.
+    val exit = if (dimmed) ({}) else onExitToContent
+    Box(
+        Modifier.fillMaxSize()
+            .graphicsLayer { alpha = if (dimmed) 0.25f else 1f }
+            .onFocusChanged { onNavFocusChanged(it.hasFocus) },
+    ) {
+        when (preset) {
+            UiPreset.AMBIENT_GLASS -> TopTextNav(current, accent, navFocus, dimmed, onNavItemFocused, exit, onSelect)
+            UiPreset.CINEMA_DARK -> LeftRailNav(current, accent, expandable = true, navFocus, dimmed, onNavItemFocused, exit, onSelect)
+            UiPreset.OTAKU_GRID -> LeftRailNav(current, accent, expandable = false, navFocus, dimmed, onNavItemFocused, exit, onSelect)
+            UiPreset.REGAL_GOLD -> BottomDockNav(current, accent, navFocus, dimmed, onNavItemFocused, exit, onSelect)
+            UiPreset.AURORA_WAVE -> RightRailNav(current, accent, navFocus, dimmed, onNavItemFocused, exit, onSelect)
+            UiPreset.NEON_ARCADE -> TopStripNav(current, accent, navFocus, dimmed, onNavItemFocused, exit, onSelect)
+        }
     }
+}
+
+/** Nav items cannot take focus while a modal dims the nav. */
+private fun Modifier.navItemFocus(dimmed: Boolean): Modifier =
+    focusProperties { canFocus = !dimmed }
+
+/**
+ * Local modal focus trap (no shared FocusTrap dependency): consume
+ * every D-pad direction so focus cannot leave the modal. Back is
+ * handled by the modal's BackHandler and Center still reaches the
+ * modal's own button via tvClickable.
+ */
+private fun Modifier.modalKeyTrap(): Modifier =
+    onPreviewKeyEvent { event ->
+        event.type == KeyEventType.KeyDown && event.key in setOf(
+            Key.DirectionUp, Key.DirectionDown,
+            Key.DirectionLeft, Key.DirectionRight,
+        )
+    }
+
+/**
+ * The D-pad direction from page content into the nav for [preset]:
+ * top navs are reached with Up, the left rails with Left, the right
+ * rail with Right, the bottom dock with Down. Boundary elements in
+ * Home/Detail intercept exactly this direction; every other
+ * direction keeps its in-page meaning.
+ */
+private fun navEntryKey(preset: UiPreset): Key = when (preset) {
+    UiPreset.AMBIENT_GLASS, UiPreset.NEON_ARCADE -> Key.DirectionUp
+    UiPreset.CINEMA_DARK, UiPreset.OTAKU_GRID -> Key.DirectionLeft
+    UiPreset.AURORA_WAVE -> Key.DirectionRight
+    UiPreset.REGAL_GOLD -> Key.DirectionDown
 }
 
 /**
@@ -583,9 +837,32 @@ private fun Modifier.navExitKey(key: Key, onExit: () -> Unit): Modifier =
         }
     }
 
+/**
+ * Nav dead ends: directions with no nav target (Up from a top nav,
+ * Left from its first item, Down from the bottom dock, ...) are
+ * consumed so geometry search cannot drop focus into the page at a
+ * random element -- the only way out of the nav is its exit key.
+ */
+private fun Modifier.navDeadEndKeys(keys: List<Key>): Modifier =
+    if (keys.isEmpty()) this else onPreviewKeyEvent { event ->
+        event.type == KeyEventType.KeyDown && event.key in keys
+    }
+
+private fun navEndKeys(index: Int, always: List<Key>): List<Key> = buildList {
+    addAll(always)
+    if (index == 0) add(Key.DirectionLeft)
+    if (index == NavItems.lastIndex) add(Key.DirectionRight)
+}
+
+private fun railEndKeys(index: Int, side: Key): List<Key> = buildList {
+    add(side)
+    if (index == 0) add(Key.DirectionUp)
+    if (index == NavItems.lastIndex) add(Key.DirectionDown)
+}
+
 /** Ambient Glass: floating centered glass pill with text labels. */
 @Composable
-private fun BoxScope.TopTextNav(current: Screen, accent: Color, navFocus: FocusRequester, onExitToContent: () -> Unit, onSelect: (Screen) -> Unit) {
+private fun BoxScope.TopTextNav(current: Screen, accent: Color, navFocus: FocusRequester, dimmed: Boolean, onNavItemFocused: () -> Unit, onExitToContent: () -> Unit, onSelect: (Screen) -> Unit) {
     Row(
         Modifier.align(Alignment.TopCenter)
             .padding(top = 18.dp)
@@ -604,16 +881,19 @@ private fun BoxScope.TopTextNav(current: Screen, accent: Color, navFocus: FocusR
                 tint = Color.Black, modifier = Modifier.size(24.dp))
         }
         Spacer(Modifier.width(6.dp))
-        NavItems.forEach { item ->
+        NavItems.forEachIndexed { index, item ->
             TopNavItem(
                 item, selected = current == item.screen, accent = accent,
+                onFocused = onNavItemFocused,
                 modifier = Modifier
                     .then(
                         if (current == item.screen) {
                             Modifier.focusRequester(navFocus)
                         } else Modifier
                     )
-                    .navExitKey(Key.DirectionDown, onExitToContent),
+                    .navItemFocus(dimmed)
+                    .navExitKey(Key.DirectionDown, onExitToContent)
+                    .navDeadEndKeys(navEndKeys(index, listOf(Key.DirectionUp))),
             ) {
                 onSelect(item.screen)
             }
@@ -622,7 +902,7 @@ private fun BoxScope.TopTextNav(current: Screen, accent: Color, navFocus: FocusR
 }
 
 @Composable
-private fun TopNavItem(item: NavItem, selected: Boolean, accent: Color, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun TopNavItem(item: NavItem, selected: Boolean, accent: Color, modifier: Modifier = Modifier, onFocused: () -> Unit = {}, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         if (focused) 1.05f else 1f, TvMotion.focusSpring(), label = "topNavScale",
@@ -644,7 +924,7 @@ private fun TopNavItem(item: NavItem, selected: Boolean, accent: Color, modifier
                 if (selected && !focused) accent.copy(alpha = 0.65f) else Color.Transparent,
                 RoundedCornerShape(50),
             )
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
             .tvClickable { onClick() }
             .padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center,
@@ -666,7 +946,7 @@ private fun TopNavItem(item: NavItem, selected: Boolean, accent: Color, modifier
 
 /** Regal Theatre: centered bottom dock, icon over label, gold capsule. */
 @Composable
-private fun BoxScope.BottomDockNav(current: Screen, accent: Color, navFocus: FocusRequester, onExitToContent: () -> Unit, onSelect: (Screen) -> Unit) {
+private fun BoxScope.BottomDockNav(current: Screen, accent: Color, navFocus: FocusRequester, dimmed: Boolean, onNavItemFocused: () -> Unit, onExitToContent: () -> Unit, onSelect: (Screen) -> Unit) {
     Row(
         Modifier.align(Alignment.BottomCenter)
             .padding(bottom = 16.dp)
@@ -677,7 +957,7 @@ private fun BoxScope.BottomDockNav(current: Screen, accent: Color, navFocus: Foc
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        NavItems.forEach { item ->
+        NavItems.forEachIndexed { index, item ->
             var focused by remember(item.screen) { mutableStateOf(false) }
             val selected = current == item.screen
             Column(
@@ -685,7 +965,9 @@ private fun BoxScope.BottomDockNav(current: Screen, accent: Color, navFocus: Foc
                     .then(
                         if (selected) Modifier.focusRequester(navFocus) else Modifier
                     )
+                    .navItemFocus(dimmed)
                     .navExitKey(Key.DirectionUp, onExitToContent)
+                    .navDeadEndKeys(navEndKeys(index, listOf(Key.DirectionDown)))
                     .background(
                         when {
                             focused -> accent
@@ -694,7 +976,7 @@ private fun BoxScope.BottomDockNav(current: Screen, accent: Color, navFocus: Foc
                         },
                         RoundedCornerShape(20.dp),
                     )
-                    .onFocusChanged { focused = it.isFocused }
+                    .onFocusChanged { focused = it.isFocused; if (it.isFocused) onNavItemFocused() }
                     .tvClickable { onSelect(item.screen) }
                     .padding(vertical = 7.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -712,7 +994,7 @@ private fun BoxScope.BottomDockNav(current: Screen, accent: Color, navFocus: Foc
 
 /** Aurora Wave: right-side rail with icon + label always visible. */
 @Composable
-private fun BoxScope.RightRailNav(current: Screen, accent: Color, navFocus: FocusRequester, onExitToContent: () -> Unit, onSelect: (Screen) -> Unit) {
+private fun BoxScope.RightRailNav(current: Screen, accent: Color, navFocus: FocusRequester, dimmed: Boolean, onNavItemFocused: () -> Unit, onExitToContent: () -> Unit, onSelect: (Screen) -> Unit) {
     Column(
         Modifier.align(Alignment.CenterEnd)
             .padding(end = 14.dp, top = 18.dp, bottom = 18.dp)
@@ -732,7 +1014,7 @@ private fun BoxScope.RightRailNav(current: Screen, accent: Color, navFocus: Focu
                 tint = Color.Black, modifier = Modifier.size(28.dp))
         }
         Spacer(Modifier.height(6.dp))
-        NavItems.forEach { item ->
+        NavItems.forEachIndexed { index, item ->
             var focused by remember(item.screen) { mutableStateOf(false) }
             val selected = current == item.screen
             Row(
@@ -740,7 +1022,9 @@ private fun BoxScope.RightRailNav(current: Screen, accent: Color, navFocus: Focu
                     .then(
                         if (selected) Modifier.focusRequester(navFocus) else Modifier
                     )
+                    .navItemFocus(dimmed)
                     .navExitKey(Key.DirectionLeft, onExitToContent)
+                    .navDeadEndKeys(railEndKeys(index, Key.DirectionRight))
                     .background(
                         when {
                             focused -> accent
@@ -749,7 +1033,7 @@ private fun BoxScope.RightRailNav(current: Screen, accent: Color, navFocus: Focu
                         },
                         RoundedCornerShape(50),
                     )
-                    .onFocusChanged { focused = it.isFocused }
+                    .onFocusChanged { focused = it.isFocused; if (it.isFocused) onNavItemFocused() }
                     .tvClickable { onSelect(item.screen) }
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -768,7 +1052,7 @@ private fun BoxScope.RightRailNav(current: Screen, accent: Color, navFocus: Focu
 
 /** Neon Arcade: full-width top strip, logo left, underline indicator. */
 @Composable
-private fun BoxScope.TopStripNav(current: Screen, accent: Color, navFocus: FocusRequester, onExitToContent: () -> Unit, onSelect: (Screen) -> Unit) {
+private fun BoxScope.TopStripNav(current: Screen, accent: Color, navFocus: FocusRequester, dimmed: Boolean, onNavItemFocused: () -> Unit, onExitToContent: () -> Unit, onSelect: (Screen) -> Unit) {
     val cfg = UiPresetState.config
     Row(
         Modifier.align(Alignment.TopCenter).fillMaxWidth().height(62.dp)
@@ -787,7 +1071,7 @@ private fun BoxScope.TopStripNav(current: Screen, accent: Color, navFocus: Focus
         }
         Text("CLYPZO", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Black)
         Spacer(Modifier.width(12.dp))
-        NavItems.forEach { item ->
+        NavItems.forEachIndexed { index, item ->
             var focused by remember(item.screen) { mutableStateOf(false) }
             val selected = current == item.screen
             Column(
@@ -795,12 +1079,14 @@ private fun BoxScope.TopStripNav(current: Screen, accent: Color, navFocus: Focus
                     .then(
                         if (selected) Modifier.focusRequester(navFocus) else Modifier
                     )
+                    .navItemFocus(dimmed)
                     .navExitKey(Key.DirectionDown, onExitToContent)
+                    .navDeadEndKeys(navEndKeys(index, listOf(Key.DirectionUp)))
                     .background(
                         if (focused) accent else Color.Transparent,
                         RoundedCornerShape(6.dp),
                     )
-                    .onFocusChanged { focused = it.isFocused }
+                    .onFocusChanged { focused = it.isFocused; if (it.isFocused) onNavItemFocused() }
                     .tvClickable { onSelect(item.screen) }
                     .padding(horizontal = 9.dp, vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -839,6 +1125,8 @@ private fun BoxScope.LeftRailNav(
     accent: Color,
     expandable: Boolean,
     navFocus: FocusRequester,
+    dimmed: Boolean,
+    onNavItemFocused: () -> Unit,
     onExitToContent: () -> Unit,
     onSelect: (Screen) -> Unit,
 ) {
@@ -882,17 +1170,20 @@ private fun BoxScope.LeftRailNav(
             }
         }
         Spacer(Modifier.height(6.dp))
-        NavItems.forEach { item ->
+        NavItems.forEachIndexed { index, item ->
             RailItem(
                 item, selected = current == item.screen, accent = accent,
                 expanded = expanded,
+                onFocused = onNavItemFocused,
                 modifier = Modifier
                     .then(
                         if (current == item.screen) {
                             Modifier.focusRequester(navFocus)
                         } else Modifier
                     )
-                    .navExitKey(Key.DirectionRight, onExitToContent),
+                    .navItemFocus(dimmed)
+                    .navExitKey(Key.DirectionRight, onExitToContent)
+                    .navDeadEndKeys(railEndKeys(index, Key.DirectionLeft)),
             ) { onSelect(item.screen) }
         }
     }
@@ -905,6 +1196,7 @@ private fun RailItem(
     accent: Color,
     expanded: Boolean,
     modifier: Modifier = Modifier,
+    onFocused: () -> Unit = {},
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -929,7 +1221,7 @@ private fun RailItem(
                 if (focused) Color.White else Color.Transparent,
                 RoundedCornerShape(presetCorner(18.dp)),
             )
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
             .tvClickable { onClick() }
             .padding(horizontal = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -969,6 +1261,15 @@ private fun RailItem(
  * mid-load cancels the fetch (cancellation is rethrown, never turned
  * into an error); returning resumes only the rows still missing.
  */
+/** One focusable Home row: ordered focus keys + optional See All header. */
+private data class HomeRowFocus(
+    val rowId: String,
+    val columnIndex: Int,
+    val keys: List<String>,
+    val headerKey: String?,
+)
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HomeScreen(
     accent: Color,
@@ -1063,7 +1364,13 @@ private fun HomeScreen(
             .flatMap { state.rowsById[it.id]?.items.orEmpty() }
         latest.distinctBy { it.cardKey() }.take(6)
     }
-    val heroIdle = (state.focusedKey == null || state.focusedKey!!.startsWith("hero|")) &&
+    // Rotation pauses while the nav or a modal owns focus
+    // (entryEnabled false): the hero must not change under the nav,
+    // and the focused hero button keeps its identity across the
+    // crossfade (buttons live outside the AnimatedContent title).
+    val heroIdle = entryEnabled &&
+        (state.focusedKey == null || state.focusedKey == "ui:loading" ||
+            state.focusedKey!!.startsWith("hero|")) &&
         state.listState.firstVisibleItemIndex == 0 &&
         !state.listState.isScrollInProgress
     LaunchedEffect(heroCandidates, heroIdle) {
@@ -1074,111 +1381,56 @@ private fun HomeScreen(
             state.hero = heroCandidates[state.heroIndex]
         }
     }
-    val restoreCardFocus = remember { FocusRequester() }
-    var focusRestored by remember { mutableStateOf(false) }
-    // Focus identity when this Home entry started; if the user has
-    // already moved (nav pill, hero, a card) while rows were still
-    // landing, a late restore must not yank focus back.
-    val entryFocusedKey = remember { state.focusedKey }
-    // Cold start / first visit: nothing requested focus, so it sat
-    // in the nav pill (the only focusables while loading) and Down
-    // landed by geometry or nowhere. Land on hero Play instead.
-    LaunchedEffect(hero != null, entryEnabled) {
-        if (entryEnabled && hero != null && state.focusedKey == null && !focusRestored) {
-            focusRestored = true
-            restoreFocus(entryFocus)
-        }
-    }
-    // Restore the exact item left from: scroll the column to its row
-    // and the row to the item (only when not already visible), then
-    // retry requestFocus. Waits for the row if it is still loading.
-    LaunchedEffect(state.rowsById.size) {
-        if (focusRestored) return@LaunchedEffect
-        if (state.focusedKey != entryFocusedKey) {
-            focusRestored = true // user already moved; do not steal
-            return@LaunchedEffect
-        }
-        val key = state.focusedKey ?: return@LaunchedEffect
-        if (key.startsWith("hero|")) {
-            focusRestored = true
-            // Play always carries the entry requester; Details/
-            // Watchlist carry the restore requester by key.
-            restoreFocus(if (key == "hero|play") entryFocus else restoreCardFocus)
-            return@LaunchedEffect
-        }
-        val rowId = key.substringBefore('|')
-        val rowIndex = config.enabledHomeRows.indexOfFirst { it.id == rowId }
-        if (rowIndex < 0) return@LaunchedEffect
-        val row = config.enabledHomeRows[rowIndex]
-        val itemIndex = when (row.kind) {
-            "continue" -> progress.indexOfFirst {
-                FocusKeys.homeContinue(row.id, it.type, it.id) == key
-            }
-            "ott" -> config.enabledOtt.indexOfFirst {
-                FocusKeys.homeOtt(row.id, it.name) == key
-            }
-            else -> {
-                val data = state.rowsById[row.id]
-                    ?: return@LaunchedEffect // row still loading; retry on arrival
-                when (key) {
-                    FocusKeys.homeSeeAllHeader(row.id) -> -1
-                    FocusKeys.homeSeeAllTile(row.id) -> data.items.size
-                    else -> data.items.indexOfFirst {
-                        FocusKeys.homePoster(row.id, it) == key
-                    }
-                }
-            }
-        }
-        if (itemIndex < 0 && key != FocusKeys.homeSeeAllHeader(row.id)) {
-            return@LaunchedEffect // item gone (config/progress changed)
-        }
-        focusRestored = true
-        restoreFocus(restoreCardFocus) {
-            val columnIndex = rowIndex + 1 // hero item sits at 0
-            if (state.listState.layoutInfo.visibleItemsInfo
-                    .none { it.index == columnIndex }
-            ) {
-                state.listState.scrollToItem(columnIndex)
-            }
-            if (itemIndex >= 0) {
-                val rowState = state.rowState(row.id)
-                if (rowState.layoutInfo.visibleItemsInfo
-                        .none { it.index == itemIndex }
-                ) {
-                    rowState.scrollToItem(itemIndex)
-                }
-            }
-        }
-    }
+    DisposableEffect(Unit) { onDispose { backdropJob?.cancel() } }
 
-    // First focusable row below the hero, for explicit D-pad Down
-    // from the hero buttons: the next row may not be composed yet
-    // (below the fold), so geometry search from Play found nothing
-    // below and the indicator stayed put. Down now scrolls that row
-    // into composition and focuses its first card by identity.
-    val firstRowEntry: Pair<Int, String>? = run {
-        var found: Pair<Int, String>? = null
-        for ((index, row) in config.enabledHomeRows.withIndex()) {
-            val key = when (row.kind) {
-                "continue" -> progress.firstOrNull()?.let {
+    // Focusable rows in config order, placeholders/empty rows
+    // excluded: explicit row-to-row D-pad moves skip them and never
+    // land on a See All header (the header is reachable only from
+    // its own row's Left/Right edge or by restore). Data-row keys end
+    // with the See All tile. This gives the settled Up chain
+    // Browse by OTT -> Continue Watching -> hero top, and the same
+    // chain in reverse for Down, in every preset.
+    val focusRows: List<HomeRowFocus> = config.enabledHomeRows
+        .mapIndexedNotNull { index, row ->
+            val keys = when (row.kind) {
+                "continue" -> progress.map {
                     FocusKeys.homeContinue(row.id, it.type, it.id)
                 }
-                "ott" -> config.enabledOtt.firstOrNull()?.let {
+                "ott" -> config.enabledOtt.map {
                     FocusKeys.homeOtt(row.id, it.name)
                 }
-                else -> state.rowsById[row.id]?.items?.firstOrNull()?.let {
-                    FocusKeys.homePoster(row.id, it)
-                }
+                else -> state.rowsById[row.id]?.items?.takeIf { it.isNotEmpty() }
+                    ?.map { FocusKeys.homePoster(row.id, it) }
+                    ?.plus(FocusKeys.homeSeeAllTile(row.id))
+                    .orEmpty()
             }
-            if (key != null) {
-                found = (index + 1) to key // hero item sits at 0
-                break
-            }
+            if (keys.isEmpty()) null else HomeRowFocus(
+                rowId = row.id,
+                columnIndex = index + 1, // hero item sits at 0
+                keys = keys,
+                headerKey = if (row.isDataRow) {
+                    FocusKeys.homeSeeAllHeader(row.id)
+                } else null,
+            )
         }
-        found
-    }
-    fun focusFirstRow() {
-        val (columnIndex, key) = firstRowEntry ?: return
+    val preset = UiPresetState.config.preset
+    val navKey = navEntryKey(preset)
+
+    /**
+     * entryFocus rides on the exact previous element (hero button,
+     * card, See All header/tile, Retry, loading fallback); hero Play
+     * is the fallback only when there is no previous element yet.
+     * Nav exit / modal dismiss therefore restore where the user was,
+     * in every preset, instead of resetting to the hero.
+     */
+    fun Modifier.homeEntryFocus(key: String): Modifier =
+        if (state.focusedKey == key ||
+            (key == "hero|play" && (state.focusedKey == null ||
+                state.focusedKey == "ui:loading" ||
+                state.focusedKey == "ui:retry"))
+        ) Modifier.focusRequester(entryFocus) else Modifier
+
+    fun focusHomeKey(key: String, columnIndex: Int, rowId: String?, itemIndex: Int) {
         scope.launch {
             state.focusedKey = key
             if (state.listState.layoutInfo.visibleItemsInfo
@@ -1186,36 +1438,23 @@ private fun HomeScreen(
             ) {
                 runCatching { state.listState.scrollToItem(columnIndex) }
             }
-            val rowState = state.rowState(key.substringBefore('|'))
-            if (rowState.layoutInfo.visibleItemsInfo.none { it.index == 0 }) {
-                runCatching { rowState.scrollToItem(0) }
+            if (rowId != null && itemIndex >= 0) {
+                val rowState = state.rowState(rowId)
+                if (rowState.layoutInfo.visibleItemsInfo
+                        .none { it.index == itemIndex }
+                ) {
+                    runCatching { rowState.scrollToItem(itemIndex) }
+                }
             }
-            restoreFocus(restoreCardFocus)
+            restoreFocus(entryFocus)
         }
     }
 
-    // Explicit D-pad Up chain at the top of Home: Browse by OTT
-    // -> Continue Watching -> hero top (Md., 2026-12-30).
-    // Geometry search could not reach the hero buttons once the
-    // hero item scrolled out of composition, and Up from the OTT
-    // row did not reliably land on Continue Watching either, so
-    // scrolling back up stopped at Browse by OTT and never
-    // returned to the first Home view. Each step now scrolls the
-    // column to the target row and lands by focus identity; with
-    // no Continue Watching, OTT is the first row and Up goes
-    // straight to hero Play.
-    val firstRowId = firstRowEntry?.let {
-        config.enabledHomeRows.getOrNull(it.first - 1)?.id
+    fun focusRowItem(row: HomeRowFocus, itemIndex: Int) {
+        val index = itemIndex.coerceIn(0, row.keys.lastIndex)
+        focusHomeKey(row.keys[index], row.columnIndex, row.rowId, index)
     }
-    val continueRowIndex = config.enabledHomeRows.indexOfFirst { it.kind == "continue" }
-    val ottRowIndex = config.enabledHomeRows.indexOfFirst { it.kind == "ott" }
-    val continueEntryKey = if (continueRowIndex >= 0) {
-        progress.firstOrNull()?.let {
-            FocusKeys.homeContinue(
-                config.enabledHomeRows[continueRowIndex].id, it.type, it.id,
-            )
-        }
-    } else null
+
     fun focusHeroTop() {
         scope.launch {
             state.focusedKey = "hero|play"
@@ -1223,38 +1462,177 @@ private fun HomeScreen(
             restoreFocus(entryFocus)
         }
     }
-    fun focusContinueRow() {
-        val key = continueEntryKey ?: return focusHeroTop()
-        scope.launch {
-            state.focusedKey = key
-            runCatching { state.listState.scrollToItem(continueRowIndex + 1) }
-            val rowState = state.rowState(key.substringBefore('|'))
-            if (rowState.layoutInfo.visibleItemsInfo.none { it.index == 0 }) {
-                runCatching { rowState.scrollToItem(0) }
+
+    /**
+     * Explicit keys for one row item ([itemIndex] -1 = See All
+     * header). Up/Down move row-to-row at the same index (clamped),
+     * skipping placeholder rows and See All headers; Up from the
+     * first row goes to hero Play; Down from the last row reaches
+     * the Regal bottom dock and is a dead end in other presets.
+     * Left from the first item / Right from the last item (or the
+     * header) reach the left/right rail in those presets and are
+     * dead ends otherwise, so geometry never drops focus into the
+     * nav or a random card.
+     */
+    fun Modifier.homeItemKeys(rowId: String, itemIndex: Int): Modifier =
+        onPreviewKeyEvent { event ->
+            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            val rowPos = focusRows.indexOfFirst { it.rowId == rowId }
+            if (rowPos < 0) return@onPreviewKeyEvent false
+            val row = focusRows[rowPos]
+            when (event.key) {
+                Key.DirectionUp -> {
+                    if (rowPos > 0) {
+                        focusRowItem(
+                            focusRows[rowPos - 1],
+                            if (itemIndex < 0) Int.MAX_VALUE else itemIndex,
+                        )
+                    } else {
+                        focusHeroTop()
+                    }
+                    true
+                }
+                Key.DirectionDown -> {
+                    when {
+                        itemIndex < 0 -> focusRowItem(row, 0) // header -> own row
+                        rowPos < focusRows.lastIndex ->
+                            focusRowItem(focusRows[rowPos + 1], itemIndex)
+                        navKey == Key.DirectionDown -> onFocusNav() // Regal dock
+                        else -> Unit // dead end, consumed
+                    }
+                    true
+                }
+                Key.DirectionLeft -> when {
+                    itemIndex < 0 -> { focusRowItem(row, 0); true }
+                    itemIndex == 0 -> {
+                        if (navKey == Key.DirectionLeft) onFocusNav()
+                        true
+                    }
+                    else -> false // geometry within the row
+                }
+                Key.DirectionRight -> when {
+                    itemIndex < 0 || itemIndex >= row.keys.lastIndex -> {
+                        if (navKey == Key.DirectionRight) onFocusNav()
+                        true
+                    }
+                    else -> false
+                }
+                else -> false
             }
-            restoreFocus(restoreCardFocus)
         }
-    }
-    fun Modifier.rowUp(rowId: String): Modifier {
-        val rowIndex = config.enabledHomeRows.indexOfFirst { it.id == rowId }
-        val target: (() -> Unit)? = when {
-            // OTT with Continue Watching above it: Up lands on
-            // Continue Watching first, never skips to the hero.
-            rowIndex == ottRowIndex && continueEntryKey != null &&
-                continueRowIndex in 0 until ottRowIndex -> ::focusContinueRow
-            rowId == firstRowId -> ::focusHeroTop
-            else -> null
-        }
-        return if (target != null) {
-            this.onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown &&
-                    event.key == Key.DirectionUp
-                ) {
-                    target()
+
+    /** Hero buttons: Down to the first row, boundary key to the nav. */
+    fun Modifier.heroKeys(index: Int): Modifier =
+        onPreviewKeyEvent { event ->
+            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            when (event.key) {
+                Key.DirectionDown -> {
+                    val first = focusRows.firstOrNull()
+                    when {
+                        first != null -> focusRowItem(first, 0)
+                        navKey == Key.DirectionDown -> onFocusNav()
+                        else -> Unit
+                    }
+                    true
+                }
+                Key.DirectionUp -> {
+                    if (navKey == Key.DirectionUp) onFocusNav()
+                    true
+                }
+                Key.DirectionLeft -> if (index == 0) {
+                    if (navKey == Key.DirectionLeft) onFocusNav()
                     true
                 } else false
+                Key.DirectionRight -> if (index == 2) {
+                    if (navKey == Key.DirectionRight) onFocusNav()
+                    true
+                } else false
+                else -> false
             }
-        } else this
+        }
+
+    /** Loading / Retry fallback: only the nav boundary key leaves. */
+    fun Modifier.homeFallbackKeys(): Modifier =
+        onPreviewKeyEvent { event ->
+            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            when (event.key) {
+                Key.DirectionUp, Key.DirectionDown,
+                Key.DirectionLeft, Key.DirectionRight -> {
+                    if (event.key == navKey) onFocusNav()
+                    true
+                }
+                else -> false
+            }
+        }
+
+    var focusRestored by remember { mutableStateOf(false) }
+    // Focus identity when this Home entry started; if the user has
+    // already moved while rows were still landing, a late restore
+    // must not yank focus back.
+    val entryFocusedKey = remember { state.focusedKey }
+    // Entry/restore, gated on entryEnabled: while the nav holds
+    // focus (tab just selected from the nav) or a modal is open,
+    // Home composes without stealing focus; the nav-exit key flips
+    // entryEnabled on and the exact previous element is restored.
+    // Cold start lands on hero Play, the loading fallback, or Retry.
+    LaunchedEffect(entryEnabled, state.rowsById.size, hero != null, state.error) {
+        if (!entryEnabled || focusRestored) return@LaunchedEffect
+        if (state.focusedKey != entryFocusedKey &&
+            state.focusedKey != "ui:loading" && state.focusedKey != "ui:retry"
+        ) {
+            focusRestored = true // user already moved; do not steal
+            return@LaunchedEffect
+        }
+        val key = state.focusedKey
+        when {
+            key == null || key == "ui:loading" -> {
+                if (hero != null) {
+                    focusRestored = true
+                    state.focusedKey = "hero|play"
+                    restoreFocus(entryFocus)
+                } else if (state.error != null && !state.loading) {
+                    restoreFocus(entryFocus) // Retry fallback
+                } else {
+                    restoreFocus(entryFocus) // loading fallback
+                }
+            }
+            key == "ui:retry" -> restoreFocus(entryFocus)
+            key.startsWith("hero|") -> {
+                if (hero != null) {
+                    focusRestored = true
+                    if (key != "hero|play") {
+                        runCatching { state.listState.scrollToItem(0) }
+                    }
+                    restoreFocus(entryFocus)
+                }
+            }
+            else -> {
+                val row = focusRows.firstOrNull {
+                    it.rowId == key.substringBefore('|')
+                }
+                if (row == null) {
+                    // Row still loading (placeholder) or gone. Wait
+                    // for it while loading; once loaded and absent,
+                    // fall back to hero Play instead of no focus.
+                    if (state.loaded || !state.loading) {
+                        focusRestored = true
+                        focusHeroTop()
+                    }
+                    return@LaunchedEffect
+                }
+                val itemIndex = when (key) {
+                    row.headerKey -> -1
+                    else -> row.keys.indexOf(key)
+                }
+                if (itemIndex < 0 && key != row.headerKey) {
+                    focusRestored = true
+                    focusHeroTop() // item gone (progress/config changed)
+                    return@LaunchedEffect
+                }
+                focusRestored = true
+                focusHomeKey(key, row.columnIndex, row.rowId, itemIndex)
+            }
+        }
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -1307,14 +1685,46 @@ private fun HomeScreen(
                 Text("Something went wrong", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
                 Text(state.error.orEmpty(), color = Muted, fontSize = 17.sp)
                 Spacer(Modifier.height(20.dp))
-                PlayerButton("Retry", accent) {
-                    state.rowsById.clear()
-                    state.loaded = false
-                    state.error = null
-                    state.reloadTick++
+                // Entry fallback in the error state: nav exit and
+                // cold start land here, boundary key returns to nav.
+                Box(
+                    Modifier.homeFallbackKeys()
+                        .homeEntryFocus("ui:retry")
+                        .onFocusChanged {
+                            if (it.hasFocus) state.focusedKey = "ui:retry"
+                        }
+                ) {
+                    PlayerButton("Retry", accent) {
+                        state.focusedKey = null
+                        state.rowsById.clear()
+                        state.loaded = false
+                        state.error = null
+                        state.reloadTick++
+                    }
                 }
             }
         } else {
+            // Overlay-nav insets: focused rows park clear of the
+            // Ambient pill / Neon strip above and the Regal dock
+            // below. Horizontal rows keep the plain pivot spec via
+            // HomeLazyRow, so their first card never demands an
+            // impossible sideways scroll.
+            val density = LocalDensity.current
+            val homeSpec = remember(preset, density) {
+                with(density) {
+                    TvInsetPivotSpec(
+                        startInsetPx = when (preset) {
+                            UiPreset.AMBIENT_GLASS -> 84.dp.toPx()
+                            UiPreset.NEON_ARCADE -> 70.dp.toPx()
+                            else -> 0f
+                        },
+                        endInsetPx = if (preset == UiPreset.REGAL_GOLD) {
+                            100.dp.toPx()
+                        } else 0f,
+                    )
+                }
+            }
+            CompositionLocalProvider(LocalBringIntoViewSpec provides homeSpec) {
             LazyColumn(
                 Modifier.fillMaxSize(),
                 state = state.listState,
@@ -1359,35 +1769,8 @@ private fun HomeScreen(
                                     .forEachIndexed { index, (focusKey, label) ->
                                         if (index > 0) Spacer(Modifier.width(12.dp))
                                         Box(
-                                            Modifier
-                                                .then(
-                                                    when {
-                                                        // Play is the Home content
-                                                        // entry (nav Down lands
-                                                        // here), so it always
-                                                        // carries entryFocus.
-                                                        focusKey == "hero|play" ->
-                                                            Modifier.focusRequester(entryFocus)
-                                                        state.focusedKey == focusKey ->
-                                                            Modifier.focusRequester(restoreCardFocus)
-                                                        else -> Modifier
-                                                    }
-                                                )
-                                                .onPreviewKeyEvent { event ->
-                                                    when {
-                                                        event.type != KeyEventType.KeyDown -> false
-                                                        event.key == Key.DirectionDown &&
-                                                            firstRowEntry != null -> {
-                                                            focusFirstRow()
-                                                            true
-                                                        }
-                                                        event.key == Key.DirectionUp -> {
-                                                            onFocusNav()
-                                                            true
-                                                        }
-                                                        else -> false
-                                                    }
-                                                }
+                                            Modifier.heroKeys(index)
+                                                .homeEntryFocus(focusKey)
                                                 .onFocusChanged {
                                                     if (it.hasFocus) {
                                                         state.focusedKey = focusKey
@@ -1410,7 +1793,23 @@ private fun HomeScreen(
                             }
                         }
                     } else if (state.loading) {
-                        Column(Modifier.width(layout.heroTextWidth)) {
+                        // Focusable entry fallback while loading: nav
+                        // exit lands here instead of nowhere, the
+                        // boundary key returns to the nav, and focus
+                        // moves to hero Play when the hero lands
+                        // (only while entry is enabled, so it never
+                        // steals from the nav).
+                        Column(
+                            Modifier.width(layout.heroTextWidth)
+                                .homeFallbackKeys()
+                                .homeEntryFocus("ui:loading")
+                                .onFocusChanged {
+                                    if (it.hasFocus) {
+                                        state.focusedKey = "ui:loading"
+                                    }
+                                }
+                                .focusable()
+                        ) {
                             Text("CLYPZO TV", color = accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(10.dp))
                             Text("Loading...", color = Muted, fontSize = 20.sp)
@@ -1424,20 +1823,17 @@ private fun HomeScreen(
                             Column {
                                 Text(row.title, color = Color.White, fontSize = layout.rowTitleSize, fontWeight = FontWeight.Bold)
                                 Spacer(Modifier.height(12.dp))
-                                LazyRow(userScrollEnabled = false, 
+                                HomeLazyRow(
                                     state = state.rowState(row.id),
                                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                                     contentPadding = PaddingValues(start = 8.dp, end = layout.pagePadding),
                                 ) {
-                                    items(progress, key = { it.type + ":" + it.id }) { p ->
+                                    itemsIndexed(progress, key = { _, it -> it.type + ":" + it.id }) { itemIndex, p ->
                                         val key = FocusKeys.homeContinue(row.id, p.type, p.id)
                                         ContinueCard(
                                             p, accent,
-                                            modifier = Modifier.rowUp(row.id).then(
-                                                if (key == state.focusedKey) {
-                                                    Modifier.focusRequester(restoreCardFocus)
-                                                } else Modifier
-                                            ),
+                                            modifier = Modifier.homeItemKeys(row.id, itemIndex)
+                                                .homeEntryFocus(key),
                                             onFocused = { state.focusedKey = key },
                                         ) {
                                             state.focusedKey = key
@@ -1453,20 +1849,17 @@ private fun HomeScreen(
                             Column {
                                 Text(row.title, color = Color.White, fontSize = layout.rowTitleSize, fontWeight = FontWeight.Bold)
                                 Spacer(Modifier.height(12.dp))
-                                LazyRow(userScrollEnabled = false, 
+                                HomeLazyRow(
                                     state = state.rowState(row.id),
                                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                                     contentPadding = PaddingValues(start = 8.dp, end = layout.pagePadding),
                                 ) {
-                                    items(config.enabledOtt, key = { it.name }) { ott ->
+                                    itemsIndexed(config.enabledOtt, key = { _, it -> it.name }) { itemIndex, ott ->
                                         val key = FocusKeys.homeOtt(row.id, ott.name)
                                         OttCard(
                                             ott, accent,
-                                            modifier = Modifier.rowUp(row.id).then(
-                                                if (key == state.focusedKey) {
-                                                    Modifier.focusRequester(restoreCardFocus)
-                                                } else Modifier
-                                            ),
+                                            modifier = Modifier.homeItemKeys(row.id, itemIndex)
+                                                .homeEntryFocus(key),
                                             onFocused = { state.focusedKey = key },
                                         ) {
                                             state.focusedKey = key
@@ -1494,7 +1887,7 @@ private fun HomeScreen(
                                     Column {
                                         Text(row.title, color = Color.White, fontSize = layout.rowTitleSize, fontWeight = FontWeight.Bold)
                                         Spacer(Modifier.height(12.dp))
-                                        LazyRow(userScrollEnabled = false, 
+                                        HomeLazyRow(
                                             state = state.rowState(row.id),
                                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                                             contentPadding = PaddingValues(start = 8.dp, end = layout.pagePadding),
@@ -1527,12 +1920,8 @@ private fun HomeScreen(
                                             )
                                             val headerKey = FocusKeys.homeSeeAllHeader(row.id)
                                             Box(
-                                                Modifier.rowUp(row.id)
-                                                    .then(
-                                                        if (state.focusedKey == headerKey) {
-                                                            Modifier.focusRequester(restoreCardFocus)
-                                                        } else Modifier
-                                                    )
+                                                Modifier.homeItemKeys(row.id, -1)
+                                                    .homeEntryFocus(headerKey)
                                                     .onFocusChanged {
                                                         if (it.hasFocus) {
                                                             state.focusedKey = headerKey
@@ -1546,20 +1935,17 @@ private fun HomeScreen(
                                             }
                                         }
                                         Spacer(Modifier.height(12.dp))
-                                        LazyRow(userScrollEnabled = false, 
+                                        HomeLazyRow(
                                             state = state.rowState(row.id),
                                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                                             contentPadding = PaddingValues(start = 8.dp, end = layout.pagePadding),
                                         ) {
-                                            items(data.items, key = { it.type + ":" + it.id }) { item ->
+                                            itemsIndexed(data.items, key = { _, it -> it.type + ":" + it.id }) { itemIndex, item ->
                                                 val key = FocusKeys.homePoster(row.id, item)
                                                 PosterCard(
                                                     item, accent,
-                                                    modifier = Modifier.rowUp(row.id).then(
-                                                        if (key == state.focusedKey) {
-                                                            Modifier.focusRequester(restoreCardFocus)
-                                                        } else Modifier
-                                                    ),
+                                                    modifier = Modifier.homeItemKeys(row.id, itemIndex)
+                                                        .homeEntryFocus(key),
                                                     onFocused = {
                                                         state.focusedKey = key
                                                         // Backdrop (and hero)
@@ -1583,11 +1969,8 @@ private fun HomeScreen(
                                                 val tileKey = FocusKeys.homeSeeAllTile(row.id)
                                                 SeeAllTile(
                                                     row.title, accent,
-                                                    modifier = Modifier.rowUp(row.id).then(
-                                                        if (tileKey == state.focusedKey) {
-                                                            Modifier.focusRequester(restoreCardFocus)
-                                                        } else Modifier
-                                                    ),
+                                                    modifier = Modifier.homeItemKeys(row.id, data.items.size)
+                                                        .homeEntryFocus(tileKey),
                                                     onFocused = { state.focusedKey = tileKey },
                                                 ) {
                                                     state.focusedKey = tileKey
@@ -1603,7 +1986,28 @@ private fun HomeScreen(
                     }
                 }
             }
+            }
         }
+    }
+}
+
+/** Home row: plain pivot spec horizontally (see HomeScreen insets). */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun HomeLazyRow(
+    state: LazyListState,
+    horizontalArrangement: Arrangement.Horizontal,
+    contentPadding: PaddingValues,
+    content: LazyListScope.() -> Unit,
+) {
+    CompositionLocalProvider(LocalBringIntoViewSpec provides TvPivotSpec) {
+        LazyRow(
+            userScrollEnabled = false,
+            state = state,
+            horizontalArrangement = horizontalArrangement,
+            contentPadding = contentPadding,
+            content = content,
+        )
     }
 }
 
@@ -1988,11 +2392,13 @@ private fun ContinueCard(
 /**
  * Title detail. Keyed by title id at the call site, with season /
  * scroll / focus hoisted in [state] (per title, in the BrowseCache).
- * Every entry (first open and player Back alike) starts at the top
- * with focus on Play and NO scrolling: the retained list position is
- * reset before focus is requested, and the header is compact enough
- * that Play is already on screen, so focus never drags the page.
- * Scrolling happens only when the user browses down with the D-pad.
+ * First entry starts at the top with focus on Play and NO scrolling.
+ * Later entries restore the exact element left from: player Back ->
+ * the launched episode, related Back -> the clicked related card,
+ * modal dismiss -> whatever held focus. Play Down moves explicitly
+ * to the first section row (season chips / episodes / cast /
+ * related), and section rows move Up/Down explicitly at the same
+ * index, so geometry never skips a row or lands on a header.
  *
  * Episode durations: the API duration wins; blank ones are probed
  * from the episode's m3u8 playlist (EXTINF sum) for the VISIBLE
@@ -2000,6 +2406,13 @@ private fun ContinueCard(
  * BrowseCache. Cards show "…" while probing and update one by one
  * as each probe lands.
  */
+/** One focusable Detail section row: ordered focus keys + column item. */
+private data class DetailSectionFocus(
+    val id: String,
+    val columnIndex: Int,
+    val keys: List<String>,
+)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DetailScreen(
@@ -2008,6 +2421,7 @@ private fun DetailScreen(
     store: Store,
     state: DetailBrowseState,
     browse: BrowseCache,
+    entryEnabled: Boolean,
     onPlay: (Episode?) -> Unit,
     onOpenRelated: (ContentSummary) -> Unit,
     onBack: () -> Unit,
@@ -2067,21 +2481,173 @@ private fun DetailScreen(
         }
     }
 
+    val scope = rememberCoroutineScope()
     val restoreRequester = remember { FocusRequester() }
-    // Entry always lands on Play at the very top, with no scroll: reset
-    // the retained list position first, then request focus. (Restoring
-    // the launched episode scrolled the page on its own -- removed.)
-    val restoreTarget = "play"
-    LaunchedEffect(Unit) {
-        state.entered = true
-        state.focusedKey = "play"
-        if (state.listState.firstVisibleItemIndex != 0 ||
-            state.listState.firstVisibleItemScrollOffset != 0
-        ) {
-            state.listState.scrollToItem(0)
+
+    // Focusable sections below the header, in page order. Season
+    // chips and episodes share one LazyColumn item; cast and related
+    // are their own items. Column indices follow that layout.
+    val sections: List<DetailSectionFocus> = buildList {
+        var column = 1 // header item sits at 0
+        if (!detail.isMovie && detail.episodes.isNotEmpty()) {
+            if (detail.seasons.size > 1) {
+                add(DetailSectionFocus(
+                    "seasons", column,
+                    detail.seasons.map { FocusKeys.detailSeason(it) },
+                ))
+            }
+            add(DetailSectionFocus(
+                "episodes", column,
+                visibleEpisodes.map {
+                    FocusKeys.detailEpisode(it.season, it.number)
+                },
+            ))
+            column++
         }
-        restoreFocus(restoreRequester)
+        if (detail.cast.isNotEmpty()) {
+            add(DetailSectionFocus(
+                "cast", column,
+                detail.cast.take(16).mapIndexed { index, member ->
+                    FocusKeys.detailCast(index, member.name)
+                },
+            ))
+            column++
+        }
+        if (detail.related.isNotEmpty()) {
+            add(DetailSectionFocus(
+                "related", column,
+                detail.related.map { FocusKeys.detailRelated(it) },
+            ))
+        }
     }
+    val validKeys = setOf(
+        FocusKeys.DETAIL_PLAY, FocusKeys.DETAIL_BACK, FocusKeys.DETAIL_MY_LIST,
+    ) + sections.flatMap { it.keys }
+    // First entry: Play at the top. Later entries: the exact element
+    // left from, validated against what still exists.
+    val restoreTarget = if (!state.entered) {
+        FocusKeys.DETAIL_PLAY
+    } else {
+        state.focusedKey?.takeIf { it in validKeys } ?: FocusKeys.DETAIL_PLAY
+    }
+
+    fun Modifier.detailRestoreFocus(key: String): Modifier =
+        if (restoreTarget == key) {
+            Modifier.focusRequester(restoreRequester)
+        } else Modifier
+
+    /** Move focus to [key] by identity, scrolling it into composition. */
+    fun focusDetailKey(key: String) {
+        scope.launch {
+            state.focusedKey = key
+            val section = sections.firstOrNull { key in it.keys }
+            if (section == null) {
+                // Header element: back to the very top.
+                if (state.listState.firstVisibleItemIndex != 0) {
+                    runCatching { state.listState.scrollToItem(0) }
+                }
+            } else {
+                if (state.listState.layoutInfo.visibleItemsInfo
+                        .none { it.index == section.columnIndex }
+                ) {
+                    runCatching { state.listState.scrollToItem(section.columnIndex) }
+                }
+                val rowState = when (section.id) {
+                    "seasons" -> state.seasonRowState
+                    "episodes" -> state.episodeRowState(season)
+                    "cast" -> state.castState
+                    else -> state.relatedState
+                }
+                val itemIndex = section.keys.indexOf(key)
+                if (itemIndex >= 0 && rowState.layoutInfo.visibleItemsInfo
+                        .none { it.index == itemIndex }
+                ) {
+                    runCatching { rowState.scrollToItem(itemIndex) }
+                }
+            }
+            restoreFocus(restoreRequester)
+        }
+    }
+
+    // Entry / modal-dismiss restore. entryEnabled drops while the
+    // loading scrim or error card covers the page; when it flips
+    // back, the exact focused element is restored.
+    LaunchedEffect(entryEnabled) {
+        if (!entryEnabled) return@LaunchedEffect
+        if (!state.entered) {
+            state.entered = true
+            state.focusedKey = FocusKeys.DETAIL_PLAY
+            if (state.listState.firstVisibleItemIndex != 0 ||
+                state.listState.firstVisibleItemScrollOffset != 0
+            ) {
+                state.listState.scrollToItem(0)
+            }
+            restoreFocus(restoreRequester)
+        } else {
+            focusDetailKey(restoreTarget)
+        }
+    }
+
+    /** Section row keys: explicit Up/Down, dead-end Left/Right edges. */
+    fun Modifier.detailSectionKeys(sectionId: String, itemIndex: Int): Modifier =
+        onPreviewKeyEvent { event ->
+            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            val pos = sections.indexOfFirst { it.id == sectionId }
+            if (pos < 0) return@onPreviewKeyEvent false
+            val section = sections[pos]
+            when (event.key) {
+                Key.DirectionUp -> {
+                    if (pos > 0) {
+                        val prev = sections[pos - 1]
+                        focusDetailKey(
+                            prev.keys[itemIndex.coerceIn(0, prev.keys.lastIndex)]
+                        )
+                    } else {
+                        focusDetailKey(FocusKeys.DETAIL_PLAY)
+                    }
+                    true
+                }
+                Key.DirectionDown -> {
+                    if (pos < sections.lastIndex) {
+                        val next = sections[pos + 1]
+                        focusDetailKey(
+                            next.keys[itemIndex.coerceIn(0, next.keys.lastIndex)]
+                        )
+                    }
+                    true // last section: dead end, consumed
+                }
+                Key.DirectionLeft -> itemIndex == 0
+                Key.DirectionRight -> itemIndex >= section.keys.lastIndex
+                else -> false
+            }
+        }
+
+    /** Play / My List keys: Down to the first section, Up to Back. */
+    fun Modifier.detailHeaderKeys(isPlay: Boolean): Modifier =
+        onPreviewKeyEvent { event ->
+            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            when (event.key) {
+                Key.DirectionDown -> {
+                    val first = sections.firstOrNull()
+                    if (first != null) {
+                        // Season chips: land on the selected season;
+                        // every other first row: its first item.
+                        val index = if (first.id == "seasons") {
+                            detail.seasons.indexOf(season).coerceAtLeast(0)
+                        } else 0
+                        focusDetailKey(first.keys[index])
+                    }
+                    true
+                }
+                Key.DirectionUp -> {
+                    focusDetailKey(FocusKeys.DETAIL_BACK)
+                    true
+                }
+                Key.DirectionLeft -> isPlay
+                Key.DirectionRight -> !isPlay
+                else -> false
+            }
+        }
 
     Box(Modifier.fillMaxSize()) {
         AsyncImage(
@@ -2108,13 +2674,24 @@ private fun DetailScreen(
                 Column(Modifier.width(layout.detailTextWidth)) {
                     Box(
                         Modifier
-                            .then(
-                                if (restoreTarget == "back") {
-                                    Modifier.focusRequester(restoreRequester)
-                                } else Modifier
-                            )
+                            .onPreviewKeyEvent { event ->
+                                if (event.type != KeyEventType.KeyDown) {
+                                    false
+                                } else when (event.key) {
+                                    Key.DirectionDown -> {
+                                        focusDetailKey(FocusKeys.DETAIL_PLAY)
+                                        true
+                                    }
+                                    Key.DirectionUp, Key.DirectionLeft,
+                                    Key.DirectionRight -> true // dead ends
+                                    else -> false
+                                }
+                            }
+                            .detailRestoreFocus(FocusKeys.DETAIL_BACK)
                             .onFocusChanged {
-                                if (it.hasFocus) state.focusedKey = "back"
+                                if (it.hasFocus) {
+                                    state.focusedKey = FocusKeys.DETAIL_BACK
+                                }
                             }
                     ) {
                         PlayerButton("Back", accent) { onBack() }
@@ -2157,14 +2734,12 @@ private fun DetailScreen(
                     Spacer(Modifier.height(14.dp))
                     Row {
                         Box(
-                            Modifier
-                                .then(
-                                    if (restoreTarget == "play") {
-                                        Modifier.focusRequester(restoreRequester)
-                                    } else Modifier
-                                )
+                            Modifier.detailHeaderKeys(isPlay = true)
+                                .detailRestoreFocus(FocusKeys.DETAIL_PLAY)
                                 .onFocusChanged {
-                                    if (it.hasFocus) state.focusedKey = "play"
+                                    if (it.hasFocus) {
+                                        state.focusedKey = FocusKeys.DETAIL_PLAY
+                                    }
                                 }
                         ) {
                             PlayerButton(
@@ -2175,23 +2750,22 @@ private fun DetailScreen(
                                 },
                                 accent,
                             ) {
-                                state.focusedKey = "play"
+                                state.focusedKey = FocusKeys.DETAIL_PLAY
                                 onPlay(detail.defaultEpisode)
                             }
                         }
                         Spacer(Modifier.width(12.dp))
                         Box(
-                            Modifier
-                                .then(
-                                    if (restoreTarget == "mylist") {
-                                        Modifier.focusRequester(restoreRequester)
-                                    } else Modifier
-                                )
+                            Modifier.detailHeaderKeys(isPlay = false)
+                                .detailRestoreFocus(FocusKeys.DETAIL_MY_LIST)
                                 .onFocusChanged {
-                                    if (it.hasFocus) state.focusedKey = "mylist"
+                                    if (it.hasFocus) {
+                                        state.focusedKey = FocusKeys.DETAIL_MY_LIST
+                                    }
                                 }
                         ) {
                             PlayerButton(if (inList) "In My List" else "Add to My List", accent) {
+                                state.focusedKey = FocusKeys.DETAIL_MY_LIST
                                 inList = store.toggleWatchlist(summary)
                             }
                         }
@@ -2207,15 +2781,11 @@ private fun DetailScreen(
                                 state = state.seasonRowState,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                items(detail.seasons, key = { it }) { s ->
-                                    val chipKey = "season:$s"
+                                itemsIndexed(detail.seasons, key = { _, it -> it }) { itemIndex, s ->
+                                    val chipKey = FocusKeys.detailSeason(s)
                                     Box(
-                                        Modifier
-                                            .then(
-                                                if (restoreTarget == chipKey) {
-                                                    Modifier.focusRequester(restoreRequester)
-                                                } else Modifier
-                                            )
+                                        Modifier.detailSectionKeys("seasons", itemIndex)
+                                            .detailRestoreFocus(chipKey)
                                             .onFocusChanged {
                                                 if (it.hasFocus) state.focusedKey = chipKey
                                             }
@@ -2223,6 +2793,7 @@ private fun DetailScreen(
                                         PlayerButton("Season $s", accent, selected = season == s) {
                                             season = s
                                             state.season = s
+                                            state.focusedKey = chipKey
                                         }
                                     }
                                 }
@@ -2237,11 +2808,12 @@ private fun DetailScreen(
                             state = state.episodeRowState(season),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            items(
+                            itemsIndexed(
                                 visibleEpisodes,
-                                key = { "${it.season}:${it.number}" },
-                            ) { ep ->
-                                val episodeKey = "episode:${ep.season}:${ep.number}"
+                                key = { _, it -> "${it.season}:${it.number}" },
+                            ) { itemIndex, ep ->
+                                val episodeKey =
+                                    FocusKeys.detailEpisode(ep.season, ep.number)
                                 val durationText = when {
                                     ep.duration.isNotBlank() -> ep.duration
                                     browse.durationByUrl[ep.m3u8Url] != null ->
@@ -2253,11 +2825,9 @@ private fun DetailScreen(
                                 EpisodeButton(
                                     ep, summary.title, accent,
                                     durationText = durationText,
-                                    modifier = Modifier.then(
-                                        if (restoreTarget == episodeKey) {
-                                            Modifier.focusRequester(restoreRequester)
-                                        } else Modifier
-                                    ),
+                                    modifier = Modifier
+                                        .detailSectionKeys("episodes", itemIndex)
+                                        .detailRestoreFocus(episodeKey),
                                     onFocused = { state.focusedKey = episodeKey },
                                 ) {
                                     state.focusedKey = episodeKey
@@ -2276,24 +2846,46 @@ private fun DetailScreen(
                         Text("Cast", color = Color.White, fontSize = layout.rowTitleSize, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(12.dp))
                         CompositionLocalProvider(LocalBringIntoViewSpec provides TvPivotSpec) {
-                        LazyRow(userScrollEnabled = false, horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                            items(detail.cast.take(16)) { member ->
+                        LazyRow(
+                            userScrollEnabled = false,
+                            state = state.castState,
+                            horizontalArrangement = Arrangement.spacedBy(18.dp),
+                        ) {
+                            itemsIndexed(
+                                detail.cast.take(16),
+                                key = { index, member -> "$index:${member.name}" },
+                            ) { itemIndex, member ->
                                 // Focusable so D-pad Down can reach the
                                 // Cast row (it was display-only and
-                                // focus jumped over it).
-                                var castFocused by remember(member.name) { mutableStateOf(false) }
+                                // focus jumped over it). OK is harmless:
+                                // it flashes the avatar/name as feedback
+                                // and focus stays on the cast member.
+                                val castKey = FocusKeys.detailCast(itemIndex, member.name)
+                                var castFocused by remember(castKey) { mutableStateOf(false) }
+                                var castPressed by remember(castKey) { mutableStateOf(false) }
+                                LaunchedEffect(castPressed) {
+                                    if (castPressed) {
+                                        delay(400)
+                                        castPressed = false
+                                    }
+                                }
                                 val castScale by animateFloatAsState(
                                     if (castFocused) 1.06f else 1f,
                                     TvMotion.focusSpring(), label = "castScale",
                                 )
                                 Column(
                                     Modifier.width(110.dp)
+                                        .detailSectionKeys("cast", itemIndex)
+                                        .detailRestoreFocus(castKey)
                                         .graphicsLayer(scaleX = castScale, scaleY = castScale)
                                         .onFocusChanged {
                                             castFocused = it.isFocused
-                                            if (it.isFocused) state.focusedKey = "cast:${member.name}"
+                                            if (it.isFocused) state.focusedKey = castKey
                                         }
-                                        .focusable()
+                                        .tvClickable {
+                                            state.focusedKey = castKey
+                                            castPressed = true
+                                        }
                                         .padding(4.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                 ) {
@@ -2301,7 +2893,7 @@ private fun DetailScreen(
                                         member.avatar, contentDescription = member.name,
                                         modifier = Modifier.size(86.dp)
                                             .clip(RoundedCornerShape(presetCorner(43.dp)))
-                                            .background(Panel)
+                                            .background(if (castPressed) accent else Panel)
                                             .border(
                                                 if (castFocused) 3.dp else 0.dp,
                                                 if (castFocused) accent else Color.Transparent,
@@ -2310,7 +2902,7 @@ private fun DetailScreen(
                                         contentScale = ContentScale.Crop,
                                     )
                                     Spacer(Modifier.height(8.dp))
-                                    Text(member.name, color = if (castFocused) accent else Color.White, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text(member.name, color = if (castFocused || castPressed) accent else Color.White, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                     if (member.character.isNotBlank()) {
                                         Text(member.character, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
@@ -2331,15 +2923,13 @@ private fun DetailScreen(
                             state = state.relatedState,
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
-                            items(detail.related, key = { it.cardKey() }) { item ->
-                                val relatedKey = "related:${item.cardKey()}"
+                            itemsIndexed(detail.related, key = { _, it -> it.cardKey() }) { itemIndex, item ->
+                                val relatedKey = FocusKeys.detailRelated(item)
                                 PosterCard(
                                     item, accent,
-                                    modifier = Modifier.then(
-                                        if (restoreTarget == relatedKey) {
-                                            Modifier.focusRequester(restoreRequester)
-                                        } else Modifier
-                                    ),
+                                    modifier = Modifier
+                                        .detailSectionKeys("related", itemIndex)
+                                        .detailRestoreFocus(relatedKey),
                                     onFocused = { state.focusedKey = relatedKey },
                                 ) {
                                     state.focusedKey = relatedKey

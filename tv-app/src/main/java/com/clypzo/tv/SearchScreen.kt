@@ -3,12 +3,10 @@ package com.clypzo.tv
 import android.view.KeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -22,12 +20,20 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
 @Composable
-fun TvSearchScreen(accent: Color, state: SearchBrowseState, entryFocus: FocusRequester, onOpen: (ContentSummary) -> Unit) {
+fun TvSearchScreen(
+    accent: Color,
+    state: SearchBrowseState,
+    entryFocus: FocusRequester,
+    onOpen: (ContentSummary) -> Unit,
+    entryFocusEnabled: Boolean = true,
+    onFocusNav: () -> Unit = {},
+) {
     // State is hoisted to the app root: Back from Detail returns to the
     // same query, filter, results and scroll with no refetch.
     var query by state::query
@@ -102,26 +108,65 @@ fun TvSearchScreen(accent: Color, state: SearchBrowseState, entryFocus: FocusReq
     // Filter button and on-screen keys by identity. Once per entry.
     val restoreFocusRequester = remember { FocusRequester() }
     val filterButtonFocus = entryFocus
+    val navStyle = UiPresetState.config.navStyle
     var focusRestored by remember { mutableStateOf(false) }
-    // First visit: land on the on-screen keyboard, not the nav pill.
-    LaunchedEffect(Unit) {
-        if (state.focusedKey == null) restoreFocus(restoreFocusRequester)
-    }
-    LaunchedEffect(visible.isNotEmpty()) {
-        if (focusRestored || state.panelOpen) return@LaunchedEffect
-        val key = state.focusedKey ?: return@LaunchedEffect
-        focusRestored = true
+    LaunchedEffect(visible.isNotEmpty(), entryFocusEnabled, searching) {
+        // Nav owns focus: restore previous focus once the user
+        // deliberately moves into the content.
+        if (!entryFocusEnabled || focusRestored || state.panelOpen) {
+            return@LaunchedEffect
+        }
+        val key = state.focusedKey
+        if (key == null) {
+            // First visit: land on the on-screen keyboard ('A'),
+            // not the nav pill -- same landing every entry.
+            focusRestored = true
+            restoreFocus(restoreFocusRequester)
+            return@LaunchedEffect
+        }
         when {
-            key == FocusKeys.ui("filter") -> restoreFocus(filterButtonFocus)
+            key == FocusKeys.ui("filter") -> {
+                focusRestored = true
+                restoreFocus(filterButtonFocus)
+            }
             key.startsWith("card:") -> {
                 val index = visible.indexOfFirst { FocusKeys.card(it) == key }
-                if (index >= 0) {
-                    restoreGridFocus(state.gridState, index, restoreFocusRequester)
-                } else if (visible.isEmpty()) {
-                    focusRestored = false // results not back yet
+                when {
+                    index >= 0 -> {
+                        focusRestored = true
+                        restoreGridFocus(state.gridState, index, restoreFocusRequester)
+                    }
+                    searching -> Unit // results not back yet
+                    else -> {
+                        // Results changed under us (query/filter):
+                        // fall back to the keyboard, never strand.
+                        focusRestored = true
+                        state.focusedKey = FocusKeys.ui("key:A")
+                        restoreFocus(restoreFocusRequester)
+                    }
                 }
             }
-            else -> restoreFocus(restoreFocusRequester) // an on-screen key
+            else -> {
+                focusRestored = true
+                if (!restoreFocus(restoreFocusRequester)) {
+                    state.focusedKey = FocusKeys.ui("key:A")
+                    restoreFocus(restoreFocusRequester)
+                }
+            }
+        }
+    }
+    // Typing (physical keyboard) can remove the focused result card
+    // from under the user; fall back to the keyboard deterministically.
+    LaunchedEffect(visible) {
+        if (!entryFocusEnabled || !focusRestored || state.panelOpen || searching) {
+            return@LaunchedEffect
+        }
+        val key = state.focusedKey ?: return@LaunchedEffect
+        if (key.startsWith("card:") &&
+            visible.none { FocusKeys.card(it) == key }
+        ) {
+            state.focusedKey = FocusKeys.ui("key:A")
+            restoreFocus(restoreFocusRequester)
         }
     }
     var panelWasOpen by remember { mutableStateOf(false) }
@@ -130,8 +175,11 @@ fun TvSearchScreen(accent: Color, state: SearchBrowseState, entryFocus: FocusReq
             panelWasOpen = true
         } else if (panelWasOpen) {
             panelWasOpen = false
-            delay(60)
-            restoreFocus(filterButtonFocus)
+            if (entryFocusEnabled) {
+                focusRestored = true
+                delay(60)
+                restoreFocus(filterButtonFocus)
+            }
         }
     }
 
@@ -139,8 +187,16 @@ fun TvSearchScreen(accent: Color, state: SearchBrowseState, entryFocus: FocusReq
     var backdropItem by remember { mutableStateOf<ContentSummary?>(null) }
     Box(Modifier.fillMaxSize()) {
     TvFocusBackdrop(backdropItem)
-    Row(
+    BoxWithConstraints(
         Modifier.fillMaxSize().padding(start = layout.pagePadding, end = layout.pagePadding, top = layout.pagePadding + layout.topInset, bottom = layout.pagePadding + layout.bottomInset)
+    ) {
+    // Six keyboard rows must fit beside the title/query inside the
+    // inset-reduced height (Regal bottom dock, Ambient top pill):
+    // shrink keys/spacers instead of clipping the bottom row.
+    val keyHeight = ((maxHeight - 150.dp) / 6).coerceIn(36.dp, 52.dp)
+    val compactKeyboard = keyHeight < 48.dp
+    Row(
+        Modifier.fillMaxSize()
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 val native = event.nativeKeyEvent
@@ -158,12 +214,16 @@ fun TvSearchScreen(accent: Color, state: SearchBrowseState, entryFocus: FocusReq
                 }
             }
     ) {
-        Column(Modifier.width((layout.posterWidth * 2.8f).coerceIn(340.dp, 470.dp))) {
+        // Keys flex to this column (weight), so the keyboard never
+        // overflows its column on small/Regal layouts the way the
+        // old fixed 52dp keys (412dp row) did.
+        Column(Modifier.width((layout.posterWidth * 2.7f).coerceIn(308.dp, 432.dp))) {
             Text("Search", color = Color.White, fontSize = layout.titleSize, fontWeight = FontWeight.Black)
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(if (compactKeyboard) 10.dp else 18.dp))
             Box(
                 Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(presetCorner(14.dp)))
-                    .border(2.dp, accent, RoundedCornerShape(presetCorner(14.dp))).padding(18.dp),
+                    .border(2.dp, accent, RoundedCornerShape(presetCorner(14.dp)))
+                    .padding(if (compactKeyboard) 12.dp else 18.dp),
             ) {
                 Text(
                     query.ifBlank { "Type a title..." },
@@ -171,36 +231,61 @@ fun TvSearchScreen(accent: Color, state: SearchBrowseState, entryFocus: FocusReq
                     fontSize = 22.sp,
                 )
             }
-            Spacer(Modifier.height(20.dp))
-            listOf("ABCDEFG", "HIJKLMN", "OPQRSTU", "VWXYZ12", "3456789").forEach { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    row.forEach { ch ->
-                        val keyId = FocusKeys.ui("key:$ch")
-                        SearchKey(
-                            ch.toString(), accent,
-                            modifier = if (state.focusedKey == keyId ||
-                                (state.focusedKey == null && ch == 'A')
-                            ) {
-                                Modifier.focusRequester(restoreFocusRequester)
-                            } else Modifier,
-                            onFocused = { state.focusedKey = keyId },
-                        ) { query += ch }
+            Spacer(Modifier.height(if (compactKeyboard) 12.dp else 20.dp))
+            listOf("ABCDEFG", "HIJKLMN", "OPQRSTU", "VWXYZ12", "3456789")
+                .forEachIndexed { rowIndex, row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEachIndexed { colIndex, ch ->
+                            val keyId = FocusKeys.ui("key:$ch")
+                            SearchKey(
+                                ch.toString(), accent,
+                                height = keyHeight,
+                                modifier = Modifier.weight(1f)
+                                    .tvContentEdge(
+                                        navStyle, onFocusNav,
+                                        // Top row Up to top nav; first
+                                        // column Left to a left rail.
+                                        // Right always goes to results.
+                                        top = rowIndex == 0,
+                                        left = colIndex == 0,
+                                    )
+                                    .then(
+                                        if (state.focusedKey == keyId ||
+                                            (state.focusedKey == null && ch == 'A')
+                                        ) {
+                                            Modifier.focusRequester(restoreFocusRequester)
+                                        } else Modifier
+                                    ),
+                                onFocused = { state.focusedKey = keyId },
+                            ) { query += ch }
+                        }
                     }
+                    Spacer(Modifier.height(if (compactKeyboard) 6.dp else 8.dp))
                 }
-                Spacer(Modifier.height(8.dp))
-            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(
-                    Triple("Space", true) { query += " " },
-                    Triple("Delete", true) { query = query.dropLast(1) },
-                    Triple("Clear", true) { query = "" },
-                ).forEach { (label, wide, action) ->
+                    "Space" to { query += " " },
+                    "Delete" to { query = query.dropLast(1) },
+                    "Clear" to { query = "" },
+                ).forEachIndexed { colIndex, (label, action) ->
                     val keyId = FocusKeys.ui("key:$label")
                     SearchKey(
-                        label, accent, wide = wide,
-                        modifier = if (state.focusedKey == keyId) {
-                            Modifier.focusRequester(restoreFocusRequester)
-                        } else Modifier,
+                        label, accent,
+                        height = keyHeight,
+                        modifier = Modifier.weight(1f)
+                            .tvContentEdge(
+                                navStyle, onFocusNav,
+                                // Bottom row Down to the bottom dock:
+                                // the deterministic dock path when
+                                // there are no results.
+                                bottom = true,
+                                left = colIndex == 0,
+                            )
+                            .then(
+                                if (state.focusedKey == keyId) {
+                                    Modifier.focusRequester(restoreFocusRequester)
+                                } else Modifier
+                            ),
                         onFocused = { state.focusedKey = keyId },
                     ) { action() }
                 }
@@ -216,6 +301,9 @@ fun TvSearchScreen(accent: Color, state: SearchBrowseState, entryFocus: FocusReq
                 )
                 Box(
                     Modifier.focusRequester(filterButtonFocus)
+                        .tvContentEdge(
+                            navStyle, onFocusNav, top = true, right = true,
+                        )
                         .onFocusChanged {
                             if (it.hasFocus) state.focusedKey = FocusKeys.ui("filter")
                         }
@@ -244,14 +332,25 @@ fun TvSearchScreen(accent: Color, state: SearchBrowseState, entryFocus: FocusReq
                 state = state.gridState,
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalArrangement = Arrangement.spacedBy(22.dp),
-                contentPadding = PaddingValues(bottom = layout.pagePadding + layout.bottomInset),
+                // The outer Row already reserves pagePadding +
+                // bottomInset (Regal dock); repeating it here only
+                // added a dead scroll tail.
+                contentPadding = PaddingValues(bottom = layout.pagePadding),
             ) {
-                gridItems(visible, key = { it.type + ":" + it.id }) { item ->
+                gridItemsIndexed(visible, key = { _, it -> it.type + ":" + it.id }) { index, item ->
                     val key = FocusKeys.card(item)
+                    val columns = layout.searchColumns
                     PosterCard(
                         item, accent,
                         fillWidth = true,
-                        modifier = Modifier.then(
+                        modifier = Modifier
+                            .tvContentEdge(
+                                navStyle, onFocusNav,
+                                bottom = index >= visible.size - columns,
+                                right = index % columns == columns - 1 ||
+                                    index == visible.lastIndex,
+                            )
+                            .then(
                             if (key == state.focusedKey) {
                                 Modifier.focusRequester(restoreFocusRequester)
                             } else Modifier
@@ -261,6 +360,7 @@ fun TvSearchScreen(accent: Color, state: SearchBrowseState, entryFocus: FocusReq
                 }
             }
         }
+    }
     }
     if (state.panelOpen) {
         FilterPanel(
@@ -278,6 +378,7 @@ fun TvSearchScreen(accent: Color, state: SearchBrowseState, entryFocus: FocusReq
                 { type = "All"; genre = "All" }
             } else null,
             onClose = { state.panelOpen = false },
+            entryFocusEnabled = entryFocusEnabled,
         )
     }
     }
@@ -287,14 +388,14 @@ fun TvSearchScreen(accent: Color, state: SearchBrowseState, entryFocus: FocusReq
 private fun SearchKey(
     label: String,
     accent: Color,
-    wide: Boolean = false,
+    height: Dp = 52.dp,
     modifier: Modifier = Modifier,
     onFocused: () -> Unit = {},
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
     Box(
-        modifier.width(if (wide) 132.dp else 52.dp).height(52.dp)
+        modifier.height(height)
             .background(if (focused) accent else Panel, RoundedCornerShape(presetCorner(10.dp)))
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
             .tvClickable { onClick() },

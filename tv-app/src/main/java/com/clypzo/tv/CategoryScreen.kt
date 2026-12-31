@@ -5,13 +5,13 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items as gridItems
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -46,8 +46,16 @@ internal fun FilterChipRow(
     if (options.size <= 1) return
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(label, color = Muted, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(92.dp))
-        LazyRow(userScrollEnabled = false, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-            items(options, key = { it }) { option ->
+        // Plain scrolling Row, not LazyRow: a lazy row only composes
+        // the visible chips, so D-pad Right dead-ended at the last
+        // composed chip and later options (genres, years) were
+        // unreachable. Every chip is composed here and focus
+        // bring-into-view scrolls the row.
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+        ) {
+            options.forEach { option ->
                 PlayerButton(option, accent, selected = option == selected) { onSelect(option) }
             }
         }
@@ -66,15 +74,24 @@ internal fun FilterPanel(
     accent: Color,
     onClear: (() -> Unit)?,
     onClose: () -> Unit,
+    // False while the nav owns focus (e.g. returning to a tab whose
+    // panel was left open): the panel must not recapture focus until
+    // the user deliberately moves into the content / opens it.
+    entryFocusEnabled: Boolean = true,
 ) {
     val doneFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        delay(60)
-        runCatching { doneFocus.requestFocus() }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(entryFocusEnabled) {
+        if (entryFocusEnabled) {
+            delay(60)
+            restoreFocus(doneFocus)
+        }
     }
-    BackHandler { onClose() }
+    BackHandler(enabled = entryFocusEnabled) { onClose() }
     var panelVisible by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { panelVisible = true }
+    // Scrim is a plain background only: never clickable/focusable,
+    // so there is no invisible focus target behind the panel.
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f))) {
         AnimatedVisibility(
             visible = panelVisible,
@@ -83,22 +100,34 @@ internal fun FilterPanel(
         ) {
         Column(
             Modifier.align(Alignment.CenterEnd).fillMaxHeight().widthIn(min = 480.dp, max = 620.dp).fillMaxWidth(0.62f)
+                // Modal: no D-pad direction may leave the panel for
+                // the page/nav underneath.
+                .tvModalFocusTrap()
                 .background(Color(0xFF101318), RoundedCornerShape(topStart = presetCorner(24.dp), bottomStart = presetCorner(24.dp)))
                 .padding(32.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Filter", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Black, modifier = Modifier.weight(1f))
                 if (onClear != null) {
-                    PlayerButton("Clear All", accent) { onClear() }
+                    PlayerButton("Clear All", accent) {
+                        onClear()
+                        // Clearing usually removes this button (no
+                        // active filters left); land on Done instead
+                        // of dropping focus to nowhere.
+                        scope.launch { restoreFocus(doneFocus) }
+                    }
                     Spacer(Modifier.width(10.dp))
                 }
-                Box(Modifier.focusRequester(doneFocus)) {
-                    PlayerButton("Done", accent) { onClose() }
-                }
+                PlayerButton("Done", accent, focusRequester = doneFocus) { onClose() }
             }
             Spacer(Modifier.height(20.dp))
-            LazyColumn(Modifier.weight(1f), userScrollEnabled = false) {
-                items(groups, key = { it.label }) { group ->
+            // Scrolling Column (not LazyColumn) so every group is
+            // composed and D-pad reachable on short screens.
+            Column(
+                Modifier.weight(1f)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                groups.forEach { group ->
                     FilterChipRow(group.label, group.options, group.selected, accent, group.onSelect)
                 }
             }
@@ -159,6 +188,8 @@ fun CategoryScreen(
     entryFocus: FocusRequester,
     fixedSection: SectionConfig? = null,
     onBack: (() -> Unit)? = null,
+    entryFocusEnabled: Boolean = true,
+    onFocusNav: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val effectiveSections = if (fixedSection != null) listOf(fixedSection) else sections
@@ -216,14 +247,23 @@ fun CategoryScreen(
     // header), so entryFocus doubles as its requester.
     val filterButtonFocus = entryFocus
     val restoreCardFocus = remember { FocusRequester() }
+    val emptyStateFocus = remember { FocusRequester() }
+    val navStyle = UiPresetState.config.navStyle
+    var focusRestored by remember { mutableStateOf(false) }
     var panelWasOpen by remember { mutableStateOf(false) }
     LaunchedEffect(state.panelOpen) {
         if (state.panelOpen) {
             panelWasOpen = true
         } else if (panelWasOpen) {
             panelWasOpen = false
-            delay(60)
-            restoreFocus(filterButtonFocus)
+            // Only recapture when content owns focus; if the panel
+            // was left open across a tab switch and the nav is
+            // focused, closing it must not steal focus.
+            if (entryFocusEnabled) {
+                focusRestored = true
+                delay(60)
+                restoreFocus(filterButtonFocus)
+            }
         }
     }
     // Restore focus to whatever the user left from (Back from Detail):
@@ -231,32 +271,70 @@ fun CategoryScreen(
     // the Filter button. Runs once per entry, as soon as items exist
     // (a seed counts); the focused card keeps focus by key when the
     // full catalog replaces the seed underneath it.
-    var focusRestored by remember { mutableStateOf(false) }
-    val entryFocusedKey = remember { state.focusedKey }
-    LaunchedEffect(visible.isNotEmpty(), complete) {
-        if (focusRestored || state.panelOpen) return@LaunchedEffect
-        if (state.focusedKey != entryFocusedKey) {
-            focusRestored = true // user already moved; do not steal
+    LaunchedEffect(visible.isNotEmpty(), complete, entryFocusEnabled, loading, error != null) {
+        // Nav owns focus: wait until the user moves into content,
+        // then restore the previous focus exactly once.
+        if (!entryFocusEnabled || focusRestored || state.panelOpen) {
             return@LaunchedEffect
+        }
+        // Deterministic fallback when the remembered target is gone
+        // (filtered out, section removed, empty catalog): first
+        // card, else the empty-state action, else Filter.
+        suspend fun fallback() {
+            when {
+                visible.isNotEmpty() -> {
+                    state.focusedKey = FocusKeys.card(visible.first())
+                    restoreGridFocus(state.gridState, 0, restoreCardFocus)
+                }
+                error != null || !allItems.isNullOrEmpty() ->
+                    if (!restoreFocus(emptyStateFocus)) {
+                        restoreFocus(filterButtonFocus)
+                    }
+                else -> restoreFocus(filterButtonFocus)
+            }
         }
         val key = state.focusedKey
         if (key == null) {
             // First visit: land on the first card, not the nav pill.
+            // Empty/error/filtered states land on their action (or
+            // Filter) instead of leaving focus nowhere; a still
+            // loading catalog waits for its first card.
             if (visible.isNotEmpty()) {
                 focusRestored = true
                 restoreGridFocus(state.gridState, 0, restoreCardFocus)
+            } else if (!loading) {
+                focusRestored = true
+                fallback()
             }
             return@LaunchedEffect
         }
-        focusRestored = true
         when {
-            key == FocusKeys.ui("filter") -> restoreFocus(filterButtonFocus)
+            key == FocusKeys.ui("filter") -> {
+                focusRestored = true
+                restoreFocus(filterButtonFocus)
+            }
             key.startsWith("card:") -> {
                 val index = visible.indexOfFirst { FocusKeys.card(it) == key }
-                if (index >= 0) restoreGridFocus(state.gridState, index, restoreCardFocus)
-                else if (!complete) focusRestored = false // seed may not hold it yet
+                when {
+                    index >= 0 -> {
+                        focusRestored = true
+                        restoreGridFocus(state.gridState, index, restoreCardFocus)
+                    }
+                    !complete && visible.isNotEmpty() -> Unit // seed may not hold it yet
+                    loading -> Unit // catalog not back yet
+                    else -> {
+                        // Filtered/changed away: fall back, never strand.
+                        focusRestored = true
+                        fallback()
+                    }
+                }
             }
-            else -> restoreFocus(restoreCardFocus) // Back / section chip
+            else -> {
+                // Back / section chip; if that control no longer
+                // exists the request fails and we fall back.
+                focusRestored = true
+                if (!restoreFocus(restoreCardFocus)) fallback()
+            }
         }
     }
 
@@ -270,10 +348,23 @@ fun CategoryScreen(
                 end = layout.pagePadding,
             )
         ) {
+            // Bottom dock: Down exits from the header only when no
+            // focusable content sits below it (loading / empty
+            // catalog); otherwise Down goes to chips/grid and the
+            // last grid row (or empty-state action) exits instead.
+            val chipBottomEdge = visible.isEmpty() && error == null &&
+                !(allItems != null && allItems.isNotEmpty())
+            val hasChipRow = (fixedSection == null && effectiveSections.size > 1) ||
+                UiPresetState.config.preset == UiPreset.OTAKU_GRID
+            val headerBottomEdge = chipBottomEdge && !hasChipRow
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (onBack != null) {
                     Box(
                         Modifier
+                            .tvContentEdge(
+                                navStyle, onFocusNav,
+                                top = true, bottom = headerBottomEdge, left = true,
+                            )
                             .then(
                                 if (state.focusedKey == FocusKeys.ui("back")) {
                                     Modifier.focusRequester(restoreCardFocus)
@@ -301,6 +392,14 @@ fun CategoryScreen(
                 }
                 Box(
                     Modifier.focusRequester(filterButtonFocus)
+                        .tvContentEdge(
+                            navStyle, onFocusNav,
+                            top = true, bottom = headerBottomEdge,
+                            // Leftmost header control exits to a left
+                            // rail; with Back present Left goes to Back.
+                            left = onBack == null,
+                            right = true,
+                        )
                         .onFocusChanged {
                             if (it.hasFocus) state.focusedKey = FocusKeys.ui("filter")
                         }
@@ -315,11 +414,22 @@ fun CategoryScreen(
             Spacer(Modifier.height(16.dp))
 
             if (fixedSection == null && effectiveSections.size > 1) {
-                LazyRow(userScrollEnabled = false, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(effectiveSections, key = { it.id }) { candidate ->
+                // Scrolling Row (not LazyRow) so every chip is
+                // composed and reachable with the D-pad.
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                ) {
+                    effectiveSections.forEachIndexed { chipIndex, candidate ->
                         val chipKey = FocusKeys.ui("section:${candidate.id}")
                         Box(
                             Modifier
+                                .tvContentEdge(
+                                    navStyle, onFocusNav,
+                                    bottom = chipBottomEdge,
+                                    left = chipIndex == 0,
+                                    right = chipIndex == effectiveSections.lastIndex,
+                                )
                                 .then(
                                     if (state.focusedKey == chipKey) {
                                         Modifier.focusRequester(restoreCardFocus)
@@ -354,16 +464,27 @@ fun CategoryScreen(
                 // full Filter panel stays available as before.
                 val subActive = filterState.subtitle != "All"
                 val dubActive = filterState.audio != "All"
-                LazyRow(
-                    userScrollEnabled = false,
+                val otakuGenres = CatalogFilters.genres(allItems.orEmpty())
+                    .filter { it != "All" }.take(8)
+                Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
                 ) {
-                    item {
+                    Box(
+                        Modifier.tvContentEdge(
+                            navStyle, onFocusNav,
+                            bottom = chipBottomEdge, left = true,
+                        )
+                    ) {
                         PlayerButton("All", accent, selected = !subActive && !dubActive) {
                             state.filter = filterState.copy(audio = "All", subtitle = "All")
                         }
                     }
-                    item {
+                    Box(
+                        Modifier.tvContentEdge(
+                            navStyle, onFocusNav, bottom = chipBottomEdge,
+                        )
+                    ) {
                         PlayerButton("Sub", accent, selected = subActive) {
                             val options = CatalogFilters.subtitleLanguages(allItems.orEmpty())
                             val next = options.firstOrNull { it != "All" } ?: "All"
@@ -372,7 +493,13 @@ fun CategoryScreen(
                             )
                         }
                     }
-                    item {
+                    Box(
+                        Modifier.tvContentEdge(
+                            navStyle, onFocusNav,
+                            bottom = chipBottomEdge,
+                            right = otakuGenres.isEmpty(),
+                        )
+                    ) {
                         PlayerButton("Dub", accent, selected = dubActive) {
                             val options = CatalogFilters.audioLanguages(allItems.orEmpty())
                             val next = options.firstOrNull {
@@ -383,11 +510,19 @@ fun CategoryScreen(
                             )
                         }
                     }
-                    items(CatalogFilters.genres(allItems.orEmpty()).filter { it != "All" }.take(8), key = { "genre:$it" }) { genre ->
-                        PlayerButton(genre, accent, selected = filterState.genre == genre) {
-                            state.filter = filterState.copy(
-                                genre = if (filterState.genre == genre) "All" else genre,
+                    otakuGenres.forEachIndexed { genreIndex, genre ->
+                        Box(
+                            Modifier.tvContentEdge(
+                                navStyle, onFocusNav,
+                                bottom = chipBottomEdge,
+                                right = genreIndex == otakuGenres.lastIndex,
                             )
+                        ) {
+                            PlayerButton(genre, accent, selected = filterState.genre == genre) {
+                                state.filter = filterState.copy(
+                                    genre = if (filterState.genre == genre) "All" else genre,
+                                )
+                            }
                         }
                     }
                 }
@@ -402,9 +537,17 @@ fun CategoryScreen(
                     Text("Something went wrong", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
                     Text(error, color = Muted, fontSize = 16.sp)
                     Spacer(Modifier.height(18.dp))
-                    PlayerButton("Retry", accent) {
-                        if (cacheKey != null) state.invalidate(cacheKey)
-                        state.reloadTick++
+                    Box(
+                        Modifier.focusRequester(emptyStateFocus)
+                            .tvContentEdge(
+                                navStyle, onFocusNav,
+                                left = true, right = true, bottom = true,
+                            )
+                    ) {
+                        PlayerButton("Retry", accent) {
+                            if (cacheKey != null) state.invalidate(cacheKey)
+                            state.reloadTick++
+                        }
                     }
                 }
                 allItems.isNullOrEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -416,8 +559,22 @@ fun CategoryScreen(
                 visible.isEmpty() -> Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
                     Text("No titles match these filters.", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(16.dp))
-                    PlayerButton("Clear Filters", accent) {
-                        state.filter = CatalogFilterState(sort = filterState.sort)
+                    Box(
+                        Modifier.focusRequester(emptyStateFocus)
+                            .tvContentEdge(
+                                navStyle, onFocusNav,
+                                left = true, right = true, bottom = true,
+                            )
+                    ) {
+                        PlayerButton("Clear Filters", accent) {
+                            state.filter = CatalogFilterState(sort = filterState.sort)
+                            // This button disappears once titles are
+                            // back; land on the first card.
+                            state.focusedKey = null
+                            scope.launch {
+                                restoreGridFocus(state.gridState, 0, restoreCardFocus)
+                            }
+                        }
                     }
                 }
                 else -> LazyVerticalGrid(userScrollEnabled = false, 
@@ -430,12 +587,26 @@ fun CategoryScreen(
                     contentPadding = PaddingValues(bottom = layout.pagePadding + layout.bottomInset),
                     modifier = Modifier.weight(1f),
                 ) {
-                    gridItems(visible, key = { it.type + ":" + it.id }) { item ->
+                    gridItemsIndexed(visible, key = { _, it -> it.type + ":" + it.id }) { index, item ->
                         val key = FocusKeys.card(item)
+                        val columns = layout.gridColumns
                         PosterCard(
                             item, accent,
                             fillWidth = true,
-                            modifier = Modifier.then(
+                            // Edge cards exit explicitly: first column
+                            // Left to a left rail, last column (or the
+                            // final card) Right to a right rail, last
+                            // row Down to the bottom dock. Up from the
+                            // first row still goes to chips/header.
+                            modifier = Modifier
+                                .tvContentEdge(
+                                    navStyle, onFocusNav,
+                                    bottom = index >= visible.size - columns,
+                                    left = index % columns == 0,
+                                    right = index % columns == columns - 1 ||
+                                        index == visible.lastIndex,
+                                )
+                                .then(
                                 if (key == state.focusedKey ||
                                     (state.focusedKey == null && item == visible.firstOrNull())
                                 ) {
@@ -459,6 +630,7 @@ fun CategoryScreen(
                     { state.filter = CatalogFilterState(sort = filterState.sort) }
                 } else null,
                 onClose = { state.panelOpen = false },
+                entryFocusEnabled = entryFocusEnabled,
             )
         }
     }

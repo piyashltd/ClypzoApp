@@ -2,14 +2,14 @@ package com.clypzo.tv
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -28,6 +28,9 @@ fun TvSettingsScreen(
     preset: UiPreset,
     entryFocus: FocusRequester,
     onOpenUpdate: (TvUpdateInfo) -> Unit,
+    entryFocusEnabled: Boolean = true,
+    onFocusNav: () -> Unit = {},
+    // Last so existing trailing-lambda call sites keep binding here.
     onPresetChange: (UiPreset) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -85,19 +88,100 @@ fun TvSettingsScreen(
     }
 
     val layout = LocalTvLayout.current
-    val initialFocus = entryFocus
-    // First visit: land on the active preset card, not the nav pill.
-    LaunchedEffect(Unit) { restoreFocus(initialFocus) }
+    val navStyle = UiPresetState.config.navStyle
+    // Scroll + focused row survive leaving/returning to the tab
+    // (saveable state), so a deep-scrolled Settings restores focus
+    // on the row the user left instead of resetting to the top
+    // while the list stays scrolled (or vice versa).
+    val listState = rememberSaveable(saver = LazyListState.Saver) {
+        LazyListState()
+    }
+    var focusedKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val bannerVisible = updateInfo?.let {
+        it.isNewer && it.apkUrl.isNotBlank()
+    } == true
+    // Lazy item keys in composition order; focus keys map onto them
+    // for scroll-into-view restore. Every item is keyed so the
+    // async update banner inserting at the top does not shift the
+    // scroll position / focused row.
+    val itemKeys = buildList {
+        add("header")
+        if (bannerVisible) add("update-banner")
+        UiPresets.all.chunked(3).forEachIndexed { row, _ -> add("presets:$row") }
+        add("playback-header")
+        addAll(
+            listOf(
+                "row:auto-next", "row:quality", "row:audio",
+                "row:subtitles", "row:speed", "row:aspect",
+                "row:subtitle-size", "row:subtitle-position",
+            )
+        )
+        add("app-header")
+        addAll(
+            listOf(
+                "row:data-saver", "row:low-ram", "row:clear-history",
+                "row:clear-list", "row:update",
+            )
+        )
+        add("footer")
+    }
+    fun itemIndexFor(focusKey: String?): Int {
+        if (focusKey == null) return -1
+        val itemKey = when {
+            focusKey == "banner" -> "update-banner"
+            focusKey.startsWith("preset:") -> {
+                val name = focusKey.removePrefix("preset:")
+                val presetIndex = UiPresets.all.indexOfFirst { it.preset.name == name }
+                if (presetIndex < 0) return -1
+                "presets:${presetIndex / 3}"
+            }
+            else -> focusKey
+        }
+        return itemKeys.indexOf(itemKey)
+    }
+    // entryFocus rides on the current restore target (last focused
+    // row, else the active preset card) so nav -> content always
+    // lands somewhere composed and deterministic.
+    fun Modifier.entryTarget(key: String): Modifier =
+        if (focusedKey == key) Modifier.focusRequester(entryFocus) else this
+    var focusRestored by remember { mutableStateOf(false) }
+    LaunchedEffect(entryFocusEnabled) {
+        if (!entryFocusEnabled || focusRestored) return@LaunchedEffect
+        focusRestored = true
+        val index = itemIndexFor(focusedKey)
+        if (index >= 0) {
+            // Deep scroll: scroll the remembered row back into
+            // composition, then focus it.
+            restoreListFocus(listState, index, entryFocus)
+        } else {
+            // First visit (or remembered row gone): active preset.
+            focusedKey = null
+            restoreFocus(entryFocus)
+        }
+    }
+    // Banner appearing / theme switch changing insets must not push
+    // the focused row off-screen: scroll it back into view (focus
+    // itself stays on the same keyed row/card).
+    LaunchedEffect(bannerVisible, preset) {
+        if (!focusRestored) return@LaunchedEffect
+        val index = itemIndexFor(focusedKey)
+        if (index >= 0 &&
+            listState.layoutInfo.visibleItemsInfo.none { it.index == index }
+        ) {
+            runCatching { listState.scrollToItem(index) }
+        }
+    }
     // Auto-check on entering Settings: "Update available" must show
     // by itself, not only after finding and selecting the update row
     // at the very bottom of this list.
     LaunchedEffect(Unit) { runUpdateCheck() }
     LazyColumn(
         Modifier.fillMaxSize().padding(start = layout.pagePadding, end = layout.pagePadding, top = layout.pagePadding + layout.topInset, bottom = layout.pagePadding + layout.bottomInset),
+        state = listState,
         userScrollEnabled = false,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item {
+        item(key = "header") {
             Text("Settings", color = Color.White, fontSize = layout.titleSize, fontWeight = FontWeight.Black)
             Spacer(Modifier.height(18.dp))
             Text("Interface & Theme", color = accent, fontSize = 20.sp, fontWeight = FontWeight.Bold)
@@ -112,7 +196,7 @@ fun TvSettingsScreen(
         // published in tv-update.json (manifest versionCode higher
         // than the installed app), so it is seen immediately.
         updateInfo?.takeIf { it.isNewer && it.apkUrl.isNotBlank() }?.let { info ->
-            item {
+            item(key = "update-banner") {
                 TvSettingRow(
                     "Update ${info.versionName} available",
                     if (info.apkSize > 0) {
@@ -121,6 +205,13 @@ fun TvSettingsScreen(
                         "Update now"
                     },
                     accent,
+                    modifier = Modifier
+                        .tvContentEdge(
+                            navStyle, onFocusNav,
+                            top = true, left = true, right = true,
+                        )
+                        .entryTarget("banner"),
+                    onFocused = { focusedKey = "banner" },
                 ) { openUpdate(info) }
                 if (info.changelog.isNotBlank()) {
                     Spacer(Modifier.height(6.dp))
@@ -133,97 +224,187 @@ fun TvSettingsScreen(
         // its own lazy item -- one giant first item filled the whole
         // viewport, so the setting rows below were never composed
         // and D-pad Down from the preset cards went dead.
-        items(UiPresets.all.chunked(3), key = { it.first().preset.name }) { rowPresets ->
+        items(
+            UiPresets.all.chunked(3),
+            key = { "presets:${UiPresets.all.indexOf(it.first()) / 3}" },
+        ) { rowPresets ->
+            val rowIndex = UiPresets.all.indexOf(rowPresets.first()) / 3
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                rowPresets.forEach { cfg ->
+                rowPresets.forEachIndexed { colIndex, cfg ->
+                    val cardKey = "preset:${cfg.preset.name}"
                     PresetPreviewCard(
                         cfg = cfg,
                         active = cfg.preset == preset,
-                        modifier = Modifier.weight(1f).then(
-                            if (cfg.preset == preset) {
-                                Modifier.focusRequester(initialFocus)
-                            } else Modifier
-                        ),
+                        modifier = Modifier.weight(1f)
+                            .tvContentEdge(
+                                navStyle, onFocusNav,
+                                // Top row Up to top nav (unless the
+                                // update banner sits above it).
+                                top = rowIndex == 0 && !bannerVisible,
+                                left = colIndex == 0,
+                                right = colIndex == rowPresets.lastIndex,
+                            )
+                            .then(
+                                when {
+                                    focusedKey == cardKey ->
+                                        Modifier.focusRequester(entryFocus)
+                                    focusedKey == null && cfg.preset == preset ->
+                                        Modifier.focusRequester(entryFocus)
+                                    else -> Modifier
+                                }
+                            ),
+                        onFocused = { focusedKey = cardKey },
                     ) { onPresetChange(cfg.preset) }
                 }
             }
         }
-        item {
+        item(key = "playback-header") {
             Spacer(Modifier.height(6.dp))
             Text("Playback", color = accent, fontSize = 20.sp, fontWeight = FontWeight.Bold)
         }
-        item {
-            TvSettingRow("Auto-play next episode", if (autoNext) "On" else "Off", accent) {
+        item(key = "row:auto-next") {
+            TvSettingRow("Auto-play next episode", if (autoNext) "On" else "Off", accent,
+                modifier = Modifier
+                    .tvContentEdge(navStyle, onFocusNav, left = true, right = true)
+                    .entryTarget("row:auto-next"),
+                onFocused = { focusedKey = "row:auto-next" },
+            ) {
                 autoNext = !autoNext
                 store.autoNext = autoNext
             }
         }
-        item {
-            TvSettingRow("Default quality", quality, accent) {
+        item(key = "row:quality") {
+            TvSettingRow("Default quality", quality, accent,
+                modifier = Modifier
+                    .tvContentEdge(navStyle, onFocusNav, left = true, right = true)
+                    .entryTarget("row:quality"),
+                onFocused = { focusedKey = "row:quality" },
+            ) {
                 quality = next(quality, listOf("Auto", "480p", "720p", "1080p"))
                 store.defaultQuality = quality
             }
         }
-        item {
-            TvSettingRow("Default audio", audio, accent) {
+        item(key = "row:audio") {
+            TvSettingRow("Default audio", audio, accent,
+                modifier = Modifier
+                    .tvContentEdge(navStyle, onFocusNav, left = true, right = true)
+                    .entryTarget("row:audio"),
+                onFocused = { focusedKey = "row:audio" },
+            ) {
                 audio = next(audio, listOf("Auto", "Bengali", "Hindi", "English", "Korean", "Telugu"))
                 store.defaultAudio = audio
             }
         }
-        item {
-            TvSettingRow("Default subtitles", subtitle, accent) {
+        item(key = "row:subtitles") {
+            TvSettingRow("Default subtitles", subtitle, accent,
+                modifier = Modifier
+                    .tvContentEdge(navStyle, onFocusNav, left = true, right = true)
+                    .entryTarget("row:subtitles"),
+                onFocused = { focusedKey = "row:subtitles" },
+            ) {
                 subtitle = next(subtitle, listOf("Auto", "Off", "Bengali", "English", "Hindi", "Korean"))
                 store.defaultSubtitle = subtitle
             }
         }
-        item {
-            TvSettingRow("Default speed", "${speed}x", accent) {
+        item(key = "row:speed") {
+            TvSettingRow("Default speed", "${speed}x", accent,
+                modifier = Modifier
+                    .tvContentEdge(navStyle, onFocusNav, left = true, right = true)
+                    .entryTarget("row:speed"),
+                onFocused = { focusedKey = "row:speed" },
+            ) {
                 speed = next(speed, listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f))
                 store.defaultSpeed = speed
             }
         }
-        item {
-            TvSettingRow("Aspect ratio", aspect, accent) {
+        item(key = "row:aspect") {
+            TvSettingRow("Aspect ratio", aspect, accent,
+                modifier = Modifier
+                    .tvContentEdge(navStyle, onFocusNav, left = true, right = true)
+                    .entryTarget("row:aspect"),
+                onFocused = { focusedKey = "row:aspect" },
+            ) {
                 aspect = next(aspect, listOf("Fit", "Fill", "Zoom"))
                 store.aspectMode = aspect
             }
         }
-        item {
-            TvSettingRow("Subtitle size", subtitleSize, accent) {
+        item(key = "row:subtitle-size") {
+            TvSettingRow("Subtitle size", subtitleSize, accent,
+                modifier = Modifier
+                    .tvContentEdge(navStyle, onFocusNav, left = true, right = true)
+                    .entryTarget("row:subtitle-size"),
+                onFocused = { focusedKey = "row:subtitle-size" },
+            ) {
                 subtitleSize = next(subtitleSize, PlayerOptions.subtitleSizes)
                 store.subtitleSize = subtitleSize
             }
         }
-        item {
-            TvSettingRow("Subtitle position", subtitlePosition, accent) {
+        item(key = "row:subtitle-position") {
+            TvSettingRow("Subtitle position", subtitlePosition, accent,
+                modifier = Modifier
+                    .tvContentEdge(navStyle, onFocusNav, left = true, right = true)
+                    .entryTarget("row:subtitle-position"),
+                onFocused = { focusedKey = "row:subtitle-position" },
+            ) {
                 subtitlePosition = next(subtitlePosition, PlayerOptions.subtitlePositions)
                 store.subtitlePosition = subtitlePosition
             }
         }
-        item {
+        item(key = "app-header") {
             Spacer(Modifier.height(10.dp))
             Text("App", color = accent, fontSize = 20.sp, fontWeight = FontWeight.Bold)
         }
-        item {
-            TvSettingRow("Data saver", if (dataSaver) "On (max 480p)" else "Off", accent) {
+        item(key = "row:data-saver") {
+            TvSettingRow("Data saver", if (dataSaver) "On (max 480p)" else "Off", accent,
+                modifier = Modifier
+                    .tvContentEdge(navStyle, onFocusNav, left = true, right = true)
+                    .entryTarget("row:data-saver"),
+                onFocused = { focusedKey = "row:data-saver" },
+            ) {
                 dataSaver = !dataSaver
                 store.dataSaver = dataSaver
             }
         }
-        item {
-            TvSettingRow("Low-RAM mode", if (lowRam) "On" else "Off", accent) {
+        item(key = "row:low-ram") {
+            TvSettingRow("Low-RAM mode", if (lowRam) "On" else "Off", accent,
+                modifier = Modifier
+                    .tvContentEdge(navStyle, onFocusNav, left = true, right = true)
+                    .entryTarget("row:low-ram"),
+                onFocused = { focusedKey = "row:low-ram" },
+            ) {
                 lowRam = !lowRam
                 store.lowRam = lowRam
             }
         }
-        item {
-            TvSettingRow("Clear watch history", "Clear", accent) { store.clearHistory() }
+        item(key = "row:clear-history") {
+            TvSettingRow("Clear watch history", "Clear", accent,
+                modifier = Modifier
+                    .tvContentEdge(navStyle, onFocusNav, left = true, right = true)
+                    .entryTarget("row:clear-history"),
+                onFocused = { focusedKey = "row:clear-history" },
+            ) { store.clearHistory() }
         }
-        item {
-            TvSettingRow("Clear My List", "Clear", accent) { store.clearWatchlist() }
+        item(key = "row:clear-list") {
+            TvSettingRow("Clear My List", "Clear", accent,
+                modifier = Modifier
+                    .tvContentEdge(navStyle, onFocusNav, left = true, right = true)
+                    .entryTarget("row:clear-list"),
+                onFocused = { focusedKey = "row:clear-list" },
+            ) { store.clearWatchlist() }
         }
-        item {
-            TvSettingRow(updateText, "Clypzo TV ${TvVersion.NAME}", accent) {
+        item(key = "row:update") {
+            TvSettingRow(
+                updateText, "Clypzo TV ${TvVersion.NAME}", accent,
+                modifier = Modifier
+                    .tvContentEdge(
+                        navStyle, onFocusNav,
+                        left = true, right = true,
+                        // Lowest focusable row: Down to bottom dock.
+                        bottom = true,
+                    )
+                    .entryTarget("row:update"),
+                onFocused = { focusedKey = "row:update" },
+            ) {
                 val info = updateInfo
                 if (info != null && info.isNewer && info.apkUrl.isNotBlank()) {
                     openUpdate(info)
@@ -234,7 +415,7 @@ fun TvSettingsScreen(
                 }
             }
         }
-        item {
+        item(key = "footer") {
             Spacer(Modifier.height(14.dp))
             Text(
                 "Clypzo TV ${TvVersion.NAME}  •  Android 7.0 and newer",
@@ -246,13 +427,23 @@ fun TvSettingsScreen(
 }
 
 @Composable
-private fun TvSettingRow(title: String, value: String, accent: Color, onClick: () -> Unit) {
+private fun TvSettingRow(
+    title: String,
+    value: String,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onFocused: () -> Unit = {},
+    onClick: () -> Unit,
+) {
     var focused by remember { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth(0.82f)
+        modifier.fillMaxWidth(0.82f)
             .background(if (focused) accent.copy(alpha = 0.22f) else Panel, RoundedCornerShape(presetCorner(14.dp)))
             .border(if (focused) 2.dp else 0.dp, accent, RoundedCornerShape(presetCorner(14.dp)))
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged {
+                focused = it.isFocused
+                if (it.isFocused) onFocused()
+            }
             .tvClickable { onClick() }
             .padding(horizontal = 22.dp, vertical = 18.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -273,6 +464,7 @@ private fun PresetPreviewCard(
     cfg: UiPresetConfig,
     active: Boolean,
     modifier: Modifier = Modifier,
+    onFocused: () -> Unit = {},
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -284,7 +476,10 @@ private fun PresetPreviewCard(
                 if (focused || active) cfg.accent else Color.White.copy(alpha = 0.18f),
                 RoundedCornerShape(presetCorner(16.dp)),
             )
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged {
+                focused = it.isFocused
+                if (it.isFocused) onFocused()
+            }
             .tvClickable { onClick() }
             .padding(16.dp),
     ) {
