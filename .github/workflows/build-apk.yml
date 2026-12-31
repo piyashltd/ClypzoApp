@@ -166,7 +166,10 @@ jobs:
           PYEOF
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add releases/clypzo-release.apk releases/netcut-tv-release.apk update.json tv-update.json
+          # -f is required: the repo .gitignore ignores *.apk, so a plain
+          # git add refuses the release APKs ("paths are ignored by one
+          # of your .gitignore files") and the publish step fails.
+          git add -f releases/clypzo-release.apk releases/netcut-tv-release.apk update.json tv-update.json
           if git diff --cached --quiet; then echo "No change"; exit 0; fi
           git commit -m "Publish Clypzo v$PHONE_VN + NetCut TV v$TV_VN APKs + update json [skip ci]"
           # A JSON-only push may have landed on main during the build;
