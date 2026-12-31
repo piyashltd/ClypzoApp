@@ -119,6 +119,8 @@ android.sourceSets.getByName("main").res.srcDir(netcutBrandingRes)
 val generateNetcutBranding = tasks.register("generateNetcutBranding") {
     outputs.dir(netcutBrandingRes)
     doLast {
+        System.setProperty("java.awt.headless", "true")
+        try {
         fun drawN(g: java.awt.Graphics2D, pts: List<Pair<Double, Double>>, color: java.awt.Color) {
             val poly = java.awt.Polygon()
             pts.forEach { poly.addPoint(it.first.toInt(), it.second.toInt()) }
@@ -190,6 +192,10 @@ val generateNetcutBranding = tasks.register("generateNetcutBranding") {
                 javax.imageio.ImageIO.write(icon(size), "png", java.io.File(dir, "ic_launcher.png"))
             }
         println("::notice title=NetCut TV branding::bitmap banner+icon PNGs generated for all densities")
+        } catch (e: Throwable) {
+            println("::error title=NetCut branding generation failed::" + e.toString())
+            throw e
+        }
     }
 }
 tasks.configureEach {
