@@ -1,4 +1,4 @@
-# Build Clypzo release APK + AAB
+# Build Clypzo release APK + AAB (phone app + NetCut TV app)
 #
 # Placement: repository root as .github/workflows/build-apk.yml
 # (Android project at the repo root, so paths start with app/).
@@ -12,6 +12,10 @@
 # debug signing so the APK still installs for testing.
 # The keystore and its passwords must NEVER be committed to the repo or
 # shared in chat — GitHub Secrets only. See release-key-guide-bn.md.
+#
+# JSON-only pushes (update manifests, TV sections, published APKs) must
+# NOT rebuild the APKs: they are listed under paths-ignore below. A push
+# that mixes a JSON file with code still builds, as it should.
 
 name: Build Clypzo APK
 
@@ -20,9 +24,16 @@ name: Build Clypzo APK
     paths-ignore:
       - "releases/**"
       - "update.json"
+      - "tv-update.json"
+      - "tv-sections.json"
   workflow_dispatch:
 
-# Least privilege: this workflow only reads the repository.
+# The publish step commits both APKs + update JSON back to the repo, so
+# the token needs contents: write. NOTE: this cannot override the repo
+# setting — Settings -> Actions -> General -> Workflow permissions must
+# also be "Read and write permissions". If that setting is read-only,
+# the build and artifacts still succeed but the publish push is
+# rejected with a permission error.
 permissions:
   contents: write
 
@@ -39,6 +50,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # Full history so the publish step can rebase onto main if a
+          # JSON-only push lands while the build is running.
+          fetch-depth: 0
+          persist-credentials: true
 
       - name: Set up JDK 17 (Temurin)
         uses: actions/setup-java@v5
@@ -67,6 +83,9 @@ jobs:
             echo "No KEYSTORE_BASE64 secret; falling back to debug signing."
           fi
 
+      # Root assembleRelease builds :app and :tv-app; the TV module
+      # copies its APK next to the phone APK as netcut-tv-release.apk.
+      # bundleRelease produces the phone AAB (TV bundle is disabled).
       - name: Build release APK and AAB
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -90,37 +109,76 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      # Publish APK into the repo + refresh update.json (raw URL in-app update)
-      - name: Publish APK to repo and update update.json
+      # Publish both APKs into the repo + refresh update.json and
+      # tv-update.json (raw URLs used by the in-app update checks).
+      # APKs are picked by exact name: picking the first *.apk could
+      # publish one app as the other app's update.
+      - name: Publish APKs to repo and update update.json + tv-update.json
         run: |
           set -e
-          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          PHONE_APK=app/build/outputs/apk/release/app-release.apk
+          TV_APK=app/build/outputs/apk/release/netcut-tv-release.apk
+          test -f "$PHONE_APK"
+          test -f "$TV_APK"
           mkdir -p releases
-          cp "$APK" releases/clypzo-release.apk
-          VC=$(grep -o 'versionCode = [0-9]*' app/build.gradle.kts | grep -o '[0-9]*')
-          VN=$(grep -o 'versionName = "[^"]*"' app/build.gradle.kts | cut -d'"' -f2)
-          SIZE=$(stat -c%s releases/clypzo-release.apk)
-          python3 - "$VC" "$VN" "$SIZE" <<'PYEOF'
-          import json,sys
-          vc,vn,size=int(sys.argv[1]),sys.argv[2],int(sys.argv[3])
-          try: d=json.load(open('update.json'))
-          except: d={}
+          cp "$PHONE_APK" releases/clypzo-release.apk
+          cp "$TV_APK" releases/netcut-tv-release.apk
+          PHONE_VC=$(grep -o 'versionCode = [0-9]*' app/build.gradle.kts | grep -o '[0-9]*')
+          PHONE_VN=$(grep -o 'versionName = "[^"]*"' app/build.gradle.kts | cut -d'"' -f2)
+          TV_VC=$(grep -o 'versionCode = [0-9]*' tv-app/build.gradle.kts | grep -o '[0-9]*')
+          TV_VN=$(grep -o 'versionName = "[^"]*"' tv-app/build.gradle.kts | cut -d'"' -f2)
+          PHONE_SIZE=$(stat -c%s releases/clypzo-release.apk)
+          TV_SIZE=$(stat -c%s releases/netcut-tv-release.apk)
+          echo "Phone APK: v$PHONE_VN ($PHONE_VC), $PHONE_SIZE bytes"
+          echo "TV APK: v$TV_VN ($TV_VC), $TV_SIZE bytes"
+          python3 - "$PHONE_VC" "$PHONE_VN" "$PHONE_SIZE" "$TV_VC" "$TV_VN" "$TV_SIZE" <<'PYEOF'
+          import json, sys
+          pvc, pvn, psize, tvc, tvn, tsize = sys.argv[1:7]
+          try:
+              d = json.load(open('update.json'))
+          except Exception:
+              d = {}
           d.update({
-            "versionCode": vc,
-            "versionName": vn,
-            "apkUrl": "https://raw.githubusercontent.com/piyashltd/ClypzoApp/main/releases/clypzo-release.apk",
-            "apkSize": size,
+              "versionCode": int(pvc),
+              "versionName": pvn,
+              "apkUrl": "https://raw.githubusercontent.com/piyashltd/ClypzoApp/main/releases/clypzo-release.apk",
+              "apkSize": int(psize),
           })
-          d.setdefault("updateMessage","A new version of Clypzo is available.")
-          d.setdefault("changelog",[])
-          d.setdefault("forceUpdate",False)
-          d.setdefault("minVersionCode",0)
-          json.dump(d,open('update.json','w'),ensure_ascii=False,indent=2)
-          print(d)
+          d.setdefault("updateMessage", "A new version of Clypzo is available.")
+          d.setdefault("changelog", [])
+          d.setdefault("forceUpdate", False)
+          d.setdefault("minVersionCode", 0)
+          json.dump(d, open('update.json', 'w'), ensure_ascii=False, indent=2)
+          print("update.json:", d)
+          try:
+              t = json.load(open('tv-update.json'))
+          except Exception:
+              t = {}
+          t.update({
+              "versionCode": int(tvc),
+              "versionName": tvn,
+              "apkUrl": "https://raw.githubusercontent.com/piyashltd/ClypzoApp/main/releases/netcut-tv-release.apk",
+              "apkSize": int(tsize),
+          })
+          t.setdefault("changelog", "A new version of NetCut TV is available.")
+          json.dump(t, open('tv-update.json', 'w'), ensure_ascii=False, indent=2)
+          print("tv-update.json:", t)
           PYEOF
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add releases/clypzo-release.apk update.json
+          git add releases/clypzo-release.apk releases/netcut-tv-release.apk update.json tv-update.json
           if git diff --cached --quiet; then echo "No change"; exit 0; fi
-          git commit -m "Publish Clypzo v$VN APK + update.json [skip ci]"
-          git push origin HEAD:main
+          git commit -m "Publish Clypzo v$PHONE_VN + NetCut TV v$TV_VN APKs + update json [skip ci]"
+          # A JSON-only push may have landed on main during the build;
+          # rebase onto it and retry instead of failing the publish.
+          for attempt in 1 2 3; do
+            if git pull --rebase origin main && git push origin HEAD:main; then
+              echo "Publish push succeeded (attempt $attempt)."
+              exit 0
+            fi
+            echo "Publish push attempt $attempt failed; retrying..."
+            git rebase --abort 2>/dev/null || true
+            sleep 5
+          done
+          echo "::error title=Publish::push to main failed after 3 attempts. If this is a permission error, set Settings -> Actions -> General -> Workflow permissions to 'Read and write permissions'."
+          exit 1
