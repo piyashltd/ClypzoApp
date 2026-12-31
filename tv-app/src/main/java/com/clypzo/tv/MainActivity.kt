@@ -1396,7 +1396,12 @@ private fun HomeScreen(
     val scope = rememberCoroutineScope()
     var backdropJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val hero = state.hero
-    val progress = if (safeMode) emptyList() else store.progress()
+    // One Continue Watching card per title: Store keeps every
+    // episode, but duplicate type:id lazy keys crash Home when the
+    // same show has two partially watched episodes. Latest first
+    // is preserved; stored history itself is untouched.
+    val progress = if (safeMode) emptyList() else
+        store.progress().distinctBy { "${it.type}:${it.id}" }
     // Idle hero rotation: latest titles cycle with a crossfade while
     // Home is at the top and focus is on the hero (or nowhere yet).
     // Browsing any row pauses it -- the focused poster owns the
@@ -1467,29 +1472,41 @@ private fun HomeScreen(
      * in every preset, instead of resetting to the hero.
      */
     fun Modifier.homeEntryFocus(key: String): Modifier =
-        if (state.focusedKey == key ||
+        (if (state.focusedKey == key ||
             (key == "hero|play" && (state.focusedKey == null ||
                 state.focusedKey == "ui:loading" ||
                 state.focusedKey == "ui:retry"))
-        ) Modifier.focusRequester(entryFocus) else Modifier
+        ) Modifier.focusRequester(entryFocus) else Modifier)
+            .onFocusChanged {
+                if (it.hasFocus) state.actualFocusedKey = key
+            }
 
+    var homeFocusJob by remember { mutableStateOf<Job?>(null) }
     fun focusHomeKey(key: String, columnIndex: Int, rowId: String?, itemIndex: Int) {
-        scope.launch {
+        // Latest press wins; an unfinished move must not fight it.
+        homeFocusJob?.cancel()
+        homeFocusJob = scope.launch {
             state.focusedKey = key
-            if (state.listState.layoutInfo.visibleItemsInfo
-                    .none { it.index == columnIndex }
-            ) {
-                runCatching { state.listState.scrollToItem(columnIndex) }
-            }
-            if (rowId != null && itemIndex >= 0) {
-                val rowState = state.rowState(rowId)
-                if (rowState.layoutInfo.visibleItemsInfo
-                        .none { it.index == itemIndex }
+            val landed = restoreFocus(entryFocus, scroll = {
+                if (state.listState.layoutInfo.visibleItemsInfo
+                        .none { it.index == columnIndex }
                 ) {
-                    runCatching { rowState.scrollToItem(itemIndex) }
+                    runCatching { state.listState.scrollToItem(columnIndex) }
                 }
+                if (rowId != null && itemIndex >= 0) {
+                    val rowState = state.rowState(rowId)
+                    if (rowState.layoutInfo.visibleItemsInfo
+                            .none { it.index == itemIndex }
+                    ) {
+                        runCatching { rowState.scrollToItem(itemIndex) }
+                    }
+                }
+            }, isFocused = { state.actualFocusedKey == key })
+            if (!landed) {
+                // Resync identity with reality so the next press
+                // starts from where focus truly is, never a trap.
+                state.actualFocusedKey?.let { state.focusedKey = it }
             }
-            restoreFocus(entryFocus)
         }
     }
 
@@ -1498,13 +1515,7 @@ private fun HomeScreen(
         focusHomeKey(row.keys[index], row.columnIndex, row.rowId, index)
     }
 
-    fun focusHeroTop() {
-        scope.launch {
-            state.focusedKey = "hero|play"
-            runCatching { state.listState.scrollToItem(0) }
-            restoreFocus(entryFocus)
-        }
-    }
+    fun focusHeroTop() = focusHomeKey("hero|play", 0, null, -1)
 
     /**
      * Explicit keys for one row item ([itemIndex] -1 = See All
@@ -2128,7 +2139,97 @@ private fun SeeAllTile(
     }
 }
 
-/** One Browse-by-OTT platform tile: logo image when configured, else name. */
+/** Bundled OTT artwork: brand gradient + wordmark drawn edge-to-edge
+ *  like a poster. Static Compose drawing only -- no image files, no
+ *  network dependency, no build-time generation. A configured remote
+ *  logo still wins (Md. can set one in tv-sections.json); it is drawn
+ *  full-bleed with Crop over the brand background, never inset. */
+private data class OttArt(
+    val label: String,
+    val bg: List<Color>,
+    val fg: Color,
+    val accent: Color,
+    val textScale: Float,
+    val letterSpacing: Float = 0f,
+)
+
+private fun ottArtwork(ott: OttConfig): OttArt? {
+    val keys = (ott.tags + ott.name.lowercase()
+        .replace(Regex("[^a-z0-9]+"), "-").trim('-')).toSet()
+    return when {
+        "netflix" in keys -> OttArt("NETFLIX",
+            listOf(Color(0xFF000000), Color(0xFF1A0507)),
+            Color(0xFFE50914), Color.Transparent, 0.175f, 3f)
+        keys.any { it in setOf("prime-video", "amazon-prime", "prime") } ->
+            OttArt("prime video",
+                listOf(Color(0xFF00A8E1), Color(0xFF146EB4)),
+                Color.White, Color(0xFFFF9900), 0.145f)
+        "hoichoi" in keys -> OttArt("hoichoi",
+            listOf(Color(0xFFC8102E), Color(0xFF7A0C1E)),
+            Color.White, Color(0xFFFFC72C), 0.17f)
+        "chorki" in keys -> OttArt("chorki",
+            listOf(Color(0xFF111111), Color(0xFF232323)),
+            Color.White, Color(0xFFF5C518), 0.19f)
+        "bongo" in keys -> OttArt("BONGO",
+            listOf(Color(0xFFE31E24), Color(0xFF8F0F14)),
+            Color.White, Color.White, 0.20f, 3f)
+        keys.any { it in setOf("hotstar", "disney-hotstar") } ->
+            OttArt("Disney+ hotstar",
+                listOf(Color(0xFF0C1B4D), Color(0xFF1F80E0)),
+                Color.White, Color(0xFF2BD9FE), 0.105f)
+        "zee5" in keys -> OttArt("ZEE5",
+            listOf(Color(0xFF8230C6), Color(0xFF3B0A6D)),
+            Color.White, Color(0xFFFF7AC6), 0.22f, 2f)
+        keys.any { it in setOf("sonyliv", "sony-liv") } ->
+            OttArt("Sony LIV",
+                listOf(Color(0xFF000000), Color(0xFF1B1B3A)),
+                Color.White, Color(0xFFE50914), 0.16f)
+        "hulu" in keys -> OttArt("hulu",
+            listOf(Color(0xFF1CE783), Color(0xFF0E9F5A)),
+            Color(0xFF0B0F0C), Color.Transparent, 0.24f, 1f)
+        keys.any { it in setOf("hbo-max", "max") } ->
+            OttArt("max",
+                listOf(Color(0xFF002BE7), Color(0xFF5B2EE5)),
+                Color.White, Color.Transparent, 0.26f)
+        keys.any { it in setOf("apple-tv", "apple-tv-plus") } ->
+            OttArt("Apple TV+",
+                listOf(Color(0xFF000000), Color(0xFF222222)),
+                Color.White, Color.Transparent, 0.15f)
+        "crunchyroll" in keys -> OttArt("Crunchyroll",
+            listOf(Color(0xFFF47521), Color(0xFFC94F0A)),
+            Color.White, Color(0xFF1B1B1B), 0.135f)
+        else -> null
+    }
+}
+
+@Composable
+private fun OttArtworkTile(art: OttArt, cardWidthDp: Float) {
+    Box(
+        Modifier.fillMaxSize().background(Brush.linearGradient(art.bg)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                art.label, color = art.fg,
+                fontSize = (cardWidthDp * art.textScale).sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = art.letterSpacing.sp, maxLines = 1,
+            )
+            if (art.accent != Color.Transparent) {
+                Spacer(Modifier.height(6.dp))
+                Box(
+                    Modifier.width((cardWidthDp * 0.34f).dp).height(3.dp)
+                        .background(art.accent, RoundedCornerShape(2.dp)),
+                )
+            }
+        }
+    }
+}
+
+/** One Browse-by-OTT tile: artwork fills the whole tile like a
+ *  poster, light 11dp radius in every preset, no inner box or
+ *  padding. Focus is scale + white ring + shadow, never an
+ *  accent/yellow fill over the logo. */
 @Composable
 private fun OttCard(
     ott: OttConfig,
@@ -2139,31 +2240,54 @@ private fun OttCard(
 ) {
     var focused by remember { mutableStateOf(false) }
     val layout = LocalTvLayout.current
-    val scale by animateFloatAsState(if (focused) UiPresetState.config.focusScale else 1f, TvMotion.focusSpring(), label = "ottScale")
+    val art = remember(ott.name, ott.tags) { ottArtwork(ott) }
+    val shape = RoundedCornerShape(11.dp)
+    val scale by animateFloatAsState(
+        if (focused) UiPresetState.config.focusScale else 1f,
+        TvMotion.focusSpring(), label = "ottScale",
+    )
     Box(
         modifier.width(layout.ottWidth).height(layout.ottHeight)
-            .graphicsLayer(scaleX = scale, scaleY = scale)
-            .clip(RoundedCornerShape(presetCorner(16.dp)))
-            .background(if (focused) accent else Panel)
-            .border(3.dp, if (focused) Color.White else Color.Transparent, RoundedCornerShape(presetCorner(16.dp)))
+            .graphicsLayer {
+                scaleX = scale; scaleY = scale
+                shadowElevation = if (focused) 24f else 0f
+                this.shape = shape; clip = true
+            }
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
-            .tvClickable { onClick() }
-            .padding(16.dp),
-        contentAlignment = Alignment.Center,
+            .tvClickable { onClick() },
     ) {
-        if (ott.logo.isNotBlank()) {
-            AsyncImage(
-                model = ott.logo, contentDescription = ott.name,
-                modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
-            )
-        } else {
-            Text(
-                ott.name,
-                color = if (focused) Color.Black else Color.White,
-                fontSize = 21.sp, fontWeight = FontWeight.Black,
-                maxLines = 2, overflow = TextOverflow.Ellipsis,
-            )
+        when {
+            ott.logo.isNotBlank() -> Box(
+                Modifier.fillMaxSize().background(
+                    if (art != null) Brush.linearGradient(art.bg)
+                    else Brush.linearGradient(listOf(Panel, Panel))
+                )
+            ) {
+                AsyncImage(
+                    model = ott.logo, contentDescription = ott.name,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                )
+            }
+            art != null -> OttArtworkTile(art, layout.ottWidth.value)
+            else -> Box(
+                Modifier.fillMaxSize().background(Panel),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    ott.name, color = Color.White,
+                    fontSize = 21.sp, fontWeight = FontWeight.Black,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
+        Box(
+            Modifier.matchParentSize().border(
+                if (focused) 3.dp else 1.dp,
+                if (focused) Color.White else Color.White.copy(alpha = 0.14f),
+                shape,
+            ),
+        )
     }
 }
 
@@ -2575,40 +2699,49 @@ private fun DetailScreen(
     }
 
     fun Modifier.detailRestoreFocus(key: String): Modifier =
-        if (restoreTarget == key) {
+        (if (restoreTarget == key) {
             Modifier.focusRequester(restoreRequester)
-        } else Modifier
+        } else Modifier).onFocusChanged {
+            if (it.hasFocus) state.actualFocusedKey = key
+        }
 
-    /** Move focus to [key] by identity, scrolling it into composition. */
+    var detailFocusJob by remember { mutableStateOf<Job?>(null) }
+
+    /** Move focus to [key] by identity, scrolling it into
+     *  composition and verifying focus actually landed there. */
     fun focusDetailKey(key: String) {
-        scope.launch {
+        detailFocusJob?.cancel()
+        detailFocusJob = scope.launch {
             state.focusedKey = key
             val section = sections.firstOrNull { key in it.keys }
-            if (section == null) {
-                // Header element: back to the very top.
-                if (state.listState.firstVisibleItemIndex != 0) {
-                    runCatching { state.listState.scrollToItem(0) }
+            val landed = restoreFocus(restoreRequester, scroll = {
+                if (section == null) {
+                    if (state.listState.firstVisibleItemIndex != 0) {
+                        runCatching { state.listState.scrollToItem(0) }
+                    }
+                } else {
+                    if (state.listState.layoutInfo.visibleItemsInfo
+                            .none { it.index == section.columnIndex }
+                    ) {
+                        runCatching { state.listState.scrollToItem(section.columnIndex) }
+                    }
+                    val rowState = when (section.id) {
+                        "seasons" -> state.seasonRowState
+                        "episodes" -> state.episodeRowState(season)
+                        "cast" -> state.castState
+                        else -> state.relatedState
+                    }
+                    val itemIndex = section.keys.indexOf(key)
+                    if (itemIndex >= 0 && rowState.layoutInfo.visibleItemsInfo
+                            .none { it.index == itemIndex }
+                    ) {
+                        runCatching { rowState.scrollToItem(itemIndex) }
+                    }
                 }
-            } else {
-                if (state.listState.layoutInfo.visibleItemsInfo
-                        .none { it.index == section.columnIndex }
-                ) {
-                    runCatching { state.listState.scrollToItem(section.columnIndex) }
-                }
-                val rowState = when (section.id) {
-                    "seasons" -> state.seasonRowState
-                    "episodes" -> state.episodeRowState(season)
-                    "cast" -> state.castState
-                    else -> state.relatedState
-                }
-                val itemIndex = section.keys.indexOf(key)
-                if (itemIndex >= 0 && rowState.layoutInfo.visibleItemsInfo
-                        .none { it.index == itemIndex }
-                ) {
-                    runCatching { rowState.scrollToItem(itemIndex) }
-                }
+            }, isFocused = { state.actualFocusedKey == key })
+            if (!landed) {
+                state.actualFocusedKey?.let { state.focusedKey = it }
             }
-            restoreFocus(restoreRequester)
         }
     }
 

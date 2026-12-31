@@ -271,7 +271,7 @@ fun CategoryScreen(
     // the Filter button. Runs once per entry, as soon as items exist
     // (a seed counts); the focused card keeps focus by key when the
     // full catalog replaces the seed underneath it.
-    LaunchedEffect(visible.isNotEmpty(), complete, entryFocusEnabled, loading, error != null) {
+    LaunchedEffect(visible.isNotEmpty(), complete, entryFocusEnabled, loading, error != null, state.reloadTick) {
         // Nav owns focus: wait until the user moves into content,
         // then restore the previous focus exactly once.
         if (!entryFocusEnabled || focusRestored || state.panelOpen) {
@@ -546,6 +546,11 @@ fun CategoryScreen(
                     ) {
                         PlayerButton("Retry", accent) {
                             if (cacheKey != null) state.invalidate(cacheKey)
+                            // Retry button disappears into loading;
+                            // re-arm entry restore so focus lands on
+                            // the first card / Retry, never nowhere.
+                            state.focusedKey = null
+                            focusRestored = false
                             state.reloadTick++
                         }
                     }

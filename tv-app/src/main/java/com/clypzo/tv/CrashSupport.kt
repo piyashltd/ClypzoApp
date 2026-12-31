@@ -844,8 +844,11 @@ internal fun CrashReportsOverlay(onClose: () -> Unit) {
         )
         return
     }
+    val overlayFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { restoreFocus(overlayFocus) }
     Box(
-        Modifier.fillMaxSize().background(Color(0xF20B0B0F)).padding(44.dp),
+        Modifier.fillMaxSize().background(Color(0xF20B0B0F))
+            .tvModalFocusTrap().padding(44.dp),
     ) {
         Column(Modifier.fillMaxSize()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -903,7 +906,7 @@ internal fun CrashReportsOverlay(onClose: () -> Unit) {
                         reports = emptyList()
                     }
                 }
-                CrashButton("Back") { onClose() }
+                CrashButton("Back", Modifier.focusRequester(overlayFocus)) { onClose() }
             }
         }
     }

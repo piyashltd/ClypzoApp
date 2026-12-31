@@ -157,7 +157,7 @@ fun TvSearchScreen(
     }
     // Typing (physical keyboard) can remove the focused result card
     // from under the user; fall back to the keyboard deterministically.
-    LaunchedEffect(visible) {
+    LaunchedEffect(visible, searching) {
         if (!entryFocusEnabled || !focusRestored || state.panelOpen || searching) {
             return@LaunchedEffect
         }

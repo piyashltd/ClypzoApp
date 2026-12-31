@@ -90,7 +90,11 @@ data class ContentDetail(
     val isMovie: Boolean get() = summary.type == "movies"
     val seasons: List<Int> get() = episodes.map { it.season }.distinct().sorted()
     fun episodesOf(season: Int): List<Episode> =
-        episodes.filter { it.season == season }.sortedBy { it.number }
+        // Duplicate season+number rows exist in the catalog; lazy
+        // lists key by that identity, so duplicates crash compose.
+        episodes.filter { it.season == season }
+            .distinctBy { it.number }
+            .sortedBy { it.number }
     val isOngoing: Boolean get() = summary.status.equals("Ongoing", ignoreCase = true)
     val latestPlayableEpisode: Episode? get() = episodes.filter { it.m3u8Url.isNotBlank() }
         .maxWithOrNull(compareBy({ it.season }, { it.number }))

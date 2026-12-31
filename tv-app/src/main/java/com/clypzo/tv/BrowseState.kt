@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.snapshots.SnapshotStateMap
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.focus.FocusRequester
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -124,11 +125,25 @@ class NavFocusState {
 internal suspend fun restoreFocus(
     requester: FocusRequester,
     scroll: suspend () -> Unit = {},
+    isFocused: (() -> Boolean)? = null,
 ): Boolean {
-    repeat(6) { attempt ->
+    repeat(8) { attempt ->
         try {
-            if (attempt == 0 || attempt == 2) scroll()
-            requester.requestFocus(); return true
+            // Let a just-changed focusedKey recompose so a shared
+            // requester has actually moved to the target element
+            // before it is requested (the Browse-by-OTT trap: the
+            // request landed back on the old card and "succeeded").
+            withFrameNanos { }
+            if (attempt % 2 == 0) scroll()
+            withFrameNanos { }
+            requester.requestFocus()
+            if (isFocused == null) return true
+            // Verified success only: no-exception is not enough.
+            repeat(4) {
+                if (isFocused()) return true
+                delay(40L)
+            }
+            if (isFocused()) return true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -136,7 +151,7 @@ internal suspend fun restoreFocus(
         }
         delay(if (attempt < 2) 60L else 120L)
     }
-    return false
+    return isFocused?.invoke() == true
 }
 
 /** [restoreFocus] for one item of a [LazyListState] (row or column). */
@@ -146,10 +161,10 @@ internal suspend fun restoreListFocus(
     requester: FocusRequester,
 ): Boolean {
     if (index < 0) return false
-    return restoreFocus(requester) {
+    return restoreFocus(requester, scroll = {
         val visible = listState.layoutInfo.visibleItemsInfo.any { it.index == index }
         if (!visible) listState.scrollToItem(index)
-    }
+    })
 }
 
 /** [restoreFocus] for one item of a [LazyGridState]. */
@@ -159,10 +174,10 @@ internal suspend fun restoreGridFocus(
     requester: FocusRequester,
 ): Boolean {
     if (index < 0) return false
-    return restoreFocus(requester) {
+    return restoreFocus(requester, scroll = {
         val visible = gridState.layoutInfo.visibleItemsInfo.any { it.index == index }
         if (!visible) gridState.scrollToItem(index)
-    }
+    })
 }
 
 /**
@@ -291,6 +306,10 @@ class HomeBrowseState(
 
     /** Full focus identity (see [FocusKeys]), not just the card id. */
     var focusedKey by mutableStateOf<String?>(null)
+    /** Identity that ACTUALLY holds D-pad focus right now, set from
+     *  onFocusChanged. Explicit moves verify against this instead
+     *  of trusting requestFocus() not throwing. */
+    var actualFocusedKey by mutableStateOf<String?>(null)
 }
 
 class SearchBrowseState(
@@ -340,6 +359,8 @@ class DetailBrowseState {
      *  `cast:<index>:<name>` / `related:<type>:<id>` -- whatever held focus
      *  when we left (see [FocusKeys] detail helpers). */
     var focusedKey by mutableStateOf<String?>(null)
+    /** Identity that actually holds focus (onFocusChanged). */
+    var actualFocusedKey by mutableStateOf<String?>(null)
     /** True after first entry: first entry focuses Play at the top,
      *  later entries (player Back -> the launched episode, related
      *  Back -> the exact related card, modal dismiss) restore

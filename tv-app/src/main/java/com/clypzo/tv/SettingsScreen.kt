@@ -126,11 +126,15 @@ fun TvSettingsScreen(
             listOf(
                 "row:data-saver", "row:low-ram", "row:clear-history",
                 "row:clear-list", "row:update",
+            )
+        )
+        add("support-header")
+        addAll(
+            listOf(
                 "row:community", "row:crash-reports", "row:safe-mode",
                 "row:clear-cache", "row:reset-settings",
             )
         )
-        add("support-header")
         add("footer")
     }
     fun itemIndexFor(focusKey: String?): Int {
@@ -510,6 +514,16 @@ fun TvSettingsScreen(
                 Spacer(Modifier.width(18.dp))
                 CommunityQr(72)
             }
+        }
+    }
+    var crashReportsWasOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(showCrashReports) {
+        if (showCrashReports) {
+            crashReportsWasOpen = true
+        } else if (crashReportsWasOpen) {
+            crashReportsWasOpen = false
+            // Overlay close returns focus to its Settings row.
+            if (entryFocusEnabled) restoreFocus(entryFocus)
         }
     }
     if (showCrashReports) {
