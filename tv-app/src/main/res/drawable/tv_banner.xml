@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- NetCut TV banner: red ribbon N, wordmark bars and red rule. -->
+<!-- NetCut TV banner, Design 1 Classic Red N: black tile, red ribbon N, NETCUT TV wordmark. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="320dp" android:height="180dp" android:viewportWidth="320" android:viewportHeight="180">
     <path android:fillColor="#000000" android:pathData="M0,0h320v180h-320z"/>
-    <path android:fillColor="#8F060D" android:pathData="M66,132 L66,48 L82,48 L112,96 L112,48 L128,48 L128,132 L112,132 L82,84 L82,132 Z"/>
-    <path android:fillColor="#E50914" android:pathData="M60,132 L60,48 L76,48 L106,96 L106,48 L122,48 L122,132 L106,132 L76,84 L76,132 Z"/>
-    <path android:fillColor="#FFFFFF" android:pathData="M146,70h18v8h-18z M146,86h34v8h-34z M146,102h24v8h-24z"/>
-    <path android:fillColor="#E50914" android:pathData="M146,122h92v5h-92z"/>
+    <path android:fillColor="#8F060D" android:pathData="M50,140 L50,40 L68,40 L98,92 L98,40 L116,40 L116,140 L98,140 L68,88 L68,140 Z"/>
+    <path android:fillColor="#E50914" android:pathData="M42,140 L42,40 L60,40 L90,92 L90,40 L108,40 L108,140 L90,140 L60,88 L60,140 Z"/>
+    <path android:fillColor="#FFFFFF" android:pathData="M128.8,69.4 L135.4,69.4 L143.6,84.9 L143.6,69.4 L149.1,69.4 L149.1,92.0 L142.6,92.0 L134.4,76.5 L134.4,92.0 L128.8,92.0 L128.8,69.4 Z M154.8,69.4 L170.5,69.4 L170.5,73.8 L160.6,73.8 L160.6,78.0 L169.9,78.0 L169.9,82.4 L160.6,82.4 L160.6,87.6 L170.8,87.6 L170.8,92.0 L154.8,92.0 L154.8,69.4 Z M173.3,69.4 L194.1,69.4 L194.1,73.8 L186.6,73.8 L186.6,92.0 L180.8,92.0 L180.8,73.8 L173.3,73.8 L173.3,69.4 Z M215.0,90.8 Q213.4,91.6 Q211.7,92.0 Q210.0,92.4 Q208.1,92.4 Q202.4,92.4 Q199.1,89.3 Q195.8,86.1 Q195.8,80.7 Q195.8,75.3 Q199.1,72.2 Q202.4,69.0 Q208.1,69.0 Q210.0,69.0 Q211.7,69.4 Q213.4,69.8 Q215.0,70.7 L215.0,75.3 Q213.4,74.2 Q211.8,73.7 Q210.3,73.2 Q208.5,73.2 Q205.4,73.2 Q203.6,75.2 Q201.8,77.2 Q201.8,80.7 Q201.8,84.2 Q203.6,86.2 Q205.4,88.2 Q208.5,88.2 Q210.3,88.2 Q211.8,87.7 Q213.4,87.2 Q215.0,86.1 L215.0,90.8 Z M219.9,69.4 L225.7,69.4 L225.7,82.9 Q225.7,85.7 Q226.6,87.0 Q227.5,88.2 Q229.6,88.2 Q231.7,88.2 Q232.6,87.0 Q233.5,85.7 Q233.5,82.9 L233.5,69.4 L239.3,69.4 L239.3,82.9 Q239.3,87.7 Q236.9,90.1 Q234.5,92.4 Q229.6,92.4 Q224.7,92.4 Q222.3,90.1 Q219.9,87.7 Q219.9,82.9 L219.9,69.4 Z M242.3,69.4 L263.2,69.4 L263.2,73.8 L255.7,73.8 L255.7,92.0 L249.8,92.0 L249.8,73.8 L242.3,73.8 L242.3,69.4 Z"/>
+    <path android:fillColor="#E50914" android:pathData="M128.1,107.8 L144.9,107.8 L144.9,111.3 L138.9,111.3 L138.9,126.0 L134.2,126.0 L134.2,111.3 L128.1,111.3 L128.1,107.8 Z M145.2,107.8 L149.9,107.8 L154.7,121.2 L159.6,107.8 L164.3,107.8 L157.5,126.0 L151.9,126.0 L145.2,107.8 Z"/>
+    <path android:fillColor="#E50914" android:pathData="M128,140h142v4h-142z"/>
 </vector>
