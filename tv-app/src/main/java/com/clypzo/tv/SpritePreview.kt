@@ -184,7 +184,15 @@ internal fun scaledSpriteRect(
         .coerceIn(1, (bitmapWidth - srcX).coerceAtLeast(1))
     val srcHeight = ((cue.height ?: sheetHeight) * scaleY).toInt()
         .coerceIn(1, (bitmapHeight - srcY).coerceAtLeast(1))
-    return SpriteRect(srcX, srcY, srcWidth, srcHeight)
+    // Inset one bitmap pixel so bilinear filtering at the tile edge
+    // cannot bleed a sliver of the neighbouring frame into the preview.
+    val inset = if (cue.width != null && srcWidth > 4 && srcHeight > 4) 1 else 0
+    return SpriteRect(
+        x = srcX + inset,
+        y = srcY + inset,
+        width = (srcWidth - inset * 2).coerceAtLeast(1),
+        height = (srcHeight - inset * 2).coerceAtLeast(1),
+    )
 }
 
 /**

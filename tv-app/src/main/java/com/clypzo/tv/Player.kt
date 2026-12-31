@@ -15,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -2066,7 +2067,7 @@ private fun SeekPreview(
                     fallbackImageUrl = spriteImageUrl,
                     sheetWidth = sheetWidth,
                     sheetHeight = sheetHeight,
-                    modifier = Modifier.fillMaxWidth().height(101.dp)
+                    modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)
                         .clip(RoundedCornerShape(presetCorner(6.dp))),
                 )
             }
