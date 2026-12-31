@@ -20,6 +20,8 @@ import androidx.compose.ui.unit.IntSize
 import coil.ImageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
+import coil.size.Precision
+import coil.size.Size
 import java.net.URI
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -155,15 +157,50 @@ internal suspend fun loadSpriteCues(vttUrl: String): List<SpriteCue> {
     }
 }
 
+internal data class SpriteRect(val x: Int, val y: Int, val width: Int, val height: Int)
+
+/**
+ * Maps a cue's #xywh rectangle (original sheet pixels) onto the decoded
+ * bitmap. Coil may downsample a large sheet (e.g. 1600x2430) even when
+ * original size is requested on low-memory TVs; applying the raw xywh
+ * to that smaller bitmap crops several tiles at once, which is exactly
+ * the multi-tile preview seen on device. Scaling by
+ * bitmap/sheet keeps the crop on the single intended tile either way.
+ */
+internal fun scaledSpriteRect(
+    cue: SpriteCue,
+    bitmapWidth: Int,
+    bitmapHeight: Int,
+    sheetWidth: Int,
+    sheetHeight: Int,
+): SpriteRect {
+    val scaleX = if (sheetWidth > 0) bitmapWidth.toDouble() / sheetWidth else 1.0
+    val scaleY = if (sheetHeight > 0) bitmapHeight.toDouble() / sheetHeight else 1.0
+    val srcX = ((cue.x ?: 0) * scaleX).toInt()
+        .coerceIn(0, (bitmapWidth - 1).coerceAtLeast(0))
+    val srcY = ((cue.y ?: 0) * scaleY).toInt()
+        .coerceIn(0, (bitmapHeight - 1).coerceAtLeast(0))
+    val srcWidth = ((cue.width ?: sheetWidth) * scaleX).toInt()
+        .coerceIn(1, (bitmapWidth - srcX).coerceAtLeast(1))
+    val srcHeight = ((cue.height ?: sheetHeight) * scaleY).toInt()
+        .coerceIn(1, (bitmapHeight - srcY).coerceAtLeast(1))
+    return SpriteRect(srcX, srcY, srcWidth, srcHeight)
+}
+
 /**
  * Draws only the cue rectangle from the sprite sheet. Coil loads/caches
  * the sheet once; scrubbing then just changes the source rectangle.
+ * [sheetWidth]/[sheetHeight] are the original sheet size inferred from
+ * the cues' max xywh extent, used to scale the crop if the decoded
+ * bitmap was downsampled.
  */
 @Composable
 internal fun SpriteCueImage(
     cue: SpriteCue,
     fallbackImageUrl: String,
     modifier: Modifier = Modifier,
+    sheetWidth: Int = 0,
+    sheetHeight: Int = 0,
 ) {
     val context = LocalContext.current
     val imageUrl = cue.imageUrl.ifBlank { fallbackImageUrl }
@@ -178,6 +215,10 @@ internal fun SpriteCueImage(
             loader.execute(
                 ImageRequest.Builder(context)
                     .data(imageUrl)
+                    // xywh coordinates are original sheet pixels; a
+                    // downsampled decode would crop the wrong tiles.
+                    .size(Size.ORIGINAL)
+                    .precision(Precision.EXACT)
                     .allowHardware(false)
                     .build()
             )
@@ -188,16 +229,17 @@ internal fun SpriteCueImage(
     Box(modifier.background(Color.White.copy(alpha = 0.08f))) {
         val sheet = bitmap ?: return@Box
         Canvas(Modifier.matchParentSize()) {
-            val srcX = (cue.x ?: 0).coerceIn(0, (sheet.width - 1).coerceAtLeast(0))
-            val srcY = (cue.y ?: 0).coerceIn(0, (sheet.height - 1).coerceAtLeast(0))
-            val srcWidth = (cue.width ?: sheet.width)
-                .coerceIn(1, (sheet.width - srcX).coerceAtLeast(1))
-            val srcHeight = (cue.height ?: sheet.height)
-                .coerceIn(1, (sheet.height - srcY).coerceAtLeast(1))
+            val rect = scaledSpriteRect(
+                cue = cue,
+                bitmapWidth = sheet.width,
+                bitmapHeight = sheet.height,
+                sheetWidth = sheetWidth,
+                sheetHeight = sheetHeight,
+            )
             drawImage(
                 image = sheet.asImageBitmap(),
-                srcOffset = IntOffset(srcX, srcY),
-                srcSize = IntSize(srcWidth, srcHeight),
+                srcOffset = IntOffset(rect.x, rect.y),
+                srcSize = IntSize(rect.width, rect.height),
                 dstSize = IntSize(size.width.toInt(), size.height.toInt()),
             )
         }

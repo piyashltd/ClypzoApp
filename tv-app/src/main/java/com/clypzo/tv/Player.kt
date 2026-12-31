@@ -1513,6 +1513,8 @@ fun TvPlayer(
                             fraction = scrub.toFloat() / duration,
                             cue = findSpriteCue(spriteCues, scrub / 1000.0),
                             spriteImageUrl = spriteImageUrl,
+                            sheetWidth = spriteCues.maxOfOrNull { (it.x ?: 0) + (it.width ?: 0) } ?: 0,
+                            sheetHeight = spriteCues.maxOfOrNull { (it.y ?: 0) + (it.height ?: 0) } ?: 0,
                             timeLabel = fmtTime(scrub),
                         )
                         Spacer(Modifier.height(10.dp))
@@ -2042,6 +2044,8 @@ private fun SeekPreview(
     fraction: Float,
     cue: SpriteCue?,
     spriteImageUrl: String,
+    sheetWidth: Int = 0,
+    sheetHeight: Int = 0,
     timeLabel: String,
     modifier: Modifier = Modifier,
 ) {
@@ -2060,6 +2064,8 @@ private fun SeekPreview(
                 SpriteCueImage(
                     cue = cue,
                     fallbackImageUrl = spriteImageUrl,
+                    sheetWidth = sheetWidth,
+                    sheetHeight = sheetHeight,
                     modifier = Modifier.fillMaxWidth().height(101.dp)
                         .clip(RoundedCornerShape(presetCorner(6.dp))),
                 )
