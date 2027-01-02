@@ -53,7 +53,7 @@ class ClypzoDownloadService : DownloadService(FOREGROUND_NOTIFICATION_ID) {
         }
 
         val title = when {
-            active.isEmpty() -> "Clypzo downloads"
+            active.isEmpty() -> "NetCut downloads"
             active.size == 1 -> "Downloading 1 item"
             else -> "Downloading ${active.size} items"
         }

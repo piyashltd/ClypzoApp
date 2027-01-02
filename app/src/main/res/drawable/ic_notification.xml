@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Notification small icon: white play triangle on transparent.
+<!-- Notification small icon: white NetCut N silhouette on transparent.
      Android tints it with the default_notification_color meta-data. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
@@ -8,5 +8,5 @@
     android:viewportHeight="24">
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M8,5v14l11,-7z" />
+        android:pathData="M5,19 L5,5 L8.5,5 L15.5,14.5 L15.5,5 L19,5 L19,19 L15.5,19 L8.5,9.5 L8.5,19 Z" />
 </vector>

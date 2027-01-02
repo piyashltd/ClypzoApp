@@ -50,12 +50,12 @@ internal object ExportEngine {
 
     /**
      * Suggested file name for [entry], with the downloaded quality:
-     * series "Showname S01 E01 720p — Clypzo.mp4",
-     * movie "MovieName (yyyy) 720p — Clypzo.mp4" (year already in title).
+     * series "Showname S01 E01 720p — NetCut.mp4",
+     * movie "MovieName (yyyy) 720p — NetCut.mp4" (year already in title).
      */
     fun fileNameFor(entry: DownloadEntry): String {
         val clean = entry.title.replace(Regex("""[\\/:*?"<>|]"""), " ")
-            .replace(Regex("""\s+"""), " ").trim().ifBlank { "Clypzo" }
+            .replace(Regex("""\s+"""), " ").trim().ifBlank { "NetCut" }
         val episodePart = if (entry.season != null && entry.episode != null) {
             String.format(Locale.US, " S%02d E%02d", entry.season, entry.episode)
         } else {
@@ -65,7 +65,7 @@ internal object ExportEngine {
             ?.groupValues?.get(1)
             ?: entry.qualityLabel.trim().takeIf { it.isNotBlank() }
         val qualityPart = if (quality != null) " $quality" else ""
-        return "$clean$episodePart$qualityPart — Clypzo.mp4"
+        return "$clean$episodePart$qualityPart — NetCut.mp4"
     }
 
     /** Sidecar subtitle name: same base name, .ass extension. */

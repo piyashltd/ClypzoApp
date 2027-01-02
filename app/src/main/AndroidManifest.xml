@@ -79,7 +79,7 @@
             android:resource="@drawable/ic_notification" />
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_color"
-            android:resource="@color/clypzo_accent_2" />
+            android:resource="@color/netcut_red" />
 
         <!-- FileProvider for the in-app update APK install. -->
         <provider

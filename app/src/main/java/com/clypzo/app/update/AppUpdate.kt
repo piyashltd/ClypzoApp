@@ -264,12 +264,12 @@ fun UpdateGate() {
             try {
                 val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
                     ?: context.filesDir
-                val file = File(dir, "Clypzo_Update.apk")
+                val file = File(dir, "NetCut_Update.apk")
                 if (file.exists()) file.delete()
                 val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
                 val request = DownloadManager.Request(Uri.parse(info.apkUrl))
                     .setDestinationUri(Uri.fromFile(file))
-                    .setTitle("Updating Clypzo")
+                    .setTitle("Updating NetCut")
                     .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
                 val id = dm.enqueue(request)
                 downloadId = id
@@ -457,7 +457,7 @@ fun UpdateGate() {
                 }
                 is UpdateState.NeedsInstallPermission -> {
                     Text(
-                        "To install the update, allow Clypzo to install apps from this source, then tap Install again.",
+                        "To install the update, allow NetCut to install apps from this source, then tap Install again.",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Spacer(Modifier.height(16.dp))

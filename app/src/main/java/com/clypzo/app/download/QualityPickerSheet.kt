@@ -693,7 +693,7 @@ fun DownloadSheet(
                             Spacer(Modifier.width(14.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    "%s S%02d E%02d - Clypzo".format(
+                                    "%s S%02d E%02d - NetCut".format(
                                         cleanTitle,
                                         template.season ?: season,
                                         template.episode ?: 0,
@@ -787,7 +787,7 @@ fun DownloadSheet(
                             maxLines = 1,
                         )
                         Text(
-                            if (isMovie) "$titleWithYear - Clypzo"
+                            if (isMovie) "$titleWithYear - NetCut"
                             else "$cleanTitle · ${selected.size} episode" +
                                 if (selected.size == 1) "" else "s",
                             style = MaterialTheme.typography.bodySmall,

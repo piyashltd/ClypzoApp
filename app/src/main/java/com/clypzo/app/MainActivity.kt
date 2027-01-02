@@ -960,13 +960,11 @@ private fun TvSideRail(
                         }
                         .size(40.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(
-                            Brush.linearGradient(listOf(ClypzoAccent, ClypzoAccent2))
-                        ),
+                        .background(Color.Black),
                 ) {
                     Text(
-                        "C",
-                        color = Color.White,
+                        "N",
+                        color = Color(0xFFE50914),
                         fontWeight = FontWeight.ExtraBold,
                         style = MaterialTheme.typography.titleLarge,
                     )
@@ -1136,18 +1134,18 @@ private fun AppTopBar(
                     modifier = Modifier
                         .size(34.dp)
                         .clip(RoundedCornerShape(9.dp))
-                        .background(Brush.linearGradient(listOf(ClypzoAccent, ClypzoAccent2))),
+                        .background(Color.Black),
                 ) {
                     Text(
-                        "C",
-                        color = Color.White,
+                        "N",
+                        color = Color(0xFFE50914),
                         fontWeight = FontWeight.ExtraBold,
                         style = MaterialTheme.typography.titleMedium,
                     )
                 }
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    "Clypzo",
+                    "NetCut",
                     fontWeight = FontWeight.Bold,
                     style = MaterialTheme.typography.titleLarge,
                 )

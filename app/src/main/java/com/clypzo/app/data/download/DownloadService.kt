@@ -193,7 +193,7 @@ class DownloadService : Service() {
     private fun notification(text: String, percent: Int): Notification =
         NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("Clypzo downloads")
+            .setContentTitle("NetCut downloads")
             .setContentText(text)
             .setOngoing(percent in 0..99)
             .setOnlyAlertOnce(true)

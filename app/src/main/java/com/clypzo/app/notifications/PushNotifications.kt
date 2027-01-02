@@ -89,14 +89,13 @@ object PushNotifications {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager =
             context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
         manager.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_ID,
                 CHANNEL_NAME,
                 NotificationManager.IMPORTANCE_DEFAULT,
             ).apply {
-                description = "New episodes and movies added to Clypzo"
+                description = "New episodes and movies added to NetCut"
             }
         )
     }

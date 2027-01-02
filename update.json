@@ -2,14 +2,12 @@
   "apkSize": 7088804,
   "apkUrl": "https://raw.githubusercontent.com/piyashltd/ClypzoApp/main/releases/clypzo-release.apk",
   "changelog": [
-    "TV D-pad navigation like YouTube",
-    "Player seek, next/previous episode with remote",
-    "Watch opens fullscreen on TV",
-    "Professional TV layout"
+    "Clypzo is now NetCut — new name and red N icon",
+    "Your downloads, watchlist and history stay as they are"
   ],
   "forceUpdate": false,
   "minVersionCode": 0,
-  "updateMessage": "A new version of Clypzo is available.",
+  "updateMessage": "A new version of NetCut is available.",
   "versionCode": 22,
   "versionName": "3.7.3"
 }
