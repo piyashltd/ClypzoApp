@@ -1,5 +1,5 @@
 {
-  "apkSize": 7088804,
+  "apkSize": 7089725,
   "apkUrl": "https://raw.githubusercontent.com/piyashltd/ClypzoApp/main/releases/clypzo-release.apk",
   "changelog": [
     "Clypzo is now NetCut — new name and red N icon",
@@ -8,6 +8,6 @@
   "forceUpdate": false,
   "minVersionCode": 0,
   "updateMessage": "A new version of NetCut is available.",
-  "versionCode": 22,
-  "versionName": "3.7.3"
+  "versionCode": 23,
+  "versionName": "3.7.4"
 }
